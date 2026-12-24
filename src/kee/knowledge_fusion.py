@@ -195,7 +195,7 @@ def relations_to_graph_edges(report: dict[str, Any]) -> list[dict[str, Any]]:
             "id": item["relation_id"],
             "source": item["left_record"],
             "target": item["right_record"],
-            "relation": "candidate_equivalent",
+            "relation": "structurally_analogous",
             "status": "candidate",
             "confidence": item["structural_similarity"],
             "source_refs": item.get("source_refs", []),
