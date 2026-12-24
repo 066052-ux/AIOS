@@ -35,7 +35,11 @@ def evaluate_holdout(
     overlap = sorted(train_ids & test_ids)
     if overlap:
         raise ValueError(f"training and holdout IDs must be disjoint: {', '.join(overlap)}")
-    if not 0 <= counterexample_tolerance or not isfinite(counterexample_tolerance):
+    if len(test_ids) != len(test):
+        raise ValueError("holdout observation IDs must be unique")
+    if any(not item.observation_id.strip() or not isfinite(item.x) or not isfinite(item.y) for item in test):
+        raise ValueError("holdout observations require non-empty IDs and finite values")
+    if isinstance(counterexample_tolerance, bool) or not isinstance(counterexample_tolerance, (int, float)) or not 0 <= counterexample_tolerance or not isfinite(counterexample_tolerance):
         raise ValueError("counterexample_tolerance must be finite and non-negative")
 
     fitted = discover_patterns(
@@ -87,8 +91,9 @@ def evaluate_holdout(
             "status": "counterexample_found" if counterexamples else "holdout_passed_not_verified",
         })
 
+    # The primary status follows the best training-fit candidate; weaker alternatives remain visible.
     status = "insufficient_training_variation" if not evaluations else (
-        "holdout_counterexample_found" if any(x["counterexamples"] for x in evaluations)
+        "holdout_counterexample_found" if evaluations[0]["counterexamples"]
         else "holdout_passed_not_verified"
     )
     return {
