@@ -10,6 +10,7 @@ from .composition import compose_models, report_to_dict as composition_report_to
 from .discovery import Observation, discover_patterns, report_to_dict
 from .evolution import process_evolution
 from .knowledge_graph import query_graph
+from .knowledge_lifecycle import KnowledgeLifecycle, lifecycle_to_dict
 from .registry import KnowledgeRegistry
 from .validation import validate_formula
 from .orchestrator import run_pipeline
@@ -34,6 +35,7 @@ def main() -> int:
     parser.add_argument("--knowledge-graph", help="JSON object with explicit graph nodes, edges and query action")
     parser.add_argument("--evolution", help="JSON object with feedback events, proposals and action")
     parser.add_argument("--pipeline", help="JSON object enabling the unified KEE reasoning pipeline")
+    parser.add_argument("--knowledge-lifecycle", help="JSON object for read-only knowledge lifecycle audit")
     args = parser.parse_args()
     try:
         if args.pipeline is not None:
@@ -98,6 +100,10 @@ def main() -> int:
         if args.evolution:
             payload = json.loads(args.evolution)
             output["evolution"] = process_evolution(payload)
+        if args.knowledge_lifecycle:
+            payload = json.loads(args.knowledge_lifecycle)
+            engine = KnowledgeLifecycle(payload.get("records", []), version=payload.get("version", 1))
+            output["knowledge_lifecycle"] = lifecycle_to_dict(engine.report())
         print(json.dumps(output, ensure_ascii=False, indent=2))
         return 0
     except (KEEError, ValueError, TypeError, KeyError) as exc:
