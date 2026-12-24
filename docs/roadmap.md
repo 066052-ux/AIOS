@@ -7,12 +7,12 @@
 - [x] Define staged delivery and validation gates.
 
 ## Phase 1 — Runnable minimum core
-- [ ] Add project/package structure and supported runtime.
-- [ ] Implement task classification and request normalization.
-- [ ] Implement typed knowledge records and schema validation.
-- [ ] Implement deterministic pipeline orchestration.
-- [ ] Add CLI/API entry point and example tasks.
-- [ ] Add unit tests and CI.
+- [x] Add project/package structure and supported runtime (Python 3.11+, zero runtime dependencies).
+- [x] Implement deterministic baseline task classification and request normalization.
+- [x] Implement minimum knowledge-record validation aligned with the canonical schema.
+- [x] Implement deterministic task routing and pipeline orchestration.
+- [x] Add CLI entry point and example task. (HTTP API deferred.)
+- [ ] Add unit tests and CI (files added; execution and passing status not yet verified).
 
 ## Phase 2 — Retrieval and model matching
 - [ ] Add source adapters with provenance.
