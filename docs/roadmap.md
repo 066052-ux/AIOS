@@ -12,7 +12,7 @@
 - [x] Implement minimum knowledge-record validation aligned with the canonical schema.
 - [x] Implement deterministic task routing and pipeline orchestration.
 - [x] Add CLI entry point and example task. (HTTP API deferred.)
-- [ ] Add unit tests and CI (files added; execution and passing status not yet verified).
+- [x] Add unit tests and CI (GitHub Actions verified: 10 tests passed on the M002 head commit).
 
 ## Phase 2 — Retrieval and model matching
 - [ ] Add source adapters with provenance.
