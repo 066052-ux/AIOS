@@ -21,7 +21,7 @@ KEE is designed to make knowledge searchable, composable, executable, verifiable
 
 ## Repository status
 
-The architecture contract and roadmap are established. M001 now adds a runnable Python minimum-core implementation, CLI, example, tests, and CI workflow. The implementation has been committed, but automated test execution has not yet been independently confirmed. Retrieval, formula/model matching, synthesis, scientific validation, persistence, and controlled evolution remain future milestones.
+The architecture contract and roadmap are established. M001 now adds a runnable Python minimum-core implementation, CLI, example, tests, and CI workflow. The implementation has been committed, but automated test execution has not yet been independently confirmed. M002 adds a provenance-aware seed catalog and deterministic local formula/model retrieval with CLI access. Retrieval quality and CI execution still require verification. External source adapters, semantic retrieval, synthesis, scientific validation, persistence, and controlled evolution remain future milestones.
 
 ## Architecture
 
