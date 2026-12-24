@@ -94,3 +94,8 @@ Use `reconcile_evidence(previous_records, current_records)` to compare explicit 
 ## M022 — Scoped evidence calibration
 
 Use `evidence_calibration` in a pipeline payload or `--calibrate-evidence` in the CLI with independently adjudicated historical outcomes. Calibration is isolated by exact source, domain and method; groups below the configured sample threshold receive no weight. Qualified groups report a Wilson interval and a conservative lower-bound estimate. These estimates are not universal source-authority scores or individual-claim truth probabilities, and they never mutate trusted knowledge. See `docs/m022-evidence-calibration.md`.
+
+
+## M023 — Interval-aware evidence fusion
+
+Use `evidence_fusion` in a pipeline payload or `--fuse-evidence` in the CLI with explicit claims and evidence. The module propagates caller-declared quality, directness and calibration-weight intervals, preserves opposing evidence, aggregates within declared independence groups and reports leave-one-group-out sensitivity. Intervals are not probabilities; results never establish truth or mutate trusted knowledge. See `docs/m023-evidence-fusion.md`.
