@@ -1,7 +1,54 @@
-"""Knowledge Evolution Engine minimal runtime."""
+# KEE Delivery Roadmap
 
-__version__ = "0.19.0"
+## Phase 0 — Architecture bootstrap
+- [x] Confirm AIOS as the host repository.
+- [x] Establish architecture contract.
+- [x] Establish canonical knowledge schema.
+- [x] Define staged delivery and validation gates.
 
-from .core import KEEEngine, KEERequest, KEEError, TaskType
+## Phase 1 — Runnable minimum core
+- [x] Add Python 3.11+ package, deterministic task routing, CLI, example, tests and CI.
 
-__all__ = ["KEEEngine", "KEERequest", "KEEError", "TaskType"]
+## Phase 2 — Retrieval and model matching
+- [x] Add versioned formula/model registry and deterministic local retrieval (5 formulas, 2 models).
+- [x] Add an in-memory inverted index, query trace and catalog integrity audit (M011).
+- [ ] Add source adapters, persistent caching and invalidation.
+- [x] Add offline labeled retrieval evaluation metrics and initial smoke benchmark (M012).
+- [x] Add approval-gated versioned knowledge lifecycle, stale-write checks, snapshot rollback and provenance metadata audit (M013).
+- [ ] Expand and independently review benchmark labels before using them as release gates.
+
+## Phase 3 — Synthesis, discovery and validation
+- [x] Add SI dimensional checks and numeric constraint checks (M003).
+- [x] Add deterministic evidence synthesis with conflict preservation (M004).
+- [x] Preserve provenance, duplicate evidence IDs, independence groups and evidence types.
+- [x] Generate proportional and linear relationship hypotheses from numeric observations (M005).
+- [x] Add explicit model composition and dependency-cycle/dimensional checks (M006).
+- [x] Add safe formula structure and conservative cross-domain candidate discovery (M007).
+- [x] Add provenance-linked knowledge graph, conflict/orphan reporting and deterministic graph queries (M008).
+- [x] Report fit metrics and potential counterexamples; never promote candidates to verified knowledge.
+- [x] Add explicit model applicability, assumption, scope-boundary and counterexample checks (M019).
+- [x] Add explicit leakage-resistant holdout evaluation for proportional/linear candidates (M017).\n- [x] Add deterministic repeated K-fold evaluation, empirical metric distributions and parameter-stability diagnostics (M018).\n- [ ] Add calibrated uncertainty intervals, group/time-aware split strategies and domain-specific benchmarks.
+
+## Phase 4 — Learning and controlled evolution
+- [x] Capture feedback and task outcomes in an auditable event ledger (M009).\n- [x] Generate evidence-linked improvement proposals from recorded failures (M009).\n- [x] Gate approval, implementation and rollback with explicit reviewer and regression checks (M009).
+- [ ] Build a versioned evaluation set.
+- [x] Generate improvement proposals from measured failures (M009).
+- [x] Require regression checks and explicit approval for trusted changes (M009).
+- [x] Record rollback references and append-only audit history (M009).
+- [x] Add unified demand-driven orchestration across existing specialist modules (M010).
+- [x] Add versioned knowledge lifecycle and controlled catalog changes (M013).
+- [x] Add conservative cross-domain formula fusion with structure, semantic, unit and provenance checks (M014).\n- [x] Generate auditable hypotheses from explicit cross-domain candidates; assess caller-supplied predictions, counterexamples and evidence without auto-verification (M015).\n- [x] Compose local retrieval, cross-domain fusion, hypothesis generation and optional explicit assessment into a bounded research cycle with provenance and gap reporting (M016).
+
+## Phase 5 — Integrations and optimization
+- [ ] Expose stable APIs for ChatGPT/Codex/AI Agents.
+- [ ] Add optional Notion and database adapters.
+- [ ] Profile end-to-end latency and cost on a fixed representative workload.
+- [ ] Add optional LLM and external-search provider adapters with explicit provenance contracts.
+- [ ] Optimize only measured bottlenecks.
+- [ ] Publish versioned releases and installation instructions.
+
+## Release gates
+A phase is complete only when implementation is runnable, automated tests pass, acceptance criteria pass, limitations are documented, and artifacts are reproducible.
+
+## Performance target
+“100x faster” remains a hypothesis until measured on a fixed workload. Report latency, throughput, retrieval quality and cost; never trade correctness or evidence quality for raw speed.
