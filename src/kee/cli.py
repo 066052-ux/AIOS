@@ -13,6 +13,7 @@ from .knowledge_graph import query_graph
 from .knowledge_lifecycle import KnowledgeLifecycle, lifecycle_to_dict
 from .knowledge_fusion import discover_knowledge_relations
 from .hypothesis import generate_hypotheses, assess_hypothesis
+from .research_cycle import run_research_cycle
 from .registry import KnowledgeRegistry
 from .validation import validate_formula
 from .orchestrator import run_pipeline
@@ -40,6 +41,7 @@ def main() -> int:
     parser.add_argument("--knowledge-lifecycle", help="JSON object for read-only knowledge lifecycle audit")
     parser.add_argument("--knowledge-fusion", help="JSON object with explicit cross-domain formula records")
     parser.add_argument("--hypothesis", help="JSON object with candidate relations or a hypothesis assessment record")
+    parser.add_argument("--research-cycle", help="JSON object configuring the bounded local knowledge research cycle")
     args = parser.parse_args()
     try:
         if args.pipeline is not None:
@@ -118,6 +120,15 @@ def main() -> int:
             payload = json.loads(args.hypothesis)
             output["hypothesis"] = (generate_hypotheses(payload["relations"]) if "relations" in payload else
                 assess_hypothesis(payload["record"], evidence=payload.get("evidence", []), numeric_tests=payload.get("numeric_tests", [])))
+        if args.research_cycle:
+            payload = json.loads(args.research_cycle)
+            output["research_cycle"] = run_research_cycle(
+                args.query, domains=payload.get("domains", args.domains),
+                supplemental_records=payload.get("supplemental_records", []),
+                limit=payload.get("limit", 10),
+                min_structure_similarity=payload.get("min_structure_similarity", 0.75),
+                min_semantic_similarity=payload.get("min_semantic_similarity", 0.25),
+                assessments=payload.get("assessments", {}))
         print(json.dumps(output, ensure_ascii=False, indent=2))
         return 0
     except (KEEError, ValueError, TypeError, KeyError) as exc:
