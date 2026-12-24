@@ -14,6 +14,7 @@
 - [x] Add an in-memory inverted index, query trace and catalog integrity audit (M011).
 - [ ] Add source adapters, persistent caching and invalidation.
 - [x] Add offline labeled retrieval evaluation metrics and initial smoke benchmark (M012).
+- [x] Add approval-gated versioned knowledge lifecycle, stale-write checks, snapshot rollback and provenance metadata audit (M013).
 - [ ] Expand and independently review benchmark labels before using them as release gates.
 
 ## Phase 3 — Synthesis, discovery and validation
@@ -35,6 +36,7 @@
 - [x] Require regression checks and explicit approval for trusted changes (M009).
 - [x] Record rollback references and append-only audit history (M009).
 - [x] Add unified demand-driven orchestration across existing specialist modules (M010).
+- [x] Add versioned knowledge lifecycle and controlled catalog changes (M013).
 
 ## Phase 5 — Integrations and optimization
 - [ ] Expose stable APIs for ChatGPT/Codex/AI Agents.
