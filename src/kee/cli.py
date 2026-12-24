@@ -16,6 +16,7 @@ from .hypothesis import generate_hypotheses, assess_hypothesis
 from .research_cycle import run_research_cycle
 from .holdout import evaluate_holdout
 from .cross_validation import evaluate_cross_validation
+from .applicability import assess_model_applicability
 from .registry import KnowledgeRegistry
 from .validation import validate_formula
 from .orchestrator import run_pipeline
@@ -46,6 +47,7 @@ def main() -> int:
     parser.add_argument("--research-cycle", help="JSON object configuring the bounded local knowledge research cycle")
     parser.add_argument("--evaluate-holdout", help="JSON object with separate training and holdout observation lists")
     parser.add_argument("--cross-validate", help="JSON object with observations, folds, repeats and seed")
+    parser.add_argument("--check-model-applicability", help="JSON object with model, inputs and optional observed_counterexamples")
     args = parser.parse_args()
     try:
         if args.pipeline is not None:
@@ -152,6 +154,13 @@ def main() -> int:
                 seed=payload.get("seed", 42),
                 min_r_squared=payload.get("min_r_squared", 0.8),
                 counterexample_tolerance=payload.get("counterexample_tolerance", 0.05))
+        if args.check_model_applicability:
+            payload = json.loads(args.check_model_applicability)
+            if not isinstance(payload, dict):
+                raise ValueError("--check-model-applicability must be a JSON object")
+            output["model_applicability"] = assess_model_applicability(
+                payload.get("model"), payload.get("inputs"),
+                observed_counterexamples=payload.get("observed_counterexamples", []))
         print(json.dumps(output, ensure_ascii=False, indent=2))
         return 0
     except (KEEError, ValueError, TypeError, KeyError) as exc:
