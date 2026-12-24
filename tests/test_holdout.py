@@ -58,4 +58,5 @@ def test_holdout_never_labels_a_model_verified():
         points("train-", [1, 2, 3, 4], lambda x: 2 * x + 1),
         points("test-", [5], lambda x: 2 * x + 1),
     )
-    assert all(item["status"] != "verified" for item in report["evaluations"])\n    assert report["status"] == "holdout_passed_not_verified"
+    assert all(item["status"] != "verified" for item in report["evaluations"])
+    assert report["status"] == "holdout_passed_not_verified"
