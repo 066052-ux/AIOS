@@ -44,7 +44,7 @@ def test_cycle_retrieves_fuses_and_generates_hypotheses():
 
 
 def test_cycle_assesses_only_explicit_caller_supplied_tests():
-    hypothesis_id = "hypothesis:analogy:physics.force:engineering.load"
+    hypothesis_id = "hypothesis:analogy:engineering.load:physics.force"
     report = run_research_cycle(
         "force mass acceleration",
         registry=make_registry(),
