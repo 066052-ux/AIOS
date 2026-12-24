@@ -47,6 +47,7 @@
 
 - [x] Add evidence snapshot reconciliation, conflict detection and caller-policy freshness review without automatic trusted-knowledge mutation (M021).
 - [x] Add scoped evidence-performance calibration from independently adjudicated outcomes, Wilson uncertainty intervals and minimum-sample safeguards (M022).
+- [x] Add interval-aware evidence aggregation, conflict preservation and leave-one-independence-group-out sensitivity diagnostics (M023).
 
 ## Phase 5 — Integrations and optimization
 - [ ] Expose stable APIs for ChatGPT/Codex/AI Agents.
