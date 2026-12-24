@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "kee-engine"
-version = "0.14.0"
-description = "An evidence-aware Knowledge Evolution Engine with formula discovery, model composition and auditable knowledge graphs, controlled evolution, unified orchestration and versioned knowledge lifecycle and cross-domain knowledge fusion"
+version = "0.15.0"
+description = "An evidence-aware Knowledge Evolution Engine with formula discovery, model composition and auditable knowledge graphs, controlled evolution, unified orchestration and versioned knowledge lifecycle and cross-domain knowledge fusion and falsifiable hypothesis assessment"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
