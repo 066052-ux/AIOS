@@ -19,7 +19,7 @@ def test_missing_symbol_metadata_is_unknown():
     item = record("a", "physics", "F = m * a", [{"symbol": "F", "meaning": "force", "unit": "N"}])
     result = parse_formula(item)
     assert result.status == "unknown"
-    assert "m, a" in result.limitations[0]
+    assert "a, m" in result.limitations[0]
 
 
 def test_unsupported_unicode_equation_is_unknown_not_guessed():
@@ -29,9 +29,13 @@ def test_unsupported_unicode_equation_is_unknown_not_guessed():
 
 def test_cross_domain_link_requires_meaning_and_unit_compatibility():
     a = record("a", "physics", "force = mass * acceleration", [
-        {"symbol": "force", "meaning": "force", "unit": "N"}])
+        {"symbol": "force", "meaning": "force", "unit": "N"},
+        {"symbol": "mass", "meaning": "mass", "unit": "kg"},
+        {"symbol": "acceleration", "meaning": "acceleration", "unit": "m/s^2"}])
     b = record("b", "engineering", "load = pressure * area", [
-        {"symbol": "load", "meaning": "force", "unit": "N"}])
+        {"symbol": "load", "meaning": "force", "unit": "N"},
+        {"symbol": "pressure", "meaning": "pressure", "unit": "Pa"},
+        {"symbol": "area", "meaning": "area", "unit": "m^2"}])
     result = discover_cross_domain_links([a, b], min_similarity=0.5)
     assert result["status"] == "provisional"
     assert len(result["links"]) == 1
