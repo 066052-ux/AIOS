@@ -12,6 +12,7 @@ from .evolution import process_evolution
 from .knowledge_graph import query_graph
 from .knowledge_lifecycle import KnowledgeLifecycle, lifecycle_to_dict
 from .knowledge_fusion import discover_knowledge_relations
+from .hypothesis import generate_hypotheses, assess_hypothesis
 from .registry import KnowledgeRegistry
 from .validation import validate_formula
 from .orchestrator import run_pipeline
@@ -38,6 +39,7 @@ def main() -> int:
     parser.add_argument("--pipeline", help="JSON object enabling the unified KEE reasoning pipeline")
     parser.add_argument("--knowledge-lifecycle", help="JSON object for read-only knowledge lifecycle audit")
     parser.add_argument("--knowledge-fusion", help="JSON object with explicit cross-domain formula records")
+    parser.add_argument("--hypothesis", help="JSON object with candidate relations or a hypothesis assessment record")
     args = parser.parse_args()
     try:
         if args.pipeline is not None:
@@ -112,6 +114,10 @@ def main() -> int:
                 payload.get("records", []),
                 min_structure_similarity=payload.get("min_structure_similarity", 0.75),
                 min_semantic_similarity=payload.get("min_semantic_similarity", 0.25))
+        if args.hypothesis:
+            payload = json.loads(args.hypothesis)
+            output["hypothesis"] = (generate_hypotheses(payload["relations"]) if "relations" in payload else
+                assess_hypothesis(payload["record"], evidence=payload.get("evidence", []), numeric_tests=payload.get("numeric_tests", [])))
         print(json.dumps(output, ensure_ascii=False, indent=2))
         return 0
     except (KEEError, ValueError, TypeError, KeyError) as exc:
