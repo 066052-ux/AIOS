@@ -27,17 +27,23 @@
 - [x] Add provenance-linked knowledge graph, conflict/orphan reporting and deterministic graph queries (M008).
 - [x] Report fit metrics and potential counterexamples; never promote candidates to verified knowledge.
 - [x] Add explicit model applicability, assumption, scope-boundary and counterexample checks (M019).
-- [x] Add explicit leakage-resistant holdout evaluation for proportional/linear candidates (M017).\n- [x] Add deterministic repeated K-fold evaluation, empirical metric distributions and parameter-stability diagnostics (M018).\n- [ ] Add calibrated uncertainty intervals, group/time-aware split strategies and domain-specific benchmarks.
+- [x] Add explicit leakage-resistant holdout evaluation for proportional/linear candidates (M017).
+- [x] Add deterministic repeated K-fold evaluation, empirical metric distributions and parameter-stability diagnostics (M018).
+- [ ] Add calibrated uncertainty intervals, group/time-aware split strategies and domain-specific benchmarks.
 
 ## Phase 4 — Learning and controlled evolution
-- [x] Capture feedback and task outcomes in an auditable event ledger (M009).\n- [x] Generate evidence-linked improvement proposals from recorded failures (M009).\n- [x] Gate approval, implementation and rollback with explicit reviewer and regression checks (M009).
+- [x] Capture feedback and task outcomes in an auditable event ledger (M009).
+- [x] Generate evidence-linked improvement proposals from recorded failures (M009).
+- [x] Gate approval, implementation and rollback with explicit reviewer and regression checks (M009).
 - [ ] Build a versioned evaluation set.
 - [x] Generate improvement proposals from measured failures (M009).
 - [x] Require regression checks and explicit approval for trusted changes (M009).
 - [x] Record rollback references and append-only audit history (M009).
 - [x] Add unified demand-driven orchestration across existing specialist modules (M010).
 - [x] Add versioned knowledge lifecycle and controlled catalog changes (M013).
-- [x] Add conservative cross-domain formula fusion with structure, semantic, unit and provenance checks (M014).\n- [x] Generate auditable hypotheses from explicit cross-domain candidates; assess caller-supplied predictions, counterexamples and evidence without auto-verification (M015).\n- [x] Compose local retrieval, cross-domain fusion, hypothesis generation and optional explicit assessment into a bounded research cycle with provenance and gap reporting (M016).
+- [x] Add conservative cross-domain formula fusion with structure, semantic, unit and provenance checks (M014).
+- [x] Generate auditable hypotheses from explicit cross-domain candidates; assess caller-supplied predictions, counterexamples and evidence without auto-verification (M015).
+- [x] Compose local retrieval, cross-domain fusion, hypothesis generation and optional explicit assessment into a bounded research cycle with provenance and gap reporting (M016).
 
 ## Phase 5 — Integrations and optimization
 - [ ] Expose stable APIs for ChatGPT/Codex/AI Agents.
