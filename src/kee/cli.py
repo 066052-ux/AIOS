@@ -15,6 +15,7 @@ from .knowledge_fusion import discover_knowledge_relations
 from .hypothesis import generate_hypotheses, assess_hypothesis
 from .research_cycle import run_research_cycle
 from .holdout import evaluate_holdout
+from .cross_validation import evaluate_cross_validation
 from .registry import KnowledgeRegistry
 from .validation import validate_formula
 from .orchestrator import run_pipeline
@@ -44,6 +45,7 @@ def main() -> int:
     parser.add_argument("--hypothesis", help="JSON object with candidate relations or a hypothesis assessment record")
     parser.add_argument("--research-cycle", help="JSON object configuring the bounded local knowledge research cycle")
     parser.add_argument("--evaluate-holdout", help="JSON object with separate training and holdout observation lists")
+    parser.add_argument("--cross-validate", help="JSON object with observations, folds, repeats and seed")
     args = parser.parse_args()
     try:
         if args.pipeline is not None:
@@ -137,6 +139,17 @@ def main() -> int:
                 raise ValueError("--evaluate-holdout must be a JSON object")
             output["holdout_evaluation"] = evaluate_holdout(
                 payload.get("training"), payload.get("holdout"),
+                min_r_squared=payload.get("min_r_squared", 0.8),
+                counterexample_tolerance=payload.get("counterexample_tolerance", 0.05))
+        if args.cross_validate:
+            payload = json.loads(args.cross_validate)
+            if not isinstance(payload, dict):
+                raise ValueError("--cross-validate must be a JSON object")
+            output["cross_validation"] = evaluate_cross_validation(
+                payload.get("observations"),
+                folds=payload.get("folds", 5),
+                repeats=payload.get("repeats", 3),
+                seed=payload.get("seed", 42),
                 min_r_squared=payload.get("min_r_squared", 0.8),
                 counterexample_tolerance=payload.get("counterexample_tolerance", 0.05))
         print(json.dumps(output, ensure_ascii=False, indent=2))
