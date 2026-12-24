@@ -45,6 +45,8 @@
 - [x] Generate auditable hypotheses from explicit cross-domain candidates; assess caller-supplied predictions, counterexamples and evidence without auto-verification (M015).
 - [x] Compose local retrieval, cross-domain fusion, hypothesis generation and optional explicit assessment into a bounded research cycle with provenance and gap reporting (M016).
 
+- [x] Add evidence snapshot reconciliation, conflict detection and caller-policy freshness review without automatic trusted-knowledge mutation (M021).
+
 ## Phase 5 — Integrations and optimization
 - [ ] Expose stable APIs for ChatGPT/Codex/AI Agents.
 - [ ] Add optional Notion and database adapters.
