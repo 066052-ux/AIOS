@@ -130,9 +130,9 @@ def run_pipeline(payload: dict[str, Any], *, registry: KnowledgeRegistry | None 
 
     failed = [item.name for item in steps if item.status == "failed"]
     statuses = [item.status for item in steps]
-    overall = "failed" if failed else "completed"
-    if any(status in {"unknown", "provisional", "conflicted", "weak_candidate", "hypothesis_generated"} for status in statuses):
-        overall = "qualified" if not failed else "partial_failure"
+    overall = "failed" if failed and len(failed) == len(steps) else "partial_failure" if failed else "completed"
+    if not failed and any(status in {"unknown", "provisional", "conflicted", "weak_candidate", "hypothesis_generated"} for status in statuses):
+        overall = "qualified"
     return {
         "schema_version": "1.0",
         "status": overall,
