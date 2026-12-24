@@ -128,3 +128,14 @@ def test_pipeline_generates_hypotheses_from_explicit_relations():
     stage = next(x for x in result["steps"] if x["name"] == "hypothesis")
     assert stage["output"]["status"] == "hypotheses_generated"
     assert stage["output"]["hypotheses"][0]["predictions"] == []
+
+
+def test_pipeline_runs_bounded_research_cycle():
+    result = run_pipeline({
+        "query": "compound growth rate formula",
+        "research_cycle": {"limit": 5}
+    })
+    stage = next(x for x in result["steps"] if x["name"] == "research_cycle")
+    assert stage["status"] in {"insufficient_local_knowledge", "knowledge_retrieved_no_hypothesis", "hypotheses_ready"}
+    assert stage["output"]["algorithm_version"] == "0.16.0"
+    assert "input_sha256" in stage["output"]
