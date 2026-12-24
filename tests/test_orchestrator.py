@@ -114,3 +114,17 @@ def test_pipeline_runs_cross_domain_knowledge_fusion():
     stage = next(x for x in result["steps"] if x["name"] == "knowledge_fusion")
     assert stage["output"]["relation_count"] == 1
     assert stage["output"]["relations"][0]["status"] == "candidate"
+
+
+def test_pipeline_generates_hypotheses_from_explicit_relations():
+    result = run_pipeline({
+        "query": "Generate falsifiable hypotheses",
+        "hypothesis": {"relations": [{
+            "relation_id": "analogy:a:b", "left_record": "a", "right_record": "b",
+            "status": "candidate", "left_domains": ["physics"],
+            "right_domains": ["engineering"], "source_refs": ["s1"]
+        }]}
+    })
+    stage = next(x for x in result["steps"] if x["name"] == "hypothesis")
+    assert stage["output"]["status"] == "hypotheses_generated"
+    assert stage["output"]["hypotheses"][0]["predictions"] == []
