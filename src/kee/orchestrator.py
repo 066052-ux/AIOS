@@ -10,6 +10,7 @@ from .discovery import Observation, discover_patterns, report_to_dict as discove
 from .evolution import process_evolution
 from .knowledge_graph import query_graph
 from .registry import KnowledgeRegistry
+from .retrieval_eval import evaluate_retrieval
 from .synthesis import Claim, Evidence, report_to_dict as synthesis_to_dict, synthesize
 from .validation import validate_formula
 from .composition import compose_models, report_to_dict as composition_to_dict
@@ -82,6 +83,18 @@ def run_pipeline(payload: dict[str, Any], *, registry: KnowledgeRegistry | None 
                     result["catalog_audit"] = catalog.audit()
                 return result
             steps.append(_step("retrieval", retrieve))
+
+    retrieval_evaluation = payload.get("retrieval_evaluation")
+    if retrieval_evaluation is not None:
+        def evaluate():
+            if not isinstance(retrieval_evaluation, dict):
+                raise ValueError("retrieval_evaluation must be an object")
+            catalog = registry or KnowledgeRegistry.default()
+            cases = retrieval_evaluation.get("cases")
+            if cases is None:
+                raise ValueError("retrieval_evaluation requires explicit labeled cases")
+            return evaluate_retrieval(catalog, cases, k=retrieval_evaluation.get("k", 5))
+        steps.append(_step("retrieval_evaluation", evaluate))
 
     validation = payload.get("validation")
     if validation is not None:
