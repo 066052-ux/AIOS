@@ -12,6 +12,7 @@ from .evolution import process_evolution
 from .knowledge_graph import query_graph
 from .registry import KnowledgeRegistry
 from .validation import validate_formula
+from .orchestrator import run_pipeline
 
 
 def main() -> int:
@@ -32,8 +33,17 @@ def main() -> int:
     parser.add_argument("--compose-models", help="JSON object with explicit models and connections")
     parser.add_argument("--knowledge-graph", help="JSON object with explicit graph nodes, edges and query action")
     parser.add_argument("--evolution", help="JSON object with feedback events, proposals and action")
+    parser.add_argument("--pipeline", help="JSON object enabling the unified KEE reasoning pipeline")
     args = parser.parse_args()
     try:
+        if args.pipeline is not None:
+            payload = json.loads(args.pipeline)
+            if not isinstance(payload, dict):
+                raise ValueError("--pipeline must be a JSON object")
+            payload.setdefault("query", args.query)
+            payload.setdefault("domains", args.domains)
+            print(json.dumps(run_pipeline(payload), ensure_ascii=False, indent=2))
+            return 0
         request = KEERequest(
             query=args.query,
             task_type=TaskType(args.task) if args.task else None,
