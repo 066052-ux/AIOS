@@ -1,0 +1,462 @@
+{
+  "registry_version": "1.0.0",
+  "records": [
+    {
+      "id": "formula.newton_second_law",
+      "type": "formula",
+      "title": "Newton's Second Law（牛顿第二定律）",
+      "domain": [
+        "physics",
+        "mechanics",
+        "物理",
+        "力学"
+      ],
+      "keywords": [
+        "force",
+        "mass",
+        "acceleration",
+        "net force",
+        "力",
+        "质量",
+        "加速度",
+        "合力"
+      ],
+      "expression": "ΣF = m·a",
+      "symbols": [
+        {
+          "symbol": "ΣF",
+          "meaning": "net force（合力）",
+          "unit": "N"
+        },
+        {
+          "symbol": "m",
+          "meaning": "mass（质量）",
+          "unit": "kg"
+        },
+        {
+          "symbol": "a",
+          "meaning": "acceleration（加速度）",
+          "unit": "m/s^2"
+        }
+      ],
+      "assumptions": [
+        "classical mechanics regime（经典力学适用范围）",
+        "mass is constant（质量恒定）"
+      ],
+      "validity": {
+        "scope": "classical mechanics for an object of constant mass",
+        "conditions": [
+          "use an inertial reference frame"
+        ],
+        "limitations": [
+          "not the relativistic momentum form at speeds close to the speed of light"
+        ]
+      },
+      "status": "verified",
+      "provenance": [
+        {
+          "source_id": "openstax_university_physics_volume1_newtons_laws",
+          "claim_or_support": "Newton's second law and net force relationship",
+          "locator": "https://openstax.org/books/university-physics-volume-1/pages/5-3-newtons-second-law"
+        }
+      ]
+    },
+    {
+      "id": "formula.ohms_law",
+      "type": "formula",
+      "title": "Ohm's Law（欧姆定律）",
+      "domain": [
+        "physics",
+        "electrical engineering",
+        "物理",
+        "电学",
+        "电气工程"
+      ],
+      "keywords": [
+        "voltage",
+        "current",
+        "resistance",
+        "电压",
+        "电流",
+        "电阻",
+        "欧姆"
+      ],
+      "expression": "V = I·R",
+      "symbols": [
+        {
+          "symbol": "V",
+          "meaning": "voltage（电压）",
+          "unit": "V"
+        },
+        {
+          "symbol": "I",
+          "meaning": "current（电流）",
+          "unit": "A"
+        },
+        {
+          "symbol": "R",
+          "meaning": "resistance（电阻）",
+          "unit": "Ω"
+        }
+      ],
+      "assumptions": [
+        "ohmic component with approximately linear V-I relationship（元件在工作范围内近似欧姆性）"
+      ],
+      "validity": {
+        "scope": "ohmic components under specified operating conditions",
+        "conditions": [
+          "temperature and physical conditions remain sufficiently stable"
+        ],
+        "limitations": [
+          "not a universal law for nonlinear components such as diodes"
+        ]
+      },
+      "status": "verified",
+      "provenance": [
+        {
+          "source_id": "openstax_college_physics_ohms_law",
+          "claim_or_support": "voltage, current, and resistance relationship",
+          "locator": "https://openstax.org/books/college-physics-2e/pages/20-2-ohms-law-resistance-and-simple-circuits"
+        }
+      ]
+    },
+    {
+      "id": "formula.compound_interest",
+      "type": "formula",
+      "title": "Compound Interest（复利）",
+      "domain": [
+        "finance",
+        "mathematics",
+        "金融",
+        "数学"
+      ],
+      "keywords": [
+        "compound interest",
+        "future value",
+        "principal",
+        "rate",
+        "period",
+        "复利",
+        "终值",
+        "本金",
+        "利率",
+        "期数"
+      ],
+      "expression": "FV = PV·(1 + r/n)^(n·t)",
+      "symbols": [
+        {
+          "symbol": "FV",
+          "meaning": "future value（终值）",
+          "unit": "currency"
+        },
+        {
+          "symbol": "PV",
+          "meaning": "present value/principal（现值/本金）",
+          "unit": "currency"
+        },
+        {
+          "symbol": "r",
+          "meaning": "nominal annual interest rate（名义年利率）",
+          "unit": "1/year"
+        },
+        {
+          "symbol": "n",
+          "meaning": "compounding periods per year（每年复利次数）",
+          "unit": "1/year"
+        },
+        {
+          "symbol": "t",
+          "meaning": "time（时间）",
+          "unit": "year"
+        }
+      ],
+      "assumptions": [
+        "fixed nominal annual rate（名义年利率固定）",
+        "interest is reinvested each compounding period（每期利息再投资）",
+        "no deposits or withdrawals during the period（期间无额外存取）"
+      ],
+      "validity": {
+        "scope": "discrete periodic compounding",
+        "conditions": [
+          "n > 0",
+          "t >= 0",
+          "1 + r/n > 0"
+        ],
+        "limitations": [
+          "excludes taxes, fees, changing rates, and cash flows during the period"
+        ]
+      },
+      "status": "verified",
+      "provenance": [
+        {
+          "source_id": "investor_gov_compound_interest",
+          "claim_or_support": "compound interest is earned on principal and accumulated interest; formula convention should be checked against compounding frequency",
+          "locator": "https://www.investor.gov/financial-tools-calculators/calculators/compound-interest-calculator"
+        }
+      ]
+    },
+    {
+      "id": "formula.break_even_units",
+      "type": "formula",
+      "title": "Break-even Quantity（盈亏平衡销量）",
+      "domain": [
+        "business",
+        "accounting",
+        "economics",
+        "商业",
+        "会计",
+        "经济学"
+      ],
+      "keywords": [
+        "break even",
+        "fixed costs",
+        "variable cost",
+        "selling price",
+        "contribution margin",
+        "盈亏平衡",
+        "固定成本",
+        "变动成本",
+        "售价",
+        "贡献毛益"
+      ],
+      "expression": "Q_BE = FC / (P - VC)",
+      "symbols": [
+        {
+          "symbol": "Q_BE",
+          "meaning": "break-even units（盈亏平衡销量）",
+          "unit": "units"
+        },
+        {
+          "symbol": "FC",
+          "meaning": "total fixed costs（固定成本总额）",
+          "unit": "currency"
+        },
+        {
+          "symbol": "P",
+          "meaning": "selling price per unit（单位售价）",
+          "unit": "currency/unit"
+        },
+        {
+          "symbol": "VC",
+          "meaning": "variable cost per unit（单位变动成本）",
+          "unit": "currency/unit"
+        }
+      ],
+      "assumptions": [
+        "single product or constant sales mix（单一产品或销售组合恒定）",
+        "constant unit price and variable cost（单位售价与变动成本恒定）",
+        "fixed costs remain fixed within relevant range（相关范围内固定成本不变）"
+      ],
+      "validity": {
+        "scope": "short-run cost-volume-profit analysis",
+        "conditions": [
+          "P > VC"
+        ],
+        "limitations": [
+          "does not model nonlinear costs, capacity constraints, uncertainty, or changing product mix"
+        ]
+      },
+      "status": "verified",
+      "provenance": [
+        {
+          "source_id": "openstax_principles_accounting_cost_volume_profit",
+          "claim_or_support": "break-even point in units is fixed costs divided by contribution margin per unit",
+          "locator": "https://openstax.org/books/principles-managerial-accounting/pages/3-2-calculate-a-break-even-point-in-units-and-sales-dollars"
+        }
+      ]
+    },
+    {
+      "id": "formula.simple_linear_growth",
+      "type": "formula",
+      "title": "Linear Growth（线性增长）",
+      "domain": [
+        "mathematics",
+        "statistics",
+        "business",
+        "数学",
+        "统计学",
+        "商业"
+      ],
+      "keywords": [
+        "linear growth",
+        "constant rate",
+        "slope",
+        "intercept",
+        "线性增长",
+        "固定增量",
+        "斜率",
+        "截距"
+      ],
+      "expression": "y = a + b·x",
+      "symbols": [
+        {
+          "symbol": "y",
+          "meaning": "dependent variable（因变量）",
+          "unit": "domain-specific"
+        },
+        {
+          "symbol": "a",
+          "meaning": "intercept（截距）",
+          "unit": "same as y"
+        },
+        {
+          "symbol": "b",
+          "meaning": "slope（斜率）",
+          "unit": "y-unit/x-unit"
+        },
+        {
+          "symbol": "x",
+          "meaning": "independent variable（自变量）",
+          "unit": "domain-specific"
+        }
+      ],
+      "assumptions": [
+        "the relationship is adequately approximated as linear over the studied range（研究区间内可近似线性）"
+      ],
+      "validity": {
+        "scope": "local or global linear approximation depending on the system",
+        "conditions": [
+          "the selected range supports a constant marginal change"
+        ],
+        "limitations": [
+          "extrapolation beyond observed range may be unreliable"
+        ]
+      },
+      "status": "verified",
+      "provenance": [
+        {
+          "source_id": "openstax_introductory_statistics_linear_regression",
+          "claim_or_support": "linear model representation with slope and intercept",
+          "locator": "https://openstax.org/books/introductory-statistics/pages/12-2-linear-equations"
+        }
+      ]
+    },
+    {
+      "id": "model.supply_demand_equilibrium",
+      "type": "model",
+      "title": "Supply-Demand Equilibrium（供需均衡模型）",
+      "domain": [
+        "economics",
+        "microeconomics",
+        "经济学",
+        "微观经济学"
+      ],
+      "keywords": [
+        "supply",
+        "demand",
+        "equilibrium",
+        "price",
+        "quantity",
+        "供给",
+        "需求",
+        "均衡",
+        "价格",
+        "数量"
+      ],
+      "expression": "Q_d(P*) = Q_s(P*)",
+      "symbols": [
+        {
+          "symbol": "Q_d",
+          "meaning": "quantity demanded（需求量）",
+          "unit": "units"
+        },
+        {
+          "symbol": "Q_s",
+          "meaning": "quantity supplied（供给量）",
+          "unit": "units"
+        },
+        {
+          "symbol": "P*",
+          "meaning": "equilibrium price（均衡价格）",
+          "unit": "currency/unit"
+        }
+      ],
+      "assumptions": [
+        "a defined market and time period（市场与时间范围明确）",
+        "price-taking competitive benchmark unless otherwise specified（未另行说明时以竞争市场基准为起点）"
+      ],
+      "validity": {
+        "scope": "partial-equilibrium analysis",
+        "conditions": [
+          "supply and demand schedules are defined for the same market and period"
+        ],
+        "limitations": [
+          "does not by itself capture market power, externalities, expectations, or general-equilibrium feedback"
+        ]
+      },
+      "status": "provisional",
+      "provenance": [
+        {
+          "source_id": "openstax_principles_economics_supply_demand",
+          "claim_or_support": "market equilibrium occurs where quantity demanded equals quantity supplied",
+          "locator": "https://openstax.org/books/principles-economics-3e/pages/3-2-demand-supply-and-equilibrium-in-markets-for-goods-and-services"
+        }
+      ]
+    },
+    {
+      "id": "model.compound_growth",
+      "type": "model",
+      "title": "Exponential Growth（指数增长模型）",
+      "domain": [
+        "mathematics",
+        "biology",
+        "finance",
+        "数学",
+        "生物学",
+        "金融"
+      ],
+      "keywords": [
+        "exponential growth",
+        "growth rate",
+        "doubling time",
+        "指数增长",
+        "增长率",
+        "翻倍时间"
+      ],
+      "expression": "N(t) = N₀·e^(r·t)",
+      "symbols": [
+        {
+          "symbol": "N(t)",
+          "meaning": "quantity at time t（t时刻数量）",
+          "unit": "domain-specific"
+        },
+        {
+          "symbol": "N₀",
+          "meaning": "initial quantity（初始数量）",
+          "unit": "same as N"
+        },
+        {
+          "symbol": "r",
+          "meaning": "continuous growth rate（连续增长率）",
+          "unit": "1/time"
+        },
+        {
+          "symbol": "t",
+          "meaning": "time（时间）",
+          "unit": "time"
+        }
+      ],
+      "assumptions": [
+        "constant proportional growth rate（比例增长率恒定）",
+        "unconstrained growth over the modeled interval（建模区间内不受资源约束）"
+      ],
+      "validity": {
+        "scope": "continuous-time growth approximation",
+        "conditions": [
+          "r is approximately constant over the interval"
+        ],
+        "limitations": [
+          "fails when carrying capacity, competition, or resource constraints dominate"
+        ]
+      },
+      "status": "provisional",
+      "provenance": [
+        {
+          "source_id": "openstax_biology_population_growth",
+          "claim_or_support": "exponential population growth under idealized unlimited-resource conditions",
+          "locator": "https://openstax.org/books/biology-2e/pages/45-3-population-growth-and-regulation"
+        }
+      ]
+    }
+  ]
+}
