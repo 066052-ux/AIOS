@@ -23,7 +23,7 @@
 
 ## Phase 3 — Synthesis and validation
 - [ ] Implement evidence synthesis with conflict preservation.
-- [ ] Add unit/dimensional checks for quantitative models.
+- [x] Add SI dimensional checks for supported arithmetic equations and numeric constraint checks.
 - [ ] Add assumption, scope, boundary, and counterexample checks.
 - [ ] Produce machine-readable validation reports.
 - [ ] Add benchmark cases across multiple domains.
