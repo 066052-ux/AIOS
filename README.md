@@ -21,7 +21,7 @@ Turn questions into structured, evidence-backed knowledge:
 - M004: deterministic evidence synthesis with duplicate handling, independence grouping, conflict preservation and causality limitations.
 - M005: deterministic proportional/linear pattern candidates, fit diagnostics and counterexample reporting.
 
-M005 accepts explicit numeric observations and emits hypotheses only. It does not infer causality, perform arbitrary scientific discovery, or certify laws. See [M004 specification](docs/m004-synthesis.md), [M005 specification](docs/m005-discovery.md), [M006 specification](docs/m006-composition.md) and [roadmap](docs/roadmap.md).
+M005 accepts explicit numeric observations and emits hypotheses only. It does not infer causality, perform arbitrary scientific discovery, or certify laws. See [M004 specification](docs/m004-synthesis.md), [M005 specification](docs/m005-discovery.md), [M006 specification](docs/m006-composition.md), [M007 specification](docs/m007-formula-structure.md) and [roadmap](docs/roadmap.md).
 
 ## Pattern discovery quick start
 ```bash
