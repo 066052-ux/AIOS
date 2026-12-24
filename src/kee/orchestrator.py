@@ -11,6 +11,7 @@ from .evolution import process_evolution
 from .knowledge_graph import query_graph
 from .knowledge_lifecycle import KnowledgeLifecycle, lifecycle_to_dict
 from .knowledge_fusion import discover_knowledge_relations
+from .hypothesis import generate_hypotheses, assess_hypothesis
 from .registry import KnowledgeRegistry
 from .retrieval_eval import evaluate_retrieval
 from .synthesis import Claim, Evidence, report_to_dict as synthesis_to_dict, synthesize
@@ -157,6 +158,22 @@ def run_pipeline(payload: dict[str, Any], *, registry: KnowledgeRegistry | None 
             )
         steps.append(_step("knowledge_fusion", fuse_knowledge))
 
+    hypothesis_payload = payload.get("hypothesis")
+    if hypothesis_payload is not None:
+        def manage_hypothesis():
+            if not isinstance(hypothesis_payload, dict):
+                raise ValueError("hypothesis must be an object")
+            if "relations" in hypothesis_payload:
+                return generate_hypotheses(hypothesis_payload["relations"])
+            if "record" in hypothesis_payload:
+                return assess_hypothesis(
+                    hypothesis_payload["record"],
+                    evidence=hypothesis_payload.get("evidence", []),
+                    numeric_tests=hypothesis_payload.get("numeric_tests", []),
+                )
+            raise ValueError("hypothesis requires relations or record")
+        steps.append(_step("hypothesis", manage_hypothesis))
+
     graph = payload.get("knowledge_graph")
     if graph is not None:
         steps.append(_step("knowledge_graph", lambda: query_graph(graph)))
@@ -177,7 +194,7 @@ def run_pipeline(payload: dict[str, Any], *, registry: KnowledgeRegistry | None 
     failed = [item.name for item in steps if item.status == "failed"]
     statuses = [item.status for item in steps]
     overall = "failed" if failed and len(failed) == len(steps) else "partial_failure" if failed else "completed"
-    if not failed and any(status in {"unknown", "provisional", "conflicted", "weak_candidate", "hypothesis_generated"} for status in statuses):
+    if not failed and any(status in {"unknown", "provisional", "conflicted", "weak_candidate", "hypothesis_generated", "hypotheses_generated", "hypothesis"} for status in statuses):
         overall = "qualified"
     return {
         "schema_version": "1.0",
