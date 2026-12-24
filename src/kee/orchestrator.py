@@ -17,6 +17,7 @@ from .holdout import evaluate_holdout
 from .cross_validation import evaluate_cross_validation
 from .applicability import assess_model_applicability
 from .evidence_quality import assess_evidence_quality
+from .evidence_reconciliation import reconcile_evidence
 from .registry import KnowledgeRegistry
 from .retrieval_eval import evaluate_retrieval
 from .synthesis import Claim, Evidence, report_to_dict as synthesis_to_dict, synthesize
@@ -230,6 +231,22 @@ def run_pipeline(payload: dict[str, Any], *, registry: KnowledgeRegistry | None 
     evidence_quality = payload.get("evidence_quality")
     if evidence_quality is not None:
         steps.append(_step("evidence_quality", lambda: assess_evidence_quality(evidence_quality)))
+
+    evidence_reconciliation = payload.get("evidence_reconciliation")
+    if evidence_reconciliation is not None:
+        def reconcile_evidence_stage():
+            if not isinstance(evidence_reconciliation, dict):
+                raise ValueError("evidence_reconciliation must be an object")
+            if "previous_records" not in evidence_reconciliation or "current_records" not in evidence_reconciliation:
+                raise ValueError("evidence_reconciliation requires previous_records and current_records")
+            return reconcile_evidence(
+                evidence_reconciliation["previous_records"],
+                evidence_reconciliation["current_records"],
+                as_of=evidence_reconciliation.get("as_of"),
+                freshness_days_by_domain=evidence_reconciliation.get("freshness_days_by_domain"),
+                source_priority=evidence_reconciliation.get("source_priority"),
+            )
+        steps.append(_step("evidence_reconciliation", reconcile_evidence_stage))
 
     model_applicability = payload.get("model_applicability")
     if model_applicability is not None:
