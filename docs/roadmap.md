@@ -27,7 +27,7 @@
 - [x] Add provenance-linked knowledge graph, conflict/orphan reporting and deterministic graph queries (M008).
 - [x] Report fit metrics and potential counterexamples; never promote candidates to verified knowledge.
 - [ ] Add assumption, scope, boundary and counterexample checks for registered domain models.
-- [ ] Add out-of-sample evaluation, uncertainty estimates and domain-specific benchmarks.
+- [x] Add explicit leakage-resistant holdout evaluation for proportional/linear candidates (M017).\n- [ ] Add repeated cross-validation, uncertainty estimates and domain-specific benchmarks.
 
 ## Phase 4 — Learning and controlled evolution
 - [x] Capture feedback and task outcomes in an auditable event ledger (M009).\n- [x] Generate evidence-linked improvement proposals from recorded failures (M009).\n- [x] Gate approval, implementation and rollback with explicit reviewer and regression checks (M009).
