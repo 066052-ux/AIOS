@@ -34,7 +34,7 @@ Each candidate includes:
 - source references and combined assumptions;
 - review questions designed to test meaning, units, boundaries, transfer and counterexamples.
 
-Candidate relations can be converted to graph edges with `relations_to_graph_edges`; these are emitted as `candidate_equivalent` with status `candidate`. The caller must provide graph nodes before inserting such edges into a graph.
+Candidate relations can be converted to graph edges with `relations_to_graph_edges`; these are emitted as `structurally_analogous` with status `candidate`, keeping analogy distinct from equivalence. The caller must provide graph nodes before inserting such edges into a graph.
 
 ## Safety and limitations
 
