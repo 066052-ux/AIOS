@@ -17,6 +17,7 @@ from .research_cycle import run_research_cycle
 from .holdout import evaluate_holdout
 from .cross_validation import evaluate_cross_validation
 from .applicability import assess_model_applicability
+from .evidence_quality import assess_evidence_quality
 from .registry import KnowledgeRegistry
 from .validation import validate_formula
 from .orchestrator import run_pipeline
@@ -48,6 +49,7 @@ def main() -> int:
     parser.add_argument("--evaluate-holdout", help="JSON object with separate training and holdout observation lists")
     parser.add_argument("--cross-validate", help="JSON object with observations, folds, repeats and seed")
     parser.add_argument("--check-model-applicability", help="JSON object with model, inputs and optional observed_counterexamples")
+    parser.add_argument("--audit-evidence-quality", help="JSON array of evidence records with provenance metadata")
     args = parser.parse_args()
     try:
         if args.pipeline is not None:
@@ -154,6 +156,11 @@ def main() -> int:
                 seed=payload.get("seed", 42),
                 min_r_squared=payload.get("min_r_squared", 0.8),
                 counterexample_tolerance=payload.get("counterexample_tolerance", 0.05))
+        if args.audit_evidence_quality:
+            payload = json.loads(args.audit_evidence_quality)
+            if not isinstance(payload, list):
+                raise ValueError("--audit-evidence-quality must be a JSON array")
+            output["evidence_quality"] = assess_evidence_quality(payload)
         if args.check_model_applicability:
             payload = json.loads(args.check_model_applicability)
             if not isinstance(payload, dict):
