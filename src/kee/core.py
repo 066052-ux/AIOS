@@ -52,12 +52,13 @@ class PipelineResult:
 
 
 _TASK_PATTERNS: tuple[tuple[TaskType, tuple[str, ...]], ...] = (
-    (TaskType.RESEARCH, ("research", "研究", "查资料", "检索")),
-    (TaskType.ANALYSIS, ("analy", "分析", "比较", "拆解")),
+    # Intent-specific verbs take precedence over generic retrieval words.
+    (TaskType.EVOLUTION, ("evolve", "improve", "优化", "进化", "迭代")),
     (TaskType.DECISION, ("decide", "decision", "决策", "应该选择", "是否值得")),
     (TaskType.EXECUTION, ("execute", "implement", "build", "执行", "开发", "实现", "安装")),
+    (TaskType.ANALYSIS, ("analy", "分析", "比较", "拆解")),
+    (TaskType.RESEARCH, ("research", "研究", "查资料", "检索")),
     (TaskType.LEARNING, ("learn", "学习", "解释", "教我")),
-    (TaskType.EVOLUTION, ("evolve", "improve", "优化", "进化", "迭代")),
 )
 
 
