@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "kee-engine"
-version = "0.5.0"
-description = "An evidence-aware Knowledge Evolution Engine with deterministic pattern discovery"
+version = "0.6.0"
+description = "An evidence-aware Knowledge Evolution Engine with deterministic model composition and pattern discovery"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
