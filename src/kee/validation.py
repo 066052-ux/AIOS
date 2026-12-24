@@ -26,6 +26,10 @@ class ValidationError(ValueError):
     pass
 
 
+class DimensionMismatch(ValidationError):
+    """A known expression has incompatible dimensions."""
+
+
 def _clean(dim: Mapping[str, int]) -> Dimension:
     return {key: value for key, value in dim.items() if value}
 
@@ -51,7 +55,7 @@ def _dimension(node: ast.AST, symbols: Mapping[str, Dimension]) -> Dimension:
         right = _dimension(node.right, symbols)
         if isinstance(node.op, (ast.Add, ast.Sub)):
             if left != right:
-                raise ValidationError(f"addition/subtraction dimension mismatch: {left} vs {right}")
+                raise DimensionMismatch(f"addition/subtraction dimension mismatch: {left} vs {right}")
             return left
         if isinstance(node.op, ast.Mult):
             return _combine(left, right)
@@ -84,6 +88,8 @@ def check_equation_dimensions(
     try:
         left = _dimension(_parse(left_text), symbols)
         right = _dimension(_parse(right_text), symbols)
+    except DimensionMismatch as exc:
+        return ValidationReport("failed", "dimensional_analysis", str(exc))
     except ValidationError as exc:
         return ValidationReport("unknown", "dimensional_analysis", str(exc))
     if left != right:
