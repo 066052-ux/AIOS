@@ -7,6 +7,7 @@ import sys
 
 from .core import KEEEngine, KEEError, KEERequest, TaskType
 from .registry import KnowledgeRegistry
+from .validation import validate_formula
 
 
 def main() -> int:
@@ -17,6 +18,10 @@ def main() -> int:
     parser.add_argument("--search-knowledge", action="store_true", help="Search the built-in formula/model registry")
     parser.add_argument("--type", dest="types", nargs="*", choices=["formula", "model"], default=["formula", "model"])
     parser.add_argument("--limit", type=int, default=5)
+    parser.add_argument("--validate-equation", help="Check dimensions, e.g. 'F = m * a'")
+    parser.add_argument("--symbol-dimensions", help="JSON object mapping symbols to SI base dimensions")
+    parser.add_argument("--constraints", help="JSON array of numeric conditions, e.g. '[\"P > VC\"]'")
+    parser.add_argument("--values", help="JSON object of numeric values for constraint checks")
     args = parser.parse_args()
     try:
         request = KEERequest(
@@ -32,6 +37,13 @@ def main() -> int:
             "next_actions": result.next_actions,
             "limitations": result.limitations,
         }
+        if args.validate_equation:
+            if not args.symbol_dimensions:
+                raise ValueError("--symbol-dimensions is required with --validate-equation")
+            dimensions = json.loads(args.symbol_dimensions)
+            constraints = json.loads(args.constraints) if args.constraints else []
+            values = json.loads(args.values) if args.values else None
+            output["validation"] = validate_formula(args.validate_equation, dimensions, constraints, values)
         if args.search_knowledge:
             registry = KnowledgeRegistry.default()
             candidates = registry.search(args.query, domains=args.domains, types=args.types, limit=args.limit)
