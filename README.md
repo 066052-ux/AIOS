@@ -80,3 +80,7 @@ Use `holdout_evaluation` in the pipeline or `--evaluate-holdout` in the CLI with
 
 ## Model applicability and failure boundaries (M019)
 Use `model_applicability` in a pipeline payload or `--check-model-applicability` in the CLI with explicit model metadata, inputs, declared numeric bounds and assumption states. Violated bounds/assumptions, supplied counterexamples or blocked lifecycle states return `stop_use`; missing inputs or unknown assumptions return `insufficient_context`. A passing contract returns `within_declared_scope_not_verified` and never proves model validity. See [M019 specification](docs/m019-applicability.md).
+
+
+## Evidence quality and provenance audit (M020)
+Use `evidence_quality` in a pipeline payload or `--audit-evidence-quality` in the CLI to audit evidence IDs, claim/source links, duplicate IDs, declared independence groups and provenance metadata (URL, publication date, method, evidence type and limitations). Results distinguish missing metadata and causal-overreach risks from metadata-complete records. Metadata completeness is never treated as truth or verification. See [M020 specification](docs/m020-evidence-quality.md).
