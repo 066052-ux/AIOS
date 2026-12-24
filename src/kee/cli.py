@@ -6,6 +6,7 @@ import json
 import sys
 
 from .core import KEEEngine, KEEError, KEERequest, TaskType
+from .composition import compose_models, report_to_dict as composition_report_to_dict
 from .discovery import Observation, discover_patterns, report_to_dict
 from .registry import KnowledgeRegistry
 from .validation import validate_formula
@@ -26,6 +27,7 @@ def main() -> int:
     parser.add_argument("--discover-data", help="JSON array of {observation_id, x, y} records for pattern discovery")
     parser.add_argument("--min-r-squared", type=float, default=0.8)
     parser.add_argument("--counterexample-tolerance", type=float, default=0.05)
+    parser.add_argument("--compose-models", help="JSON object with explicit models and connections")
     args = parser.parse_args()
     try:
         request = KEERequest(
@@ -59,6 +61,12 @@ def main() -> int:
                     "validity": x.validity, "symbols": x.symbols, "provenance": x.provenance,
                 } for x in candidates
             ]
+        if args.compose_models:
+            composition = json.loads(args.compose_models)
+            if not isinstance(composition, dict):
+                raise ValueError("--compose-models must be a JSON object")
+            report = compose_models(composition.get("models"), composition.get("connections"))
+            output["composition"] = composition_report_to_dict(report)
         if args.discover_data:
             raw = json.loads(args.discover_data)
             if not isinstance(raw, list):
