@@ -89,3 +89,8 @@ Use `evidence_quality` in a pipeline payload or `--audit-evidence-quality` in th
 ## M021 — Evidence conflict and change reconciliation
 
 Use `reconcile_evidence(previous_records, current_records)` to compare explicit evidence snapshots, detect opposing supports/refutes stances, and report additions, removals and changed records. Optional caller-defined domain freshness windows and source priorities are surfaced for review only. M021 never resolves conflicts automatically or mutates trusted knowledge; approved catalog changes remain governed by M013 `KnowledgeLifecycle`. See `docs/m021-evidence-reconciliation.md`.
+
+
+## M022 — Scoped evidence calibration
+
+Use `evidence_calibration` in a pipeline payload or `--calibrate-evidence` in the CLI with independently adjudicated historical outcomes. Calibration is isolated by exact source, domain and method; groups below the configured sample threshold receive no weight. Qualified groups report a Wilson interval and a conservative lower-bound estimate. These estimates are not universal source-authority scores or individual-claim truth probabilities, and they never mutate trusted knowledge. See `docs/m022-evidence-calibration.md`.
