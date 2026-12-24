@@ -16,10 +16,10 @@
 
 ## Phase 2 — Retrieval and model matching
 - [ ] Add source adapters with provenance.
-- [ ] Add formula/model registry and metadata.
-- [ ] Implement staged candidate retrieval and ranking.
+- [x] Add versioned formula/model registry and provenance-rich metadata (seed catalog: 5 formulas, 2 models).
+- [x] Implement lightweight staged candidate retrieval and deterministic ranking.
 - [ ] Add deduplication, caching, and invalidation rules.
-- [ ] Evaluate retrieval precision and recall.
+- [ ] Evaluate retrieval precision and recall on a labeled benchmark set (micro-benchmark harness added; quality evaluation pending).
 
 ## Phase 3 — Synthesis and validation
 - [ ] Implement evidence synthesis with conflict preservation.
