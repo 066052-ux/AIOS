@@ -170,7 +170,7 @@ class KnowledgeLifecycle:
                 raise ValueError("record already exists")
         elif rid not in self._catalog:
             raise ValueError("target record no longer exists")
-        if current and current.get("status") != "verified" and candidate.get("status") == "verified":
+        if change["operation"] != "restore" and current and current.get("status") != "verified" and candidate.get("status") == "verified":
             raise ValueError("lifecycle cannot promote knowledge to verified")
         updated = deepcopy(self._catalog)
         updated[rid] = candidate
