@@ -10,6 +10,7 @@ from .discovery import Observation, discover_patterns, report_to_dict as discove
 from .evolution import process_evolution
 from .knowledge_graph import query_graph
 from .knowledge_lifecycle import KnowledgeLifecycle, lifecycle_to_dict
+from .knowledge_fusion import discover_knowledge_relations
 from .registry import KnowledgeRegistry
 from .retrieval_eval import evaluate_retrieval
 from .synthesis import Claim, Evidence, report_to_dict as synthesis_to_dict, synthesize
@@ -141,6 +142,20 @@ def run_pipeline(payload: dict[str, Any], *, registry: KnowledgeRegistry | None 
                 counterexample_tolerance=discovery.get("counterexample_tolerance", 0.05))
             return discovery_to_dict(report)
         steps.append(_step("discovery", discover))
+
+    fusion = payload.get("knowledge_fusion")
+    if fusion is not None:
+        def fuse_knowledge():
+            if not isinstance(fusion, dict):
+                raise ValueError("knowledge_fusion must be an object")
+            if "records" not in fusion:
+                raise ValueError("knowledge_fusion requires explicit records")
+            return discover_knowledge_relations(
+                fusion["records"],
+                min_structure_similarity=fusion.get("min_structure_similarity", 0.75),
+                min_semantic_similarity=fusion.get("min_semantic_similarity", 0.25),
+            )
+        steps.append(_step("knowledge_fusion", fuse_knowledge))
 
     graph = payload.get("knowledge_graph")
     if graph is not None:
