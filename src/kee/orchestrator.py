@@ -18,6 +18,7 @@ from .cross_validation import evaluate_cross_validation
 from .applicability import assess_model_applicability
 from .evidence_quality import assess_evidence_quality
 from .evidence_reconciliation import reconcile_evidence
+from .evidence_calibration import calibrate_source_performance
 from .registry import KnowledgeRegistry
 from .retrieval_eval import evaluate_retrieval
 from .synthesis import Claim, Evidence, report_to_dict as synthesis_to_dict, synthesize
@@ -247,6 +248,20 @@ def run_pipeline(payload: dict[str, Any], *, registry: KnowledgeRegistry | None 
                 source_priority=evidence_reconciliation.get("source_priority"),
             )
         steps.append(_step("evidence_reconciliation", reconcile_evidence_stage))
+
+    evidence_calibration = payload.get("evidence_calibration")
+    if evidence_calibration is not None:
+        def calibrate_evidence_stage():
+            if not isinstance(evidence_calibration, dict):
+                raise ValueError("evidence_calibration must be an object")
+            if "adjudicated_records" not in evidence_calibration:
+                raise ValueError("evidence_calibration requires adjudicated_records")
+            return calibrate_source_performance(
+                evidence_calibration["adjudicated_records"],
+                min_samples=evidence_calibration.get("min_samples", 20),
+                confidence_z=evidence_calibration.get("confidence_z", 1.96),
+            )
+        steps.append(_step("evidence_calibration", calibrate_evidence_stage))
 
     model_applicability = payload.get("model_applicability")
     if model_applicability is not None:
