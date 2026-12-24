@@ -139,3 +139,25 @@ def test_pipeline_runs_bounded_research_cycle():
     assert stage["status"] in {"insufficient_local_knowledge", "knowledge_retrieved_no_hypothesis", "hypotheses_ready"}
     assert stage["output"]["algorithm_version"] == "0.16.0"
     assert "input_sha256" in stage["output"]
+
+
+def test_pipeline_runs_holdout_evaluation_without_training_leakage():
+    result = run_pipeline({
+        "query": "Evaluate a fitted numeric relationship",
+        "holdout_evaluation": {
+            "training": [
+                {"observation_id": "tr1", "x": 1, "y": 3},
+                {"observation_id": "tr2", "x": 2, "y": 5},
+                {"observation_id": "tr3", "x": 3, "y": 7},
+                {"observation_id": "tr4", "x": 4, "y": 9}
+            ],
+            "holdout": [
+                {"observation_id": "ho1", "x": 5, "y": 11},
+                {"observation_id": "ho2", "x": 6, "y": 13}
+            ]
+        }
+    })
+    stage = next(x for x in result["steps"] if x["name"] == "holdout_evaluation")
+    assert stage["output"]["algorithm_version"] == "0.17.0"
+    assert set(stage["output"]["training_ids"]).isdisjoint(stage["output"]["holdout_ids"])
+    assert stage["output"]["status"] == "holdout_passed_not_verified"
