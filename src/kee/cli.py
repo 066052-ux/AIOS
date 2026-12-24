@@ -8,8 +8,10 @@ import sys
 from .core import KEEEngine, KEEError, KEERequest, TaskType
 from .composition import compose_models, report_to_dict as composition_report_to_dict
 from .discovery import Observation, discover_patterns, report_to_dict
+from .evolution import process_evolution
+from .knowledge_graph import query_graph
 from .registry import KnowledgeRegistry
-from .validation import validate_formula\nfrom .knowledge_graph import query_graph
+from .validation import validate_formula
 
 
 def main() -> int:
@@ -22,12 +24,14 @@ def main() -> int:
     parser.add_argument("--limit", type=int, default=5)
     parser.add_argument("--validate-equation", help="Check dimensions, e.g. 'F = m * a'")
     parser.add_argument("--symbol-dimensions", help="JSON object mapping symbols to SI base dimensions")
-    parser.add_argument("--constraints", help="JSON array of numeric conditions, e.g. '[\"P > VC\"]'")
+    parser.add_argument("--constraints", help="JSON array of numeric conditions")
     parser.add_argument("--values", help="JSON object of numeric values for constraint checks")
-    parser.add_argument("--discover-data", help="JSON array of {observation_id, x, y} records for pattern discovery")
+    parser.add_argument("--discover-data", help="JSON array of numeric observations")
     parser.add_argument("--min-r-squared", type=float, default=0.8)
     parser.add_argument("--counterexample-tolerance", type=float, default=0.05)
-    parser.add_argument("--compose-models", help="JSON object with explicit models and connections")\n    parser.add_argument("--knowledge-graph", help="JSON object with explicit graph nodes, edges and query action")
+    parser.add_argument("--compose-models", help="JSON object with explicit models and connections")
+    parser.add_argument("--knowledge-graph", help="JSON object with explicit graph nodes, edges and query action")
+    parser.add_argument("--evolution", help="JSON object with feedback events, proposals and action")
     args = parser.parse_args()
     try:
         request = KEERequest(
@@ -78,9 +82,15 @@ def main() -> int:
                 counterexample_tolerance=args.counterexample_tolerance,
             )
             output["discovery"] = report_to_dict(report)
+        if args.knowledge_graph:
+            payload = json.loads(args.knowledge_graph)
+            output["knowledge_graph"] = query_graph(payload)
+        if args.evolution:
+            payload = json.loads(args.evolution)
+            output["evolution"] = process_evolution(payload)
         print(json.dumps(output, ensure_ascii=False, indent=2))
         return 0
-    except (KEEError, ValueError, TypeError) as exc:
+    except (KEEError, ValueError, TypeError, KeyError) as exc:
         print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
         return 2
 
