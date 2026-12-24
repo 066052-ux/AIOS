@@ -18,7 +18,7 @@
 - [x] Add SI dimensional checks and numeric constraint checks (M003).
 - [x] Add deterministic evidence synthesis with conflict preservation (M004).
 - [x] Preserve provenance, duplicate evidence IDs, independence groups and evidence types.
-- [x] Generate proportional and linear relationship hypotheses from numeric observations (M005).
+- [x] Generate proportional and linear relationship hypotheses from numeric observations (M005).\n- [x] Add explicit model composition and dependency-cycle/dimensional checks (M006).\n- [x] Add safe formula structure and conservative cross-domain candidate discovery (M007).\n- [x] Add provenance-linked knowledge graph, conflict/orphan reporting and deterministic graph queries (M008).
 - [x] Report fit metrics and potential counterexamples; never promote candidates to verified knowledge.
 - [ ] Add assumption, scope, boundary and counterexample checks for registered domain models.
 - [ ] Add out-of-sample evaluation, uncertainty estimates and domain-specific benchmarks.
