@@ -1,6 +1,6 @@
 """Knowledge Evolution Engine minimal runtime."""
 
-__version__ = "0.20.0"
+__version__ = "0.21.0"
 
 from .core import KEEEngine, KEERequest, KEEError, TaskType
 
