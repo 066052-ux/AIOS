@@ -81,8 +81,11 @@ def run_research_cycle(
             continue
         if not isinstance(payload, dict):
             raise ValueError(f"assessment for {hypothesis_id} must be an object")
+        record = payload.get("record", by_id[hypothesis_id])
+        if not isinstance(record, dict) or record.get("hypothesis_id") != hypothesis_id:
+            raise ValueError(f"assessment record id must match mapping key: {hypothesis_id}")
         assessments_out.append(assess_hypothesis(
-            payload.get("record", by_id[hypothesis_id]),
+            record,
             evidence=payload.get("evidence", []),
             numeric_tests=payload.get("numeric_tests", []),
         ))
