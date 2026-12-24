@@ -18,9 +18,15 @@ Turn questions into structured, evidence-backed knowledge:
 - M001: runnable Python minimum core, deterministic task routing, CLI and CI.
 - M002: provenance-aware formula/model registry and deterministic retrieval.
 - M003: safe dimensional analysis and numeric constraint checks.
-- M004: deterministic evidence synthesis with duplicate handling, source independence grouping, support/refutation conflict preservation and causality limitations.
+- M004: deterministic evidence synthesis with duplicate handling, independence grouping, conflict preservation and causality limitations.
+- M005: deterministic proportional/linear pattern candidates, fit diagnostics and counterexample reporting.
 
-M004 is an explicit evidence aggregation layer, not an autonomous research crawler or a calibrated probability engine. Its assessments remain provisional unless separately validated. See [M004 specification](docs/m004-synthesis.md) and [roadmap](docs/roadmap.md).
+M005 accepts explicit numeric observations and emits hypotheses only. It does not infer causality, perform arbitrary scientific discovery, or certify laws. See [M004 specification](docs/m004-synthesis.md), [M005 specification](docs/m005-discovery.md) and [roadmap](docs/roadmap.md).
+
+## Pattern discovery quick start
+```bash
+kee "inspect relationship" --discover-data '[{"observation_id":"o1","x":1,"y":3},{"observation_id":"o2","x":2,"y":5},{"observation_id":"o3","x":3,"y":7},{"observation_id":"o4","x":4,"y":9}]'
+```
 
 ## Task classes
 ANSWER · RESEARCH · ANALYSIS · DECISION · EXECUTION · LEARNING · EVOLUTION
