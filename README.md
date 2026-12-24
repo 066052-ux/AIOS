@@ -21,7 +21,7 @@ KEE is designed to make knowledge searchable, composable, executable, verifiable
 
 ## Repository status
 
-This repository was empty at bootstrap. This commit establishes the initial architecture contract and delivery roadmap. It is not yet a completed or production-ready KEE implementation.
+The architecture contract and roadmap are established. M001 now adds a runnable Python minimum-core implementation, CLI, example, tests, and CI workflow. The implementation has been committed, but automated test execution has not yet been independently confirmed. Retrieval, formula/model matching, synthesis, scientific validation, persistence, and controlled evolution remain future milestones.
 
 ## Architecture
 
