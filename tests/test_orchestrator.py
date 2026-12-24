@@ -91,3 +91,26 @@ def test_pipeline_runs_read_only_knowledge_lifecycle_audit():
     stage = next(x for x in result["steps"] if x["name"] == "knowledge_lifecycle")
     assert stage["output"]["catalog_version"] == 1
     assert stage["output"]["audit"]["source_freshness_unknown"] == ["formula.test"]
+
+
+def test_pipeline_runs_cross_domain_knowledge_fusion():
+    result = run_pipeline({
+        "query": "Discover structural analogies across domains",
+        "knowledge_fusion": {"records": [
+            {"id": "physics.force", "type": "formula", "domain": ["physics"],
+             "expression": "F = m * a", "symbols": [
+                 {"symbol": "F", "meaning": "force", "unit": "N"},
+                 {"symbol": "m", "meaning": "mass", "unit": "kg"},
+                 {"symbol": "a", "meaning": "acceleration", "unit": "m/s^2"}],
+             "provenance": [{"source_id": "physics-source"}]},
+            {"id": "engineering.load", "type": "formula", "domain": ["engineering"],
+             "expression": "L = x * y", "symbols": [
+                 {"symbol": "L", "meaning": "force", "unit": "N"},
+                 {"symbol": "x", "meaning": "net force", "unit": "N"},
+                 {"symbol": "y", "meaning": "load force", "unit": "N"}],
+             "provenance": [{"source_id": "engineering-source"}]}
+        ]}
+    })
+    stage = next(x for x in result["steps"] if x["name"] == "knowledge_fusion")
+    assert stage["output"]["relation_count"] == 1
+    assert stage["output"]["relations"][0]["status"] == "candidate"
