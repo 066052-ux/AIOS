@@ -76,3 +76,7 @@ Use `research_cycle` in a pipeline payload, or the `--research-cycle` CLI option
 
 ## Out-of-sample evaluation (M017)
 Use `holdout_evaluation` in the pipeline or `--evaluate-holdout` in the CLI with separate `training` and `holdout` observation lists. Model parameters are fitted on training rows only; disjoint IDs are enforced; holdout MAE, RMSE, R² and counterexamples are reported. A passing holdout remains unverified. See [M017 specification](docs/m017-holdout-evaluation.md).
+
+
+## Model applicability and failure boundaries (M019)
+Use `model_applicability` in a pipeline payload or `--check-model-applicability` in the CLI with explicit model metadata, inputs, declared numeric bounds and assumption states. Violated bounds/assumptions, supplied counterexamples or blocked lifecycle states return `stop_use`; missing inputs or unknown assumptions return `insufficient_context`. A passing contract returns `within_declared_scope_not_verified` and never proves model validity. See [M019 specification](docs/m019-applicability.md).
