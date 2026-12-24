@@ -19,6 +19,7 @@ from .applicability import assess_model_applicability
 from .evidence_quality import assess_evidence_quality
 from .evidence_reconciliation import reconcile_evidence
 from .evidence_calibration import calibrate_source_performance
+from .evidence_fusion import analyze_evidence_fusion
 from .registry import KnowledgeRegistry
 from .retrieval_eval import evaluate_retrieval
 from .synthesis import Claim, Evidence, report_to_dict as synthesis_to_dict, synthesize
@@ -262,6 +263,16 @@ def run_pipeline(payload: dict[str, Any], *, registry: KnowledgeRegistry | None 
                 confidence_z=evidence_calibration.get("confidence_z", 1.96),
             )
         steps.append(_step("evidence_calibration", calibrate_evidence_stage))
+
+    evidence_fusion = payload.get("evidence_fusion")
+    if evidence_fusion is not None:
+        def fuse_evidence_stage():
+            if not isinstance(evidence_fusion, dict):
+                raise ValueError("evidence_fusion must be an object")
+            if "claims" not in evidence_fusion or "evidence" not in evidence_fusion:
+                raise ValueError("evidence_fusion requires claims and evidence")
+            return analyze_evidence_fusion(evidence_fusion["claims"], evidence_fusion["evidence"])
+        steps.append(_step("evidence_fusion", fuse_evidence_stage))
 
     model_applicability = payload.get("model_applicability")
     if model_applicability is not None:
