@@ -32,11 +32,13 @@
 - [x] Generate improvement proposals from measured failures (M009).
 - [x] Require regression checks and explicit approval for trusted changes (M009).
 - [x] Record rollback references and append-only audit history (M009).
+- [x] Add unified demand-driven orchestration across existing specialist modules (M010).
 
 ## Phase 5 — Integrations and optimization
 - [ ] Expose stable APIs for ChatGPT/Codex/AI Agents.
 - [ ] Add optional Notion and database adapters.
-- [ ] Profile end-to-end latency and cost.
+- [ ] Profile end-to-end latency and cost on a fixed representative workload.
+- [ ] Add optional LLM and external-search provider adapters with explicit provenance contracts.
 - [ ] Optimize only measured bottlenecks.
 - [ ] Publish versioned releases and installation instructions.
 
