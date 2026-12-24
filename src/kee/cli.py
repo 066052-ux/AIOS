@@ -14,6 +14,7 @@ from .knowledge_lifecycle import KnowledgeLifecycle, lifecycle_to_dict
 from .knowledge_fusion import discover_knowledge_relations
 from .hypothesis import generate_hypotheses, assess_hypothesis
 from .research_cycle import run_research_cycle
+from .holdout import evaluate_holdout
 from .registry import KnowledgeRegistry
 from .validation import validate_formula
 from .orchestrator import run_pipeline
@@ -42,6 +43,7 @@ def main() -> int:
     parser.add_argument("--knowledge-fusion", help="JSON object with explicit cross-domain formula records")
     parser.add_argument("--hypothesis", help="JSON object with candidate relations or a hypothesis assessment record")
     parser.add_argument("--research-cycle", help="JSON object configuring the bounded local knowledge research cycle")
+    parser.add_argument("--evaluate-holdout", help="JSON object with separate training and holdout observation lists")
     args = parser.parse_args()
     try:
         if args.pipeline is not None:
@@ -129,6 +131,14 @@ def main() -> int:
                 min_structure_similarity=payload.get("min_structure_similarity", 0.75),
                 min_semantic_similarity=payload.get("min_semantic_similarity", 0.25),
                 assessments=payload.get("assessments", {}))
+        if args.evaluate_holdout:
+            payload = json.loads(args.evaluate_holdout)
+            if not isinstance(payload, dict):
+                raise ValueError("--evaluate-holdout must be a JSON object")
+            output["holdout_evaluation"] = evaluate_holdout(
+                payload.get("training"), payload.get("holdout"),
+                min_r_squared=payload.get("min_r_squared", 0.8),
+                counterexample_tolerance=payload.get("counterexample_tolerance", 0.05))
         print(json.dumps(output, ensure_ascii=False, indent=2))
         return 0
     except (KEEError, ValueError, TypeError, KeyError) as exc:
