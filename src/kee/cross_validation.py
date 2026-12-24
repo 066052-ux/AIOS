@@ -63,6 +63,8 @@ def evaluate_cross_validation(
             "evaluations": {},
             "limitations": ["At least five observations are required; each training fold must contain four or more rows."],
         }
+    if any(not isinstance(item, dict) for item in observations):
+        raise ValueError("each observation must be an object")
     ids = [item.get("observation_id") for item in observations]
     if any(not isinstance(value, str) or not value.strip() for value in ids):
         raise ValueError("every observation requires a non-empty observation_id")
