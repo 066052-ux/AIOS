@@ -22,7 +22,7 @@ def test_approval_implementation_and_rollback_gates():
         "id": "p1", "problem": "Bug", "change": "Fix bug",
         "evidence_event_ids": ["ev1"], "status": "pending"
     }])
-    with pytest.raises(ValueError, match="passing regression"):
+    with pytest.raises(ValueError, match="only approved"):
         ledger.decide("p1", "implement", reviewer="human", regression_passed=False)
     ledger.decide("p1", "approve", reviewer="human")
     with pytest.raises(ValueError, match="passing regression"):
@@ -55,7 +55,7 @@ def test_decision_requires_reviewer_and_valid_transition():
                                  evidence_event_ids=["ev1"])
     with pytest.raises(ValueError, match="reviewer"):
         ledger.decide("p1", "approve", reviewer="")
-    with pytest.raises(ValueError, match="only pending"):
+    with pytest.raises(ValueError, match="only approved"):
         ledger.decide("p1", "implement", reviewer="human")
 
 
