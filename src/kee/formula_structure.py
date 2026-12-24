@@ -68,7 +68,7 @@ def parse_formula(record: dict[str, Any]) -> FormulaStructure:
                                 tuple(record.get("assumptions", [])),
                                 (f"Expression is outside the supported safe grammar: {exc}",))
 
-    used = sorted({n.id for n in ast.walk(left_ast) + ast.walk(right_ast) if isinstance(n, ast.Name)})
+    used = sorted({n.id for n in list(ast.walk(left_ast)) + list(ast.walk(right_ast)) if isinstance(n, ast.Name)})
     metadata = record.get("symbols", [])
     by_symbol = {item.get("symbol"): item for item in metadata if isinstance(item, dict)}
     missing = [name for name in used if name not in by_symbol]
