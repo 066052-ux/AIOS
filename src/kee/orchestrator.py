@@ -15,6 +15,7 @@ from .hypothesis import generate_hypotheses, assess_hypothesis
 from .research_cycle import run_research_cycle
 from .holdout import evaluate_holdout
 from .cross_validation import evaluate_cross_validation
+from .applicability import assess_model_applicability
 from .registry import KnowledgeRegistry
 from .retrieval_eval import evaluate_retrieval
 from .synthesis import Claim, Evidence, report_to_dict as synthesis_to_dict, synthesize
@@ -225,6 +226,19 @@ def run_pipeline(payload: dict[str, Any], *, registry: KnowledgeRegistry | None 
             )
         steps.append(_step("cross_validation", evaluate_cross_validation_stage))
 
+    model_applicability = payload.get("model_applicability")
+    if model_applicability is not None:
+        def assess_applicability_stage():
+            if not isinstance(model_applicability, dict):
+                raise ValueError("model_applicability must be an object")
+            if "model" not in model_applicability or "inputs" not in model_applicability:
+                raise ValueError("model_applicability requires model and inputs")
+            return assess_model_applicability(
+                model_applicability["model"], model_applicability["inputs"],
+                observed_counterexamples=model_applicability.get("observed_counterexamples", []),
+            )
+        steps.append(_step("model_applicability", assess_applicability_stage))
+
     graph = payload.get("knowledge_graph")
     if graph is not None:
         steps.append(_step("knowledge_graph", lambda: query_graph(graph)))
@@ -245,7 +259,7 @@ def run_pipeline(payload: dict[str, Any], *, registry: KnowledgeRegistry | None 
     failed = [item.name for item in steps if item.status == "failed"]
     statuses = [item.status for item in steps]
     overall = "failed" if failed and len(failed) == len(steps) else "partial_failure" if failed else "completed"
-    if not failed and any(status in {"unknown", "provisional", "conflicted", "weak_candidate", "hypothesis_generated", "hypotheses_generated", "hypothesis", "hypotheses_ready", "knowledge_retrieved_no_hypothesis", "holdout_passed_not_verified", "holdout_counterexample_found", "insufficient_training_variation", "insufficient_data"} for status in statuses):
+    if not failed and any(status in {"unknown", "provisional", "conflicted", "weak_candidate", "hypothesis_generated", "hypotheses_generated", "hypothesis", "hypotheses_ready", "knowledge_retrieved_no_hypothesis", "holdout_passed_not_verified", "holdout_counterexample_found", "insufficient_training_variation", "insufficient_data", "insufficient_context", "within_declared_scope_not_verified", "stop_use"} for status in statuses):
         overall = "qualified"
     return {
         "schema_version": "1.0",
