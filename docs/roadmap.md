@@ -26,7 +26,7 @@
 - [x] Add safe formula structure and conservative cross-domain candidate discovery (M007).
 - [x] Add provenance-linked knowledge graph, conflict/orphan reporting and deterministic graph queries (M008).
 - [x] Report fit metrics and potential counterexamples; never promote candidates to verified knowledge.
-- [ ] Add assumption, scope, boundary and counterexample checks for registered domain models.
+- [x] Add explicit model applicability, assumption, scope-boundary and counterexample checks (M019).
 - [x] Add explicit leakage-resistant holdout evaluation for proportional/linear candidates (M017).\n- [x] Add deterministic repeated K-fold evaluation, empirical metric distributions and parameter-stability diagnostics (M018).\n- [ ] Add calibrated uncertainty intervals, group/time-aware split strategies and domain-specific benchmarks.
 
 ## Phase 4 — Learning and controlled evolution
