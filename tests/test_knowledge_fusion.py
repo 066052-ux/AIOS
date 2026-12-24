@@ -88,5 +88,5 @@ def test_candidate_relation_can_be_exported_as_graph_edge():
         }]
     }
     edge = relations_to_graph_edges(report)[0]
-    assert edge["relation"] == "candidate_equivalent"
+    assert edge["relation"] == "structurally_analogous"
     assert edge["status"] == "candidate"
