@@ -16,6 +16,7 @@ from .research_cycle import run_research_cycle
 from .holdout import evaluate_holdout
 from .cross_validation import evaluate_cross_validation
 from .applicability import assess_model_applicability
+from .evidence_quality import assess_evidence_quality
 from .registry import KnowledgeRegistry
 from .retrieval_eval import evaluate_retrieval
 from .synthesis import Claim, Evidence, report_to_dict as synthesis_to_dict, synthesize
@@ -225,6 +226,10 @@ def run_pipeline(payload: dict[str, Any], *, registry: KnowledgeRegistry | None 
                 counterexample_tolerance=cross_validation.get("counterexample_tolerance", 0.05),
             )
         steps.append(_step("cross_validation", evaluate_cross_validation_stage))
+
+    evidence_quality = payload.get("evidence_quality")
+    if evidence_quality is not None:
+        steps.append(_step("evidence_quality", lambda: assess_evidence_quality(evidence_quality)))
 
     model_applicability = payload.get("model_applicability")
     if model_applicability is not None:
