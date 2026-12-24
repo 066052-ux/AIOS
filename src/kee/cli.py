@@ -18,6 +18,7 @@ from .holdout import evaluate_holdout
 from .cross_validation import evaluate_cross_validation
 from .applicability import assess_model_applicability
 from .evidence_quality import assess_evidence_quality
+from .evidence_reconciliation import reconcile_evidence
 from .registry import KnowledgeRegistry
 from .validation import validate_formula
 from .orchestrator import run_pipeline
@@ -50,6 +51,7 @@ def main() -> int:
     parser.add_argument("--cross-validate", help="JSON object with observations, folds, repeats and seed")
     parser.add_argument("--check-model-applicability", help="JSON object with model, inputs and optional observed_counterexamples")
     parser.add_argument("--audit-evidence-quality", help="JSON array of evidence records with provenance metadata")
+    parser.add_argument("--reconcile-evidence", help="JSON object with previous_records and current_records snapshots")
     args = parser.parse_args()
     try:
         if args.pipeline is not None:
@@ -161,6 +163,15 @@ def main() -> int:
             if not isinstance(payload, list):
                 raise ValueError("--audit-evidence-quality must be a JSON array")
             output["evidence_quality"] = assess_evidence_quality(payload)
+        if args.reconcile_evidence:
+            payload = json.loads(args.reconcile_evidence)
+            if not isinstance(payload, dict):
+                raise ValueError("--reconcile-evidence must be a JSON object")
+            output["evidence_reconciliation"] = reconcile_evidence(
+                payload.get("previous_records", []), payload.get("current_records", []),
+                as_of=payload.get("as_of"),
+                freshness_days_by_domain=payload.get("freshness_days_by_domain"),
+                source_priority=payload.get("source_priority"))
         if args.check_model_applicability:
             payload = json.loads(args.check_model_applicability)
             if not isinstance(payload, dict):
