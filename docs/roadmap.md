@@ -11,7 +11,8 @@
 
 ## Phase 2 — Retrieval and model matching
 - [x] Add versioned formula/model registry and deterministic local retrieval (5 formulas, 2 models).
-- [ ] Add source adapters, deduplication, caching and invalidation.
+- [x] Add an in-memory inverted index, query trace and catalog integrity audit (M011).
+- [ ] Add source adapters, persistent caching and invalidation.
 - [ ] Evaluate retrieval precision/recall on a labeled benchmark set.
 
 ## Phase 3 — Synthesis, discovery and validation
