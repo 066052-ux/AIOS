@@ -24,8 +24,12 @@ Turn questions into structured, evidence-backed knowledge:
 - M007: safe formula canonicalization and conservative cross-domain candidate matching.
 - M008: auditable knowledge graph with provenance-linked relations, conflict queries and path/neighbor traversal.\n- M009: append-only feedback ledger and human-approved evolution lifecycle with regression and rollback gates.
 - M010: demand-driven reasoning orchestrator combining existing KEE modules with per-stage status, timing and error isolation.
+- M011: indexed local knowledge retrieval, query trace, catalog audit and duplicate-review signals.
 
 M005 accepts explicit numeric observations and emits hypotheses only. It does not infer causality, perform arbitrary scientific discovery, or certify laws. See [M004 specification](docs/m004-synthesis.md), [M005 specification](docs/m005-discovery.md), [M006 specification](docs/m006-composition.md), [M007 specification](docs/m007-formula-structure.md), [M008 specification](docs/m008-knowledge-graph.md), [M009 specification](docs/m009-evolution.md) and [roadmap](docs/roadmap.md).
+
+## Indexed knowledge retrieval
+The local registry builds an inverted index per catalog snapshot. Use `search_report()` for query traces and `audit()` for catalog integrity signals. These are lexical retrieval and review tools, not semantic search or scientific verification. See [M011 specification](docs/m011-retrieval.md).
 
 ## Unified pipeline quick start
 ```bash
