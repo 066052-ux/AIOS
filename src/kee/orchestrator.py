@@ -14,6 +14,7 @@ from .knowledge_fusion import discover_knowledge_relations
 from .hypothesis import generate_hypotheses, assess_hypothesis
 from .research_cycle import run_research_cycle
 from .holdout import evaluate_holdout
+from .cross_validation import evaluate_cross_validation
 from .registry import KnowledgeRegistry
 from .retrieval_eval import evaluate_retrieval
 from .synthesis import Claim, Evidence, report_to_dict as synthesis_to_dict, synthesize
@@ -207,6 +208,23 @@ def run_pipeline(payload: dict[str, Any], *, registry: KnowledgeRegistry | None 
             )
         steps.append(_step("holdout_evaluation", evaluate_holdout_stage))
 
+    cross_validation = payload.get("cross_validation")
+    if cross_validation is not None:
+        def evaluate_cross_validation_stage():
+            if not isinstance(cross_validation, dict):
+                raise ValueError("cross_validation must be an object")
+            if "observations" not in cross_validation:
+                raise ValueError("cross_validation requires explicit observations")
+            return evaluate_cross_validation(
+                cross_validation["observations"],
+                folds=cross_validation.get("folds", 5),
+                repeats=cross_validation.get("repeats", 3),
+                seed=cross_validation.get("seed", 42),
+                min_r_squared=cross_validation.get("min_r_squared", 0.8),
+                counterexample_tolerance=cross_validation.get("counterexample_tolerance", 0.05),
+            )
+        steps.append(_step("cross_validation", evaluate_cross_validation_stage))
+
     graph = payload.get("knowledge_graph")
     if graph is not None:
         steps.append(_step("knowledge_graph", lambda: query_graph(graph)))
@@ -227,7 +245,7 @@ def run_pipeline(payload: dict[str, Any], *, registry: KnowledgeRegistry | None 
     failed = [item.name for item in steps if item.status == "failed"]
     statuses = [item.status for item in steps]
     overall = "failed" if failed and len(failed) == len(steps) else "partial_failure" if failed else "completed"
-    if not failed and any(status in {"unknown", "provisional", "conflicted", "weak_candidate", "hypothesis_generated", "hypotheses_generated", "hypothesis", "hypotheses_ready", "knowledge_retrieved_no_hypothesis", "holdout_passed_not_verified", "holdout_counterexample_found", "insufficient_training_variation"} for status in statuses):
+    if not failed and any(status in {"unknown", "provisional", "conflicted", "weak_candidate", "hypothesis_generated", "hypotheses_generated", "hypothesis", "hypotheses_ready", "knowledge_retrieved_no_hypothesis", "holdout_passed_not_verified", "holdout_counterexample_found", "insufficient_training_variation", "insufficient_data"} for status in statuses):
         overall = "qualified"
     return {
         "schema_version": "1.0",
