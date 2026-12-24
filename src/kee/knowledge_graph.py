@@ -115,7 +115,7 @@ class KnowledgeGraph:
         return None
 
     def report(self) -> GraphReport:
-        connected = {x for e in self.edges.values() for x in (e["source"], e["target"])}
+        connected = {x for e in self.edges.values() for x in (e["source"], e["target"])}\n        connected.update(x for e in self.edges.values() for x in e.get("evidence_ids", []))
         orphans = tuple(sorted(set(self.nodes) - connected))
         return GraphReport(
             status="conflicted" if self.conflicts() else "provisional" if orphans or any(e["status"] != "verified" for e in self.edges.values()) else "reviewed",
