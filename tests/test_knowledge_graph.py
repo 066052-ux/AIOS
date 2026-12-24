@@ -73,3 +73,14 @@ def test_orphan_detection_and_invalid_actions():
     assert KnowledgeGraph(nodes, edges).report().orphan_node_ids == ("isolated",)
     with pytest.raises(ValueError, match="unsupported graph action"):
         query_graph({"nodes": nodes, "edges": edges, "action": "mutate"})
+
+
+def test_structural_analogy_is_distinct_from_equivalence():
+    nodes = [
+        {"id": "f1", "type": "formula", "domains": ["physics"]},
+        {"id": "f2", "type": "formula", "domains": ["economics"]},
+    ]
+    edges = [{"id": "analogy:f1:f2", "source": "f1", "target": "f2",
+              "relation": "structurally_analogous", "status": "candidate"}]
+    report = KnowledgeGraph(nodes, edges).report()
+    assert report.status == "provisional"
