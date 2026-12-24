@@ -1,7 +1,29 @@
-"""Knowledge Evolution Engine minimal runtime."""
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
 
-__version__ = "0.19.0"
+[project]
+name = "kee-engine"
+version = "0.20.0"
+description = "An evidence-aware Knowledge Evolution Engine with formula discovery, model composition and auditable knowledge graphs, controlled evolution, unified orchestration and versioned knowledge lifecycle and cross-domain knowledge fusion and falsifiable hypothesis assessment and bounded research cycle and out-of-sample holdout evaluation and repeated cross-validation diagnostics and model applicability boundary checks"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+authors = [{ name = "AIOS Contributors" }]
+dependencies = []
 
-from .core import KEEEngine, KEERequest, KEEError, TaskType
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
 
-__all__ = ["KEEEngine", "KEERequest", "KEEError", "TaskType"]
+[project.scripts]
+kee = "kee.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+kee = ["data/*.json"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
