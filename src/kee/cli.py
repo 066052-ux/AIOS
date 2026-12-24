@@ -6,6 +6,7 @@ import json
 import sys
 
 from .core import KEEEngine, KEEError, KEERequest, TaskType
+from .discovery import Observation, discover_patterns, report_to_dict
 from .registry import KnowledgeRegistry
 from .validation import validate_formula
 
@@ -22,6 +23,9 @@ def main() -> int:
     parser.add_argument("--symbol-dimensions", help="JSON object mapping symbols to SI base dimensions")
     parser.add_argument("--constraints", help="JSON array of numeric conditions, e.g. '[\"P > VC\"]'")
     parser.add_argument("--values", help="JSON object of numeric values for constraint checks")
+    parser.add_argument("--discover-data", help="JSON array of {observation_id, x, y} records for pattern discovery")
+    parser.add_argument("--min-r-squared", type=float, default=0.8)
+    parser.add_argument("--counterexample-tolerance", type=float, default=0.05)
     args = parser.parse_args()
     try:
         request = KEERequest(
@@ -55,9 +59,20 @@ def main() -> int:
                     "validity": x.validity, "symbols": x.symbols, "provenance": x.provenance,
                 } for x in candidates
             ]
+        if args.discover_data:
+            raw = json.loads(args.discover_data)
+            if not isinstance(raw, list):
+                raise ValueError("--discover-data must be a JSON array")
+            observations = [Observation(**item) for item in raw]
+            report = discover_patterns(
+                observations,
+                min_r_squared=args.min_r_squared,
+                counterexample_tolerance=args.counterexample_tolerance,
+            )
+            output["discovery"] = report_to_dict(report)
         print(json.dumps(output, ensure_ascii=False, indent=2))
         return 0
-    except (KEEError, ValueError) as exc:
+    except (KEEError, ValueError, TypeError) as exc:
         print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
         return 2
 
