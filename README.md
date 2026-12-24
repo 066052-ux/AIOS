@@ -84,3 +84,8 @@ Use `model_applicability` in a pipeline payload or `--check-model-applicability`
 
 ## Evidence quality and provenance audit (M020)
 Use `evidence_quality` in a pipeline payload or `--audit-evidence-quality` in the CLI to audit evidence IDs, claim/source links, duplicate IDs, declared independence groups and provenance metadata (URL, publication date, method, evidence type and limitations). Results distinguish missing metadata and causal-overreach risks from metadata-complete records. Metadata completeness is never treated as truth or verification. See [M020 specification](docs/m020-evidence-quality.md).
+
+
+## M021 — Evidence conflict and change reconciliation
+
+Use `reconcile_evidence(previous_records, current_records)` to compare explicit evidence snapshots, detect opposing supports/refutes stances, and report additions, removals and changed records. Optional caller-defined domain freshness windows and source priorities are surfaced for review only. M021 never resolves conflicts automatically or mutates trusted knowledge; approved catalog changes remain governed by M013 `KnowledgeLifecycle`. See `docs/m021-evidence-reconciliation.md`.
