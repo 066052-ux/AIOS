@@ -27,6 +27,7 @@ Turn questions into structured, evidence-backed knowledge:
 - M011: indexed local knowledge retrieval, query trace, catalog audit and duplicate-review signals.
 - M012: offline labeled retrieval evaluation with Precision@k, Recall@k, MRR and NDCG@k.
 - M013: approval-gated knowledge lifecycle with versioned snapshots, stale-write protection, rollback and source metadata audits.
+- M014: conservative cross-domain formula fusion using normalized operator structure, explicit semantic metadata and unit/dimension compatibility.
 
 M005 accepts explicit numeric observations and emits hypotheses only. It does not infer causality, perform arbitrary scientific discovery, or certify laws. See [M004 specification](docs/m004-synthesis.md), [M005 specification](docs/m005-discovery.md), [M006 specification](docs/m006-composition.md), [M007 specification](docs/m007-formula-structure.md), [M008 specification](docs/m008-knowledge-graph.md), [M009 specification](docs/m009-evolution.md) and [roadmap](docs/roadmap.md).
 
@@ -59,3 +60,7 @@ ANSWER · RESEARCH · ANALYSIS · DECISION · EXECUTION · LEARNING · EVOLUTION
 
 ## Versioned knowledge lifecycle (M013)
 `KnowledgeLifecycle` supports proposed → approved → applied/rejected changes for create, update, deprecate and restore operations. Each applied change creates a new catalog snapshot; rollback creates another version and preserves the audit trail. The lifecycle cannot introduce or promote records to `verified`. Missing source quality or freshness metadata remains unknown. Stateful mutations require a persistent host session; the CLI and pipeline expose read-only audits. See [M013 specification](docs/m013-knowledge-lifecycle.md).
+
+
+## Cross-domain knowledge fusion (M014)
+Use `knowledge_fusion` in a pipeline payload with explicit formula/model `records` to identify review-only structural analogies across distinct domains. Candidates require structural similarity plus at least one semantically matched symbol pair with compatible explicit dimensions or exact unit labels. Results include source references, assumptions and falsification/review questions. No records are merged, no causal claim is inferred and no candidate is promoted to verified. The CLI also exposes `--knowledge-fusion`. See [M014 specification](docs/m014-knowledge-fusion.md).
