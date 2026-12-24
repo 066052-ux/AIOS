@@ -27,7 +27,7 @@ Turn questions into structured, evidence-backed knowledge:
 - M011: indexed local knowledge retrieval, query trace, catalog audit and duplicate-review signals.
 - M012: offline labeled retrieval evaluation with Precision@k, Recall@k, MRR and NDCG@k.
 - M013: approval-gated knowledge lifecycle with versioned snapshots, stale-write protection, rollback and source metadata audits.
-- M014: conservative cross-domain formula fusion using normalized operator structure, explicit semantic metadata and unit/dimension compatibility.
+- M014: conservative cross-domain formula fusion using normalized operator structure, explicit semantic metadata and unit/dimension compatibility.\n- M015: auditable hypothesis generation and falsification assessment with explicit predictions, counterexamples, evidence synthesis and reproducible input fingerprints.
 
 M005 accepts explicit numeric observations and emits hypotheses only. It does not infer causality, perform arbitrary scientific discovery, or certify laws. See [M004 specification](docs/m004-synthesis.md), [M005 specification](docs/m005-discovery.md), [M006 specification](docs/m006-composition.md), [M007 specification](docs/m007-formula-structure.md), [M008 specification](docs/m008-knowledge-graph.md), [M009 specification](docs/m009-evolution.md) and [roadmap](docs/roadmap.md).
 
@@ -64,3 +64,7 @@ ANSWER · RESEARCH · ANALYSIS · DECISION · EXECUTION · LEARNING · EVOLUTION
 
 ## Cross-domain knowledge fusion (M014)
 Use `knowledge_fusion` in a pipeline payload with explicit formula/model `records` to identify review-only structural analogies across distinct domains. Candidates require structural similarity plus at least one semantically matched symbol pair with compatible explicit dimensions or exact unit labels. Results include source references, assumptions and falsification/review questions. No records are merged, no causal claim is inferred and no candidate is promoted to verified. The CLI also exposes `--knowledge-fusion`. See [M014 specification](docs/m014-knowledge-fusion.md).
+
+
+## Hypothesis generation and falsification (M015)
+Use the `hypothesis` pipeline payload with explicit `relations` to generate reviewable hypotheses from M014 candidates, or provide a `record` with explicit predictions, falsification conditions, evidence requirements, optional evidence and numeric tests to assess one. Predictions are never invented. Numeric tests compare caller-supplied observed/predicted values against caller-supplied tolerances; counterexamples reject the tested hypothesis, while passing tests never prove it. Reports include provenance references, algorithm version and SHA-256 input fingerprint. The CLI exposes `--hypothesis`. See [M015 specification](docs/m015-hypothesis-engine.md).
