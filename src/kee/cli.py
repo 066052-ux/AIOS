@@ -9,7 +9,7 @@ from .core import KEEEngine, KEEError, KEERequest, TaskType
 from .composition import compose_models, report_to_dict as composition_report_to_dict
 from .discovery import Observation, discover_patterns, report_to_dict
 from .registry import KnowledgeRegistry
-from .validation import validate_formula
+from .validation import validate_formula\nfrom .knowledge_graph import query_graph
 
 
 def main() -> int:
@@ -27,7 +27,7 @@ def main() -> int:
     parser.add_argument("--discover-data", help="JSON array of {observation_id, x, y} records for pattern discovery")
     parser.add_argument("--min-r-squared", type=float, default=0.8)
     parser.add_argument("--counterexample-tolerance", type=float, default=0.05)
-    parser.add_argument("--compose-models", help="JSON object with explicit models and connections")
+    parser.add_argument("--compose-models", help="JSON object with explicit models and connections")\n    parser.add_argument("--knowledge-graph", help="JSON object with explicit graph nodes, edges and query action")
     args = parser.parse_args()
     try:
         request = KEERequest(
