@@ -37,6 +37,7 @@
 - [x] Record rollback references and append-only audit history (M009).
 - [x] Add unified demand-driven orchestration across existing specialist modules (M010).
 - [x] Add versioned knowledge lifecycle and controlled catalog changes (M013).
+- [x] Add conservative cross-domain formula fusion with structure, semantic, unit and provenance checks (M014).
 
 ## Phase 5 — Integrations and optimization
 - [ ] Expose stable APIs for ChatGPT/Codex/AI Agents.
