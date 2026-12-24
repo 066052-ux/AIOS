@@ -19,6 +19,7 @@ from .cross_validation import evaluate_cross_validation
 from .applicability import assess_model_applicability
 from .evidence_quality import assess_evidence_quality
 from .evidence_reconciliation import reconcile_evidence
+from .evidence_calibration import calibrate_source_performance
 from .registry import KnowledgeRegistry
 from .validation import validate_formula
 from .orchestrator import run_pipeline
@@ -52,6 +53,7 @@ def main() -> int:
     parser.add_argument("--check-model-applicability", help="JSON object with model, inputs and optional observed_counterexamples")
     parser.add_argument("--audit-evidence-quality", help="JSON array of evidence records with provenance metadata")
     parser.add_argument("--reconcile-evidence", help="JSON object with previous_records and current_records snapshots")
+    parser.add_argument("--calibrate-evidence", help="JSON object with independently adjudicated_records and optional calibration policy")
     args = parser.parse_args()
     try:
         if args.pipeline is not None:
@@ -172,6 +174,14 @@ def main() -> int:
                 as_of=payload.get("as_of"),
                 freshness_days_by_domain=payload.get("freshness_days_by_domain"),
                 source_priority=payload.get("source_priority"))
+        if args.calibrate_evidence:
+            payload = json.loads(args.calibrate_evidence)
+            if not isinstance(payload, dict):
+                raise ValueError("--calibrate-evidence must be a JSON object")
+            output["evidence_calibration"] = calibrate_source_performance(
+                payload.get("adjudicated_records", []),
+                min_samples=payload.get("min_samples", 20),
+                confidence_z=payload.get("confidence_z", 1.96))
         if args.check_model_applicability:
             payload = json.loads(args.check_model_applicability)
             if not isinstance(payload, dict):
