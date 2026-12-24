@@ -71,7 +71,7 @@ def _parse(record: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(symbols, list):
         raise ValueError("symbols must be a list")
     by_name = {x.get("symbol"): x for x in symbols if isinstance(x, dict) and isinstance(x.get("symbol"), str)}
-    names = sorted({x.id for x in ast.walk(left) + ast.walk(right) if isinstance(x, ast.Name)})
+    names = sorted({x.id for x in list(ast.walk(left)) + list(ast.walk(right)) if isinstance(x, ast.Name)})
     missing = [name for name in names if name not in by_name]
     if missing:
         raise ValueError(f"missing symbol metadata: {', '.join(missing)}")
