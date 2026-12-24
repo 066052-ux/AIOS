@@ -6,6 +6,7 @@ import json
 import sys
 
 from .core import KEEEngine, KEEError, KEERequest, TaskType
+from .registry import KnowledgeRegistry
 
 
 def main() -> int:
@@ -13,6 +14,9 @@ def main() -> int:
     parser.add_argument("query", help="Natural-language task or question")
     parser.add_argument("--task", choices=[x.value for x in TaskType], help="Explicit task class")
     parser.add_argument("--domains", nargs="*", default=[], help="Domain hints")
+    parser.add_argument("--search-knowledge", action="store_true", help="Search the built-in formula/model registry")
+    parser.add_argument("--type", dest="types", nargs="*", choices=["formula", "model"], default=["formula", "model"])
+    parser.add_argument("--limit", type=int, default=5)
     args = parser.parse_args()
     try:
         request = KEERequest(
@@ -21,15 +25,27 @@ def main() -> int:
             context={"domains": args.domains},
         )
         result = KEEEngine().run(request)
-        print(json.dumps({
+        output = {
             "status": result.status,
             "task_type": result.task_type,
             "problem": result.problem,
             "next_actions": result.next_actions,
             "limitations": result.limitations,
-        }, ensure_ascii=False, indent=2))
+        }
+        if args.search_knowledge:
+            registry = KnowledgeRegistry.default()
+            candidates = registry.search(args.query, domains=args.domains, types=args.types, limit=args.limit)
+            output["knowledge_candidates"] = [
+                {
+                    "id": x.id, "type": x.type, "title": x.title, "expression": x.expression,
+                    "domains": x.domains, "status": x.status, "score": x.score,
+                    "matched_terms": x.matched_terms, "assumptions": x.assumptions,
+                    "validity": x.validity, "symbols": x.symbols, "provenance": x.provenance,
+                } for x in candidates
+            ]
+        print(json.dumps(output, ensure_ascii=False, indent=2))
         return 0
-    except KEEError as exc:
+    except (KEEError, ValueError) as exc:
         print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
         return 2
 
