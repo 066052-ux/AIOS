@@ -20,6 +20,7 @@ from .applicability import assess_model_applicability
 from .evidence_quality import assess_evidence_quality
 from .evidence_reconciliation import reconcile_evidence
 from .evidence_calibration import calibrate_source_performance
+from .evidence_fusion import analyze_evidence_fusion
 from .registry import KnowledgeRegistry
 from .validation import validate_formula
 from .orchestrator import run_pipeline
@@ -54,6 +55,7 @@ def main() -> int:
     parser.add_argument("--audit-evidence-quality", help="JSON array of evidence records with provenance metadata")
     parser.add_argument("--reconcile-evidence", help="JSON object with previous_records and current_records snapshots")
     parser.add_argument("--calibrate-evidence", help="JSON object with independently adjudicated_records and optional calibration policy")
+    parser.add_argument("--fuse-evidence", help="JSON object with explicit claims and evidence intervals")
     args = parser.parse_args()
     try:
         if args.pipeline is not None:
@@ -174,6 +176,11 @@ def main() -> int:
                 as_of=payload.get("as_of"),
                 freshness_days_by_domain=payload.get("freshness_days_by_domain"),
                 source_priority=payload.get("source_priority"))
+        if args.fuse_evidence:
+            payload = json.loads(args.fuse_evidence)
+            if not isinstance(payload, dict) or "claims" not in payload or "evidence" not in payload:
+                raise ValueError("--fuse-evidence requires a JSON object with claims and evidence")
+            output["evidence_fusion"] = analyze_evidence_fusion(payload["claims"], payload["evidence"])
         if args.calibrate_evidence:
             payload = json.loads(args.calibrate_evidence)
             if not isinstance(payload, dict):
