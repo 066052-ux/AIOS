@@ -35,7 +35,8 @@ def test_freshness_uses_only_caller_supplied_policy():
 
 
 def test_source_priority_is_reported_not_interpreted():
-    result = reconcile_evidence([], [ev("e1"), ev("e2")],
+    records = [ev("e1"), ev("e2")]
+    result = reconcile_evidence(records, records,
                                 source_priority={"s-e1": 1, "s-e2": 2})
     assert result["caller_defined_source_priority"] == [
         {"source_id": "s-e1", "priority": 1}, {"source_id": "s-e2", "priority": 2}
