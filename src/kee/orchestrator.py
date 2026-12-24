@@ -1,0 +1,154 @@
+"""Deterministic, demand-driven orchestration across KEE capabilities."""
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass
+from time import perf_counter
+from typing import Any
+
+from .core import KEEEngine, KEERequest, TaskType
+from .discovery import Observation, discover_patterns, report_to_dict as discovery_to_dict
+from .evolution import process_evolution
+from .knowledge_graph import query_graph
+from .registry import KnowledgeRegistry
+from .synthesis import Claim, Evidence, report_to_dict as synthesis_to_dict, synthesize
+from .validation import validate_formula
+from .composition import compose_models, report_to_dict as composition_to_dict
+
+
+@dataclass(frozen=True)
+class StepResult:
+    name: str
+    status: str
+    duration_ms: float
+    output: Any
+    error: str | None = None
+
+
+def _step(name: str, fn) -> StepResult:
+    started = perf_counter()
+    try:
+        output = fn()
+        status = str(output.get("status", "completed")) if isinstance(output, dict) else "completed"
+        return StepResult(name, status, round((perf_counter() - started) * 1000, 3), output)
+    except (ValueError, TypeError, KeyError) as exc:
+        return StepResult(name, "failed", round((perf_counter() - started) * 1000, 3), None, str(exc))
+
+
+def run_pipeline(payload: dict[str, Any], *, registry: KnowledgeRegistry | None = None) -> dict[str, Any]:
+    """Run only explicitly requested specialist stages; never invent missing inputs."""
+    if not isinstance(payload, dict):
+        raise ValueError("pipeline payload must be an object")
+    query = payload.get("query")
+    if not isinstance(query, str) or not query.strip():
+        raise ValueError("pipeline requires a non-empty query")
+
+    domains = payload.get("domains", [])
+    if not isinstance(domains, list) or any(not isinstance(x, str) for x in domains):
+        raise ValueError("domains must be a list of strings")
+    raw_task = payload.get("task_type")
+    task = TaskType(raw_task) if raw_task else None
+    base = KEEEngine().run(KEERequest(query=query, task_type=task, context={"domains": domains}))
+    steps: list[StepResult] = [
+        StepResult("structure", base.status, 0.0, {
+            "task_type": base.task_type, "problem": base.problem,
+            "next_actions": list(base.next_actions), "limitations": list(base.limitations),
+        })
+    ]
+
+    retrieval = payload.get("retrieval", {})
+    if retrieval is True:
+        retrieval = {"enabled": True}
+    if retrieval is not False and retrieval is not None:
+        if not isinstance(retrieval, dict):
+            raise ValueError("retrieval must be an object, boolean or null")
+        if retrieval.get("enabled", False):
+            def retrieve():
+                catalog = registry or KnowledgeRegistry.default()
+                candidates = catalog.search(
+                    query, domains=domains,
+                    types=retrieval.get("types", ["formula", "model"]),
+                    limit=retrieval.get("limit", 5),
+                    min_score=retrieval.get("min_score", 0.0),
+                    include_provisional=retrieval.get("include_provisional", True),
+                )
+                return {"status": "completed", "registry_size": catalog.size,
+                        "candidates": [asdict(item) for item in candidates]}
+            steps.append(_step("retrieval", retrieve))
+
+    validation = payload.get("validation")
+    if validation is not None:
+        def validate():
+            if not isinstance(validation, dict):
+                raise ValueError("validation must be an object")
+            required = ("equation", "symbol_dimensions")
+            if any(key not in validation for key in required):
+                raise ValueError("validation requires equation and symbol_dimensions")
+            return validate_formula(
+                validation["equation"], validation["symbol_dimensions"],
+                validation.get("constraints"), validation.get("values"))
+        steps.append(_step("validation", validate))
+
+    composition = payload.get("composition")
+    if composition is not None:
+        def compose():
+            if not isinstance(composition, dict):
+                raise ValueError("composition must be an object")
+            report = compose_models(composition.get("models"), composition.get("connections"))
+            return composition_to_dict(report)
+        steps.append(_step("composition", compose))
+
+    evidence_payload = payload.get("synthesis")
+    if evidence_payload is not None:
+        def assess():
+            if not isinstance(evidence_payload, dict):
+                raise ValueError("synthesis must be an object")
+            claims = [Claim(**item) for item in evidence_payload.get("claims", [])]
+            evidence = [Evidence(**item) for item in evidence_payload.get("evidence", [])]
+            return synthesis_to_dict(synthesize(claims, evidence))
+        steps.append(_step("synthesis", assess))
+
+    discovery = payload.get("discovery")
+    if discovery is not None:
+        def discover():
+            if not isinstance(discovery, dict):
+                raise ValueError("discovery must be an object")
+            points = [Observation(**item) for item in discovery.get("observations", [])]
+            report = discover_patterns(
+                points,
+                min_r_squared=discovery.get("min_r_squared", 0.8),
+                counterexample_tolerance=discovery.get("counterexample_tolerance", 0.05))
+            return discovery_to_dict(report)
+        steps.append(_step("discovery", discover))
+
+    graph = payload.get("knowledge_graph")
+    if graph is not None:
+        steps.append(_step("knowledge_graph", lambda: query_graph(graph)))
+
+    evolution = payload.get("evolution")
+    if evolution is not None:
+        steps.append(_step("evolution", lambda: process_evolution(evolution)))
+
+    failed = [item.name for item in steps if item.status == "failed"]
+    statuses = [item.status for item in steps]
+    overall = "failed" if failed else "completed"
+    if any(status in {"unknown", "provisional", "conflicted", "weak_candidate", "hypothesis_generated"} for status in statuses):
+        overall = "qualified" if not failed else "partial_failure"
+    return {
+        "schema_version": "1.0",
+        "status": overall,
+        "query": query.strip(),
+        "task_type": base.task_type,
+        "steps": [asdict(item) for item in steps],
+        "summary": {
+            "executed_steps": [item.name for item in steps],
+            "failed_steps": failed,
+            "step_count": len(steps),
+        },
+        "limitations": [
+            "The orchestrator routes explicit inputs to deterministic specialist modules; it is not an LLM and does not perform web retrieval.",
+            "Specialist stages run only when their input payload is supplied or explicitly enabled.",
+            "A successful pipeline run does not imply that every claim is true; specialist status and limitations remain authoritative.",
+            "Hypotheses, provisional assessments and graph structure are never promoted to verified knowledge.",
+            "Per-step duration is local wall-clock timing and is not a benchmark of end-to-end model or network latency.",
+        ],
+    }
