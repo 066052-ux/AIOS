@@ -32,13 +32,13 @@ def generate_hypotheses(relations: list[dict[str, Any]]) -> dict[str, Any]:
         if not all(isinstance(x, str) and x.strip() for x in (relation_id, left, right)):
             rejected.append({"index": index, "reason": "relation_id and record ids are required"})
             continue
+        if relation.get("status") not in {"candidate", "provisional", "hypothesis"}:
+            rejected.append({"relation_id": relation_id, "reason": "relation is not an eligible candidate"})
+            continue
         if relation_id in seen:
             rejected.append({"relation_id": relation_id, "reason": "duplicate relation_id"})
             continue
         seen.add(relation_id)
-        if relation.get("status") not in {"candidate", "provisional", "hypothesis"}:
-            rejected.append({"relation_id": relation_id, "reason": "relation is not an eligible candidate"})
-            continue
         hypothesis_id = f"hypothesis:{relation_id}"
         hypotheses.append({
             "hypothesis_id": hypothesis_id,
