@@ -13,7 +13,8 @@
 - [x] Add versioned formula/model registry and deterministic local retrieval (5 formulas, 2 models).
 - [x] Add an in-memory inverted index, query trace and catalog integrity audit (M011).
 - [ ] Add source adapters, persistent caching and invalidation.
-- [ ] Evaluate retrieval precision/recall on a labeled benchmark set.
+- [x] Add offline labeled retrieval evaluation metrics and initial smoke benchmark (M012).
+- [ ] Expand and independently review benchmark labels before using them as release gates.
 
 ## Phase 3 — Synthesis, discovery and validation
 - [x] Add SI dimensional checks and numeric constraint checks (M003).
