@@ -9,6 +9,7 @@ from .core import KEEEngine, KEERequest, TaskType
 from .discovery import Observation, discover_patterns, report_to_dict as discovery_to_dict
 from .evolution import process_evolution
 from .knowledge_graph import query_graph
+from .knowledge_lifecycle import KnowledgeLifecycle, lifecycle_to_dict
 from .registry import KnowledgeRegistry
 from .retrieval_eval import evaluate_retrieval
 from .synthesis import Claim, Evidence, report_to_dict as synthesis_to_dict, synthesize
@@ -145,6 +146,15 @@ def run_pipeline(payload: dict[str, Any], *, registry: KnowledgeRegistry | None 
     if graph is not None:
         steps.append(_step("knowledge_graph", lambda: query_graph(graph)))
 
+    lifecycle = payload.get("knowledge_lifecycle")
+    if lifecycle is not None:
+        def manage_knowledge_lifecycle():
+            if not isinstance(lifecycle, dict):
+                raise ValueError("knowledge_lifecycle must be an object")
+            engine = KnowledgeLifecycle(lifecycle.get("records", []), version=lifecycle.get("version", 1))
+            return lifecycle_to_dict(engine.report())
+        steps.append(_step("knowledge_lifecycle", manage_knowledge_lifecycle))
+
     evolution = payload.get("evolution")
     if evolution is not None:
         steps.append(_step("evolution", lambda: process_evolution(evolution)))
@@ -171,5 +181,6 @@ def run_pipeline(payload: dict[str, Any], *, registry: KnowledgeRegistry | None 
             "A successful pipeline run does not imply that every claim is true; specialist status and limitations remain authoritative.",
             "Hypotheses, provisional assessments and graph structure are never promoted to verified knowledge.",
             "Per-step duration is local wall-clock timing and is not a benchmark of end-to-end model or network latency.",
+            "Knowledge lifecycle reporting is read-only in a single pipeline call; stateful changes require a persistent host session.",
         ],
     }
