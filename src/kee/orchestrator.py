@@ -64,15 +64,23 @@ def run_pipeline(payload: dict[str, Any], *, registry: KnowledgeRegistry | None 
         if retrieval.get("enabled", False):
             def retrieve():
                 catalog = registry or KnowledgeRegistry.default()
-                candidates = catalog.search(
+                report = catalog.search_report(
                     query, domains=domains,
                     types=retrieval.get("types", ["formula", "model"]),
                     limit=retrieval.get("limit", 5),
                     min_score=retrieval.get("min_score", 0.0),
                     include_provisional=retrieval.get("include_provisional", True),
                 )
-                return {"status": "completed", "registry_size": catalog.size,
-                        "candidates": [asdict(item) for item in candidates]}
+                result = {"status": "completed", "registry_size": catalog.size,
+                          "catalog_version": report.catalog_version,
+                          "query_terms": list(report.query_terms),
+                          "candidate_count": report.candidate_count,
+                          "returned_count": report.returned_count,
+                          "candidates": [asdict(item) for item in report.results],
+                          "limitations": list(report.limitations)}
+                if retrieval.get("audit", False):
+                    result["catalog_audit"] = catalog.audit()
+                return result
             steps.append(_step("retrieval", retrieve))
 
     validation = payload.get("validation")
