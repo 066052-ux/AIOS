@@ -18,17 +18,20 @@
 - [x] Add SI dimensional checks and numeric constraint checks (M003).
 - [x] Add deterministic evidence synthesis with conflict preservation (M004).
 - [x] Preserve provenance, duplicate evidence IDs, independence groups and evidence types.
-- [x] Generate proportional and linear relationship hypotheses from numeric observations (M005).\n- [x] Add explicit model composition and dependency-cycle/dimensional checks (M006).\n- [x] Add safe formula structure and conservative cross-domain candidate discovery (M007).\n- [x] Add provenance-linked knowledge graph, conflict/orphan reporting and deterministic graph queries (M008).
+- [x] Generate proportional and linear relationship hypotheses from numeric observations (M005).
+- [x] Add explicit model composition and dependency-cycle/dimensional checks (M006).
+- [x] Add safe formula structure and conservative cross-domain candidate discovery (M007).
+- [x] Add provenance-linked knowledge graph, conflict/orphan reporting and deterministic graph queries (M008).
 - [x] Report fit metrics and potential counterexamples; never promote candidates to verified knowledge.
 - [ ] Add assumption, scope, boundary and counterexample checks for registered domain models.
 - [ ] Add out-of-sample evaluation, uncertainty estimates and domain-specific benchmarks.
 
 ## Phase 4 — Learning and controlled evolution
-- [ ] Capture user feedback and task outcomes.
+- [x] Capture feedback and task outcomes in an auditable event ledger (M009).\n- [x] Generate evidence-linked improvement proposals from recorded failures (M009).\n- [x] Gate approval, implementation and rollback with explicit reviewer and regression checks (M009).
 - [ ] Build a versioned evaluation set.
-- [ ] Generate improvement proposals from measured failures.
-- [ ] Require regression checks and explicit approval for trusted changes.
-- [ ] Add rollback and audit history.
+- [x] Generate improvement proposals from measured failures (M009).
+- [x] Require regression checks and explicit approval for trusted changes (M009).
+- [x] Record rollback references and append-only audit history (M009).
 
 ## Phase 5 — Integrations and optimization
 - [ ] Expose stable APIs for ChatGPT/Codex/AI Agents.
