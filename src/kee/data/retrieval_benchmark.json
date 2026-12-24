@@ -1,0 +1,51 @@
+{
+  "benchmark_version": "1.0.0",
+  "description": "Initial hand-labeled smoke benchmark; expand and independently review before using as a quality gate.",
+  "cases": [
+    {
+      "query": "Newton force mass acceleration",
+      "domains": [
+        "physics"
+      ],
+      "relevant_ids": [
+        "formula.newton_second_law"
+      ]
+    },
+    {
+      "query": "欧姆定律 电压 电流 电阻",
+      "domains": [
+        "物理"
+      ],
+      "relevant_ids": [
+        "formula.ohms_law"
+      ]
+    },
+    {
+      "query": "compound interest principal future value rate",
+      "domains": [
+        "finance"
+      ],
+      "relevant_ids": [
+        "formula.compound_interest"
+      ]
+    },
+    {
+      "query": "盈亏平衡 固定成本 变动成本 售价",
+      "domains": [
+        "商业"
+      ],
+      "relevant_ids": [
+        "formula.break_even_units"
+      ]
+    },
+    {
+      "query": "supply demand equilibrium price quantity",
+      "domains": [
+        "economics"
+      ],
+      "relevant_ids": [
+        "model.supply_demand_equilibrium"
+      ]
+    }
+  ]
+}
