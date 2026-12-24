@@ -7,7 +7,7 @@ from typing import Any
 
 NODE_TYPES = {"concept", "formula", "model", "variable", "evidence", "claim", "observation", "source"}
 RELATIONS = {"uses_variable", "derived_from", "supports", "contradicts", "depends_on",
-             "candidate_equivalent", "applies_under", "refutes"}
+             "candidate_equivalent", "structurally_analogous", "applies_under", "refutes"}
 STATUSES = {"candidate", "provisional", "verified", "conflicted", "refuted", "unknown"}
 
 
