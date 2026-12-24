@@ -14,12 +14,14 @@
 - [ ] Add source adapters, deduplication, caching and invalidation.
 - [ ] Evaluate retrieval precision/recall on a labeled benchmark set.
 
-## Phase 3 — Synthesis and validation
+## Phase 3 — Synthesis, discovery and validation
 - [x] Add SI dimensional checks and numeric constraint checks (M003).
 - [x] Add deterministic evidence synthesis with conflict preservation (M004).
 - [x] Preserve provenance, duplicate evidence IDs, independence groups and evidence types.
-- [ ] Add assumption, scope, boundary and counterexample checks.
-- [ ] Add calibrated evidence evaluation and benchmark cases across domains.
+- [x] Generate proportional and linear relationship hypotheses from numeric observations (M005).
+- [x] Report fit metrics and potential counterexamples; never promote candidates to verified knowledge.
+- [ ] Add assumption, scope, boundary and counterexample checks for registered domain models.
+- [ ] Add out-of-sample evaluation, uncertainty estimates and domain-specific benchmarks.
 
 ## Phase 4 — Learning and controlled evolution
 - [ ] Capture user feedback and task outcomes.
