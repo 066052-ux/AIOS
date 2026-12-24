@@ -62,3 +62,19 @@ def test_pipeline_synthesis_keeps_provisional_not_verified():
     assessment = result["steps"][1]["output"]["assessments"][0]
     assert assessment["status"] == "provisional"
     assert "causation" in assessment["limitations"][0]
+
+
+def test_pipeline_runs_labeled_retrieval_evaluation():
+    result = run_pipeline({
+        "query": "Evaluate local retrieval",
+        "retrieval_evaluation": {
+            "k": 3,
+            "cases": [{
+                "query": "欧姆定律 电压 电流 电阻",
+                "domains": ["物理"],
+                "relevant_ids": ["formula.ohms_law"],
+            }],
+        },
+    })
+    stage = next(x for x in result["steps"] if x["name"] == "retrieval_evaluation")
+    assert stage["output"]["metrics"]["recall_at_k"] == 1.0
