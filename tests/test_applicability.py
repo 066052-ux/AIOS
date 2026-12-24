@@ -52,9 +52,10 @@ def test_deprecated_model_is_blocked():
     assert result["stop_use"] is True
 
 
-def test_invalid_numeric_inputs_and_bounds_are_rejected():
-    with pytest.raises(ValueError, match="numeric"):
-        assess_model_applicability(sample_model(), {"mass": True, "velocity": 10})
+def test_invalid_numeric_inputs_trigger_stop_use_and_invalid_bounds_are_rejected():
+    invalid = assess_model_applicability(sample_model(), {"mass": True, "velocity": 10})
+    assert invalid["status"] == "stop_use"
+    assert invalid["violations"][0]["type"] == "invalid_input"
     model = sample_model()
     model["input_bounds"]["mass"] = {"min": 10, "max": 1}
     with pytest.raises(ValueError, match="finite min"):
