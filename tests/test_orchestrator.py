@@ -78,3 +78,16 @@ def test_pipeline_runs_labeled_retrieval_evaluation():
     })
     stage = next(x for x in result["steps"] if x["name"] == "retrieval_evaluation")
     assert stage["output"]["metrics"]["recall_at_k"] == 1.0
+
+
+def test_pipeline_runs_read_only_knowledge_lifecycle_audit():
+    result = run_pipeline({
+        "query": "Audit knowledge catalog lifecycle",
+        "knowledge_lifecycle": {"records": [{
+            "id": "formula.test", "type": "formula", "expression": "y=x",
+            "status": "provisional", "provenance": [{"source_id": "s1"}]
+        }]}
+    })
+    stage = next(x for x in result["steps"] if x["name"] == "knowledge_lifecycle")
+    assert stage["output"]["catalog_version"] == 1
+    assert stage["output"]["audit"]["source_freshness_unknown"] == ["formula.test"]
