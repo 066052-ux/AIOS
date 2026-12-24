@@ -1,0 +1,64 @@
+import pytest
+
+from kee.orchestrator import run_pipeline
+
+
+def test_minimal_pipeline_only_structures():
+    result = run_pipeline({"query": "Explain compound growth"})
+    assert result["status"] == "completed"
+    assert result["task_type"] == "ANSWER"
+    assert result["summary"]["executed_steps"] == ["structure"]
+
+
+def test_pipeline_runs_requested_retrieval():
+    result = run_pipeline({"query": "Newton force acceleration", "retrieval": {"enabled": True}})
+    assert "retrieval" in result["summary"]["executed_steps"]
+    assert result["steps"][1]["output"]["registry_size"] >= 1
+
+
+def test_pipeline_runs_validation_and_preserves_result():
+    result = run_pipeline({
+        "query": "Check equation",
+        "validation": {
+            "equation": "F = m * a",
+            "symbol_dimensions": {
+                "F": {"M": 1, "L": 1, "T": -2},
+                "m": {"M": 1},
+                "a": {"L": 1, "T": -2},
+            },
+        },
+    })
+    assert result["steps"][1]["output"]["status"] == "passed"
+
+
+def test_pipeline_captures_stage_error_and_continues():
+    result = run_pipeline({
+        "query": "Analyze observations",
+        "discovery": {"observations": []},
+        "knowledge_graph": {"nodes": [], "edges": [], "action": "report"},
+    })
+    assert result["status"] == "partial_failure"
+    assert result["steps"][1]["status"] == "failed"
+    assert result["steps"][2]["name"] == "knowledge_graph"
+
+
+def test_pipeline_rejects_invalid_top_level_payload():
+    with pytest.raises(ValueError, match="non-empty query"):
+        run_pipeline({"query": " "})
+
+
+def test_pipeline_synthesis_keeps_provisional_not_verified():
+    result = run_pipeline({
+        "query": "Assess claim",
+        "synthesis": {
+            "claims": [{"claim_id": "c1", "text": "Claim"}],
+            "evidence": [{
+                "evidence_id": "e1", "source_id": "s1", "claim_id": "c1",
+                "stance": "supports", "quality": 0.8, "directness": 0.8,
+                "evidence_type": "observational"
+            }],
+        },
+    })
+    assessment = result["steps"][1]["output"]["assessments"][0]
+    assert assessment["status"] == "provisional"
+    assert "causation" in assessment["limitations"][0]
