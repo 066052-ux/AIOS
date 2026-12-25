@@ -15,7 +15,7 @@
 - [ ] Add source adapters, persistent caching and invalidation.
 - [x] Add offline labeled retrieval evaluation metrics and initial smoke benchmark (M012).
 - [x] Add approval-gated versioned knowledge lifecycle, stale-write checks, snapshot rollback and provenance metadata audit (M013).
-- [ ] Expand and independently review benchmark labels before using them as release gates.
+- [x] Add labeled canonical-record retrieval evaluation with ranking metrics, per-domain diagnostics and reproducible benchmark fingerprints (M033).\n- [ ] Expand and independently review benchmark labels before using them as release gates.
 
 ## Phase 3 — Synthesis, discovery and validation
 - [x] Add SI dimensional checks and numeric constraint checks (M003).
