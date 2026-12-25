@@ -11,7 +11,7 @@ import http.client
 import math
 import ssl
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from kee.anchor_protocol import (
     AnchorProtocolError,
@@ -58,8 +58,12 @@ class HTTPSAnchorSubmitter:
             raise ValueError("anchor endpoint must not contain user information")
         if parsed.query or parsed.fragment:
             raise ValueError("anchor endpoint must not contain query or fragment")
-        if not parsed.path.startswith("/") or any(
-            segment in {".", ".."} for segment in parsed.path.split("/")
+        decoded_path = unquote(parsed.path)
+        if (
+            not parsed.path.startswith("/")
+            or "\\" in decoded_path
+            or any(ord(char) < 32 or ord(char) == 127 for char in decoded_path)
+            or any(segment in {".", ".."} for segment in decoded_path.split("/"))
         ):
             raise ValueError("anchor endpoint path is invalid")
         try:
