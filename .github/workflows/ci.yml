@@ -9,6 +9,7 @@ on:
       - feat/kee-m052-protocol-primitives
       - docs/kee-m052-remote-anchor-service-contract
       - feat/kee-m052-anchor-http-server
+      - feat/kee-m052-anchor-signer-abstraction
 
 jobs:
   test:
