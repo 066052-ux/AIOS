@@ -311,6 +311,11 @@ def create_manifest(
     software_protocol_versions: Mapping[str, str],
 ) -> dict[str, object]:
     normalized = canonical_entries(entries)
+    normalized_scope = validate_scope(scope)
+    expected_scope = [(p["tenant_ref"], p["stream_ref"]) for p in normalized_scope["tenant_streams"]]
+    actual_scope = [_entry_key(item) for item in normalized]
+    if expected_scope != actual_scope:
+        raise AntiRollbackError("manifest scope does not exactly match snapshot entries")
     manifest = {
         "protocol": MANIFEST_PROTOCOL,
         "checkpoint_authority_id": checkpoint_authority_id,
@@ -443,6 +448,7 @@ def classify_recovery(
     *, recovered_entries: Sequence[Mapping[str, object]],
     external_entries: Sequence[Mapping[str, object]],
     manifest_epoch: int, verifier_high_water: Mapping[str, object] | None,
+    manifest_sha256: str | None = None,
     manifest_chain_valid: bool = True, inclusion_proof_valid: bool = True,
     authority_available: bool = True,
 ) -> dict[str, object]:
@@ -458,8 +464,8 @@ def classify_recovery(
         if manifest_epoch < high_epoch:
             return {"classification": "authority_rollback_suspected", "affected_streams": []}
         if manifest_epoch == high_epoch and verifier_high_water.get("manifest_sha256") is not None:
-            # A different digest at the same epoch is an equivocation, not a normal restore.
-            pass
+            if manifest_sha256 is not None and manifest_sha256 != verifier_high_water["manifest_sha256"]:
+                return {"classification": "checkpoint_equivocation", "affected_streams": []}
     recovered = {_entry_key(item): validate_entry(item) for item in recovered_entries}
     external = {_entry_key(item): validate_entry(item) for item in external_entries}
     affected = []
