@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "kee-engine"
-version = "0.39.0"
-description = "Evidence-aware Knowledge Evolution Engine with deterministic discovery, evaluation, planning, approval-gated execution and unified plan-only workflow and persistent task lifecycle and verified execution feedback"
+version = "0.40.0"
+description = "Evidence-aware Knowledge Evolution Engine with deterministic discovery, evaluation, planning, approval-gated execution and unified plan-only workflow and persistent task lifecycle and verified execution feedback and durable scheduler"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
