@@ -141,7 +141,8 @@ def test_task_read_response_size_is_bounded(monkeypatch):
         def get_task(self, task_id):
             return {"task_id": task_id, "payload": "x" * MAX_REQUEST_BYTES}
 
-    create_mcp_server(task_store=Store(), authorize_task_read=lambda task_id: True)
+    create_mcp_server(task_store=Store(), resolve_task_principal=lambda: "test-host",
+                      authorize_task_read=lambda principal_id, task_id: True)
     with pytest.raises(MCPResponseError, match="tool response exceeds"):
         registered["kee_get_task"]("t-1")
 
