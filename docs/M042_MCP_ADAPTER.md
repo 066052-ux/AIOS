@@ -47,3 +47,8 @@ Unit tests exercise boundary validation, request-size rejection, tool allowlisti
 ## Release gate
 
 The branch CI workflow installs the optional MCP extra and includes an in-memory client handshake test using the official SDK. A successful CI run verifies the adapter against that SDK version; a separate real-host configuration is still required for deployment-specific authentication and connectivity.
+
+
+## Security hardening
+
+Task reads are exposed only when the trusted host injects both a task store and an authorization callback. The callback must resolve the authenticated MCP session identity and authorize access to the requested task before the store is queried. If no callback is supplied, kee_get_task is not registered. Serialized task responses are size-bounded.
