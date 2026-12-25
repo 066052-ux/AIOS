@@ -6,6 +6,7 @@ the supplied seed in process memory and does not provide hardware key custody.
 """
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Protocol, runtime_checkable
 
 
@@ -19,6 +20,39 @@ class AnchorSigner(Protocol):
 
     def sign_digest(self, digest: bytes) -> bytes:
         """Sign exactly one 32-byte protocol digest and return a 64-byte signature."""
+
+
+class CallbackAnchorSigner:
+    """Adapter for a host-managed KMS/HSM signing callback.
+
+    The callback receives the exact 32-byte receipt digest and must return an
+    Ed25519 signature. The adapter stores no private-key bytes and intentionally
+    leaves vendor SDKs, key custody, audit, and rotation to the host.
+    """
+
+    __slots__ = ("_key_id", "_sign_digest_callback")
+
+    def __init__(
+        self, *, key_id: str, sign_digest_callback: Callable[[bytes], bytes]
+    ) -> None:
+        if not isinstance(key_id, str) or not key_id.strip():
+            raise ValueError("key_id is required")
+        if not callable(sign_digest_callback):
+            raise ValueError("sign_digest_callback must be callable")
+        self._key_id = key_id
+        self._sign_digest_callback = sign_digest_callback
+
+    @property
+    def key_id(self) -> str:
+        return self._key_id
+
+    def sign_digest(self, digest: bytes) -> bytes:
+        if not isinstance(digest, bytes) or len(digest) != 32:
+            raise ValueError("digest must be exactly 32 bytes")
+        signature = self._sign_digest_callback(digest)
+        if not isinstance(signature, bytes) or len(signature) != 64:
+            raise ValueError("signing callback must return a 64-byte Ed25519 signature")
+        return signature
 
 
 class Ed25519SeedSigner:
@@ -48,4 +82,4 @@ class Ed25519SeedSigner:
         return Ed25519PrivateKey.from_private_bytes(self._private_key).sign(digest)
 
 
-__all__ = ["AnchorSigner", "Ed25519SeedSigner"]
+__all__ = ["AnchorSigner", "CallbackAnchorSigner", "Ed25519SeedSigner"]

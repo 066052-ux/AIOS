@@ -10,6 +10,8 @@ on:
       - docs/kee-m052-remote-anchor-service-contract
       - feat/kee-m052-anchor-http-server
       - feat/kee-m052-anchor-signer-abstraction
+      - feat/kee-m052-durable-producer-registry
+      - feat/kee-m052-hosted-signer-adapter
 
 jobs:
   test:
