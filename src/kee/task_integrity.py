@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from hashlib import sha256
 import json
+import re
 from typing import Any
 
 _TASK_DOMAIN = b"KEE:TASK_PAYLOAD:V1\0"
@@ -65,7 +66,10 @@ def canonical_json(value: Any) -> bytes:
         )
     except (TypeError, ValueError, RecursionError) as exc:
         raise StrictJSONError("value cannot be represented as canonical JSON") from exc
-    return encoded.encode("utf-8", errors="strict")
+    try:
+        return encoded.encode("utf-8", errors="strict")
+    except UnicodeEncodeError as exc:
+        raise StrictJSONError("value contains invalid Unicode surrogate data") from exc
 
 
 def task_payload_sha256(task: dict[str, Any]) -> str:
@@ -87,7 +91,11 @@ def task_event_genesis_sha256(task_id: str) -> str:
     """Return a task-bound v2 genesis digest; this is not an external anchor."""
     if not isinstance(task_id, str) or not task_id:
         raise ValueError("task_id must be a non-empty string")
-    return sha256(_GENESIS_DOMAIN + task_id.encode("utf-8")).hexdigest()
+    try:
+        task_id_bytes = task_id.encode("utf-8", errors="strict")
+    except UnicodeEncodeError as exc:
+        raise ValueError("task_id must contain valid Unicode scalar values") from exc
+    return sha256(_GENESIS_DOMAIN + task_id_bytes).hexdigest()
 
 
 def task_event_v2_sha256(event: dict[str, Any]) -> str:
@@ -116,12 +124,8 @@ def task_event_v2_sha256(event: dict[str, Any]) -> str:
     if isinstance(event["task_sequence"], bool) or not isinstance(event["task_sequence"], int) or event["task_sequence"] < 1:
         raise ValueError("task_sequence must be a positive integer")
     previous = event["previous_event_sha256"]
-    if not isinstance(previous, str) or len(previous) != 64:
-        raise ValueError("previous_event_sha256 must be a 64-character SHA-256 hex digest")
-    try:
-        bytes.fromhex(previous)
-    except ValueError as exc:
-        raise ValueError("previous_event_sha256 must be hexadecimal") from exc
+    if not isinstance(previous, str) or re.fullmatch(r"[0-9a-f]{64}", previous) is None:
+        raise ValueError("previous_event_sha256 must be exactly 64 lowercase SHA-256 hex characters")
     if not isinstance(event["payload"], dict):
         raise ValueError("event payload must be an object")
     return sha256(_EVENT_DOMAIN + canonical_json(event)).hexdigest()
