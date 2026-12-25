@@ -74,7 +74,7 @@ def test_strict_json_rejects_ambiguous_or_nonfinite_json(raw):
 
 def test_strict_json_rejects_invalid_utf8_and_malformed_json():
     with pytest.raises(AnchorProtocolError, match="UTF-8"):
-        strict_json_loads(b"\\xff")
+        strict_json_loads(b"\xff")
     with pytest.raises(AnchorProtocolError, match="malformed"):
         strict_json_loads('{"x":')
 
