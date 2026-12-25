@@ -13,6 +13,7 @@ from .discovery_evaluation import evaluate_discovery_run
 from .task_planner import plan_next_tasks
 from .task_executor import execute_approved_tasks, task_fingerprint
 from .workflow import run_knowledge_evolution_workflow
+from .task_lifecycle import TaskLifecycleStore
 
 __all__ = [
     "KEEEngine", "KEERequest", "KEEError", "TaskType",
@@ -21,5 +22,5 @@ __all__ = [
     "build_canonical_knowledge_graph", "discover_knowledge",
     "evaluate_canonical_retrieval", "evaluate_discovery_run", "plan_next_tasks",
     "execute_approved_tasks", "task_fingerprint",
-    "run_knowledge_evolution_workflow",
+    "run_knowledge_evolution_workflow", "TaskLifecycleStore",
 ]
