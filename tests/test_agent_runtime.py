@@ -183,7 +183,7 @@ async def test_invalid_tool_input_rejected(tmp_path):
     task = make_task()
     task["input"]["extra"] = "no"
     runtime, _, _, now = build_runtime(tmp_path, task, handler)
-    with pytest.raises(ValueError, match="unknown fields"):
+    with pytest.raises(RuntimeDenied, match="unknown fields"):
         await runtime.execute(task, actor="u", request_id="r", now=now)
     assert not calls
 
