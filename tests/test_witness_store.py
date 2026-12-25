@@ -143,8 +143,10 @@ def test_gap_and_lower_sequence_are_rejected(tmp_path):
     with pytest.raises(WitnessConflictError, match="sequence gap"):
         submit(witness, second, second_result)
     submit(witness, first, first_result)
-    with pytest.raises(WitnessConflictError, match="lower sequence"):
-        submit(witness, second, first_result)
+    fork = envelope(local_head_sha256="c" * 64)
+    fork_result = anchored(make_anchor(tmp_path / "fork.db"), fork)
+    with pytest.raises(WitnessConflictError, match="different anchor receipt"):
+        submit(witness, fork, fork_result)
 
 
 def test_signer_failure_does_not_persist_record_or_advance_head(tmp_path):
