@@ -128,14 +128,34 @@ class SQLiteRuntimeAuditStore:
         self.database = str(database)
         if self.database != ":memory:":
             Path(self.database).expanduser().resolve().parent.mkdir(parents=True, exist_ok=True)
+        self._initialize()
+
+    def _initialize(self) -> None:
+        """Apply ordered migrations while preserving existing audit rows."""
         with closing(self._connect()) as db:
-            db.execute("""CREATE TABLE IF NOT EXISTS kee_runtime_audit (
-                event_id INTEGER PRIMARY KEY AUTOINCREMENT,
-                event_json TEXT NOT NULL,
-                previous_sha256 TEXT NOT NULL,
-                event_sha256 TEXT NOT NULL UNIQUE,
-                idempotency_key TEXT UNIQUE
-            )""")
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("""CREATE TABLE IF NOT EXISTS kee_runtime_audit_schema_migrations (
+                version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)""")
+            current = db.execute(
+                "SELECT COALESCE(MAX(version), 0) FROM kee_runtime_audit_schema_migrations"
+            ).fetchone()[0]
+            if current > 1:
+                raise RuntimeError(
+                    f"Runtime audit schema {current} is newer than supported 1"
+                )
+            if current < 1:
+                db.execute("""CREATE TABLE IF NOT EXISTS kee_runtime_audit (
+                    event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    event_json TEXT NOT NULL,
+                    previous_sha256 TEXT NOT NULL,
+                    event_sha256 TEXT NOT NULL UNIQUE,
+                    idempotency_key TEXT UNIQUE
+                )""")
+                db.execute(
+                    "INSERT INTO kee_runtime_audit_schema_migrations(version, applied_at) "
+                    "VALUES (1, datetime('now'))"
+                )
+            db.commit()
 
     def _connect(self) -> sqlite3.Connection:
         db = sqlite3.connect(self.database, timeout=30, isolation_level=None)
@@ -148,14 +168,39 @@ class SQLiteRuntimeAuditStore:
         return json.dumps(value, ensure_ascii=False, sort_keys=True,
                           separators=(",", ":"), allow_nan=False)
 
+    @staticmethod
+    def _verify_connection(db: sqlite3.Connection) -> dict[str, Any]:
+        """Verify SQLite structure and the complete append-only hash chain."""
+        integrity = db.execute("PRAGMA integrity_check").fetchone()
+        if integrity is None or integrity[0] != "ok":
+            return {"valid": False, "reason": "sqlite_integrity_failure"}
+        rows = db.execute(
+            "SELECT event_json, previous_sha256, event_sha256 "
+            "FROM kee_runtime_audit ORDER BY event_id"
+        ).fetchall()
+        previous_hash = "0" * 64
+        for index, row in enumerate(rows, start=1):
+            if row["previous_sha256"] != previous_hash:
+                return {"valid": False, "events_checked": index - 1,
+                        "failed_event": index, "reason": "previous_hash_mismatch"}
+            digest = hashlib.sha256(
+                (previous_hash + row["event_json"]).encode("utf-8")
+            ).hexdigest()
+            if digest != row["event_sha256"]:
+                return {"valid": False, "events_checked": index - 1,
+                        "failed_event": index, "reason": "event_hash_mismatch"}
+            previous_hash = digest
+        return {"valid": True, "events_checked": len(rows), "head_sha256": previous_hash}
+
     def append(self, event: dict[str, Any], *, idempotency_key: str | None = None) -> dict[str, Any]:
         encoded = self._canonical(event)
         with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
-            previous = db.execute(
-                "SELECT event_sha256 FROM kee_runtime_audit ORDER BY event_id DESC LIMIT 1"
-            ).fetchone()
-            previous_hash = previous["event_sha256"] if previous else "0" * 64
+            integrity = self._verify_connection(db)
+            if integrity.get("valid") is not True:
+                db.rollback()
+                raise RuntimeDenied("runtime audit chain is corrupt; append refused")
+            previous_hash = integrity["head_sha256"]
             digest = hashlib.sha256((previous_hash + encoded).encode("utf-8")).hexdigest()
             try:
                 cur = db.execute(
@@ -170,20 +215,46 @@ class SQLiteRuntimeAuditStore:
 
     def verify_chain(self) -> dict[str, Any]:
         with closing(self._connect()) as db:
-            rows = db.execute(
-                "SELECT event_json, previous_sha256, event_sha256 FROM kee_runtime_audit ORDER BY event_id"
-            ).fetchall()
-        previous_hash = "0" * 64
-        for index, row in enumerate(rows, start=1):
-            if row["previous_sha256"] != previous_hash:
-                return {"valid": False, "events_checked": index - 1, "failed_event": index}
-            digest = hashlib.sha256(
-                (previous_hash + row["event_json"]).encode("utf-8")
-            ).hexdigest()
-            if digest != row["event_sha256"]:
-                return {"valid": False, "events_checked": index - 1, "failed_event": index}
-            previous_hash = digest
-        return {"valid": True, "events_checked": len(rows), "head_sha256": previous_hash}
+            return self._verify_connection(db)
+
+    def backup_to(self, destination: str | Path) -> dict[str, Any]:
+        """Back up the audit database; an existing destination is overwritten."""
+        target = Path(destination).expanduser()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if self.database != ":memory:" and Path(self.database).expanduser().resolve() == target.resolve():
+            raise ValueError("backup destination must differ from source database")
+        with closing(self._connect()) as source, closing(sqlite3.connect(str(target))) as backup:
+            source_status = self._verify_connection(source)
+            if source_status.get("valid") is not True:
+                raise RuntimeDenied("source audit chain is corrupt; backup refused")
+            source.backup(backup)
+            backup_status = self._verify_connection(backup)
+            if backup_status.get("valid") is not True:
+                raise RuntimeError("backup audit verification failed")
+        return {"status": "backup_created", "path": str(target),
+                "events": source_status["events_checked"],
+                "head_sha256": source_status["head_sha256"]}
+
+    def restore_from(self, source: str | Path) -> dict[str, Any]:
+        """Overwrite this audit database only from a structurally and cryptographically verified backup."""
+        source_path = Path(source).expanduser()
+        if not source_path.is_file():
+            raise FileNotFoundError(source_path)
+        if self.database != ":memory:" and source_path.resolve() == Path(self.database).expanduser().resolve():
+            raise ValueError("restore source must differ from target database")
+        with closing(sqlite3.connect(str(source_path))) as backup:
+            backup.row_factory = sqlite3.Row
+            source_status = self._verify_connection(backup)
+            if source_status.get("valid") is not True:
+                raise RuntimeDenied("restore source audit chain is corrupt; restore refused")
+            with closing(self._connect()) as target:
+                backup.backup(target)
+                target_status = self._verify_connection(target)
+        if target_status.get("valid") is not True:
+            raise RuntimeError("restored audit database failed verification")
+        return {"status": "restore_completed",
+                "events": target_status["events_checked"],
+                "head_sha256": target_status["head_sha256"]}
 
 
 def _validate_object(value: Any, schema: dict[str, Any]) -> None:
