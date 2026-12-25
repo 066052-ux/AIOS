@@ -13,7 +13,7 @@ import ssl
 from typing import Any
 from urllib.parse import urlsplit
 
-from kee.anchor_protocol import AnchorProtocolError, canonical_json, strict_json_loads
+from kee.anchor_protocol import (\n    AnchorProtocolError, canonical_json, strict_json_loads,\n    validate_checkpoint_envelope,\n)
 from kee.anchor_store import AnchorConflictError
 
 
@@ -21,7 +21,7 @@ MAX_REQUEST_BYTES = 64 * 1024
 MAX_RESPONSE_BYTES = 64 * 1024
 
 
-class AnchorRemoteAuthenticationError(AnchorProtocolError):
+class AnchorRemoteAuthenticationError(ConnectionError):
     """The remote anchor rejected the configured client identity."""
 
 
@@ -85,6 +85,7 @@ class HTTPSAnchorSubmitter:
         envelope: Mapping[str, Any],
         producer_signature: bytes,
     ) -> Mapping[str, Any]:
+        checkpoint = validate_checkpoint_envelope(envelope)
         if not isinstance(producer_signature, bytes) or len(producer_signature) != 64:
             raise AnchorProtocolError("producer signature must be 64 bytes")
         try:
@@ -103,7 +104,7 @@ class HTTPSAnchorSubmitter:
             )
 
         body = canonical_json({
-            "envelope": dict(envelope),
+            "envelope": checkpoint,
             "producer_signature_hex": producer_signature.hex(),
         })
         if len(body) > MAX_REQUEST_BYTES:
