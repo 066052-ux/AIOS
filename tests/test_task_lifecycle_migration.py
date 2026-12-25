@@ -159,3 +159,17 @@ def test_malformed_persisted_legacy_payload_fails_closed(tmp_path):
             ("{malformed", "legacy-1"),
         )
     assert store.verify_event_chain("legacy-1")["status"] == "integrity_failure"
+
+def test_non_object_persisted_legacy_payload_fails_closed(tmp_path):
+    store = TaskLifecycleStore(tmp_path / "legacy.db")
+    seed_legacy(store)
+    store.migrate_legacy_task_to_v2(
+        "legacy-1", actor="migration", occurred_at="2026-12-25T00:00:00Z"
+    )
+    with sqlite3.connect(store.database) as db:
+        db.execute(
+            "UPDATE kee_task_events SET payload_json=? WHERE task_id=? AND digest_version=1",
+            ("[]", "legacy-1"),
+        )
+    result = store.verify_event_chain("legacy-1")
+    assert result["status"] == "integrity_failure"
