@@ -98,7 +98,7 @@ A phase is complete only when implementation is runnable, automated tests pass, 
 - [x] M045: offline end-to-end lifecycle, feedback and restart/recovery acceptance.
 - [x] M046: Python 3.11/3.12/3.13 matrix, wheel packaging and clean installation smoke tests.
 - [x] M047: MCP task-read authorization and durable approval-chain hardening.
-- [ ] Complete human threat-model/security review and full M001–M040 source/test traceability.
+- [ ] Complete human threat-model/security review and line-by-line M001–M040 source/test audit (inventory: `docs/KEE_M001_M040_TRACEABILITY.md`).
 - [ ] Independently review representative retrieval benchmark labels.
 - [ ] Validate live host/provider connectivity before claiming those integrations.
 - [ ] Obtain explicit maintainer approval, then version/tag/publish KEE V1.0.
