@@ -1,6 +1,6 @@
 # M049 Resilience and Concurrency Experiment Plan
 
-Status: planned; not executed. This document defines the next evidence-gathering phase. It does not claim concurrency, crash-recovery, or backup/restore stress validation has passed.
+Status: bounded concurrency smoke executed; broader contention, crash-boundary, and backup/restore stress validation remain outstanding. This document distinguishes completed smoke evidence from unexecuted acceptance experiments.
 
 ## Goals
 
@@ -92,3 +92,14 @@ Separate observed facts from hypotheses. Do not claim durability beyond the test
 
 ## Implemented bounded probe harness
 The repository now includes `benchmarks/benchmark_runtime_audit_concurrency.py`. The PR benchmark job runs a small 2/4/8-process smoke workload (25 events per process) and uploads its JSON alongside the append benchmark. This is a CI smoke workload, not a substitute for the larger 100/1,000/5,000-event-per-process experiments described above. Results must be inspected before claiming the concurrency acceptance criteria are met.
+
+
+## Executed evidence: bounded concurrency smoke
+
+GitHub Actions run [#434](https://github.com/066052-ux/AIOS/actions/runs/51782026338), commit `9522f36e73a33023f05f7a304ad898e98a766e3c`, ran 2/4/8 spawned writer processes with 25 appends each. All 350 attempted appends succeeded, no worker errors or abnormal exits were recorded, and fresh-process verification reported valid chains with 50/100/200 events respectively. Raw artifact: `kee-m049-pr-25-51782026338`. This is a smoke test only; it does not satisfy the larger 100/1,000/5,000 events-per-process workload in section A.
+
+## Added deterministic crash-boundary harness
+
+The repository now includes `benchmarks/benchmark_runtime_audit_crash.py`. It uses pipe acknowledgements to kill a child process with SIGKILL at two explicit points: while blocked before its first append, and after `append()` has returned but before process exit. After each kill it reopens the database and checks both SQLite `integrity_check` and production `verify_chain()` against the expected committed-event count.
+
+The CI workflow now runs this harness and uploads `runtime-audit-crash.json`. Until a successful workflow artifact is inspected, the crash probe remains pending. Importantly, this harness does not kill the process inside the SQLite INSERT/COMMIT transaction and does not prove every power-loss or storage-device failure mode. Transaction-internal failpoints and backup/restore interruption experiments remain outstanding.
