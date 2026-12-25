@@ -451,3 +451,8 @@ async def test_authorization_callback_exception_fails_closed_and_is_audited(tmp_
         await runtime.execute(task, actor="u", request_id="policy-error", now=now)
     assert not calls
     assert audit.verify_chain()["valid"] is True
+
+
+def test_runtime_audit_requires_file_backed_database():
+    with pytest.raises(ValueError, match="persistent database path"):
+        SQLiteRuntimeAuditStore(":memory:")
