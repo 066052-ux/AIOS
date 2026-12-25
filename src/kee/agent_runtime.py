@@ -20,6 +20,7 @@ from typing import Any, Protocol
 from .task_executor import task_fingerprint
 
 MAX_RUNTIME_REQUEST_BYTES = 64 * 1024
+MAX_RUNTIME_OUTPUT_BYTES = 64 * 1024
 _TOOL_NAME = re.compile(r"^[a-z][a-z0-9_.-]{1,63}$")
 
 
@@ -375,9 +376,12 @@ class AgentRuntime:
 
         # Check policy immediately before dispatch; host policy must derive actor
         # identity from its authenticated session, not from caller-provided text.
-        allowed = self.policy.authorize(
-            actor=actor, tool_name=tool.name, capability=tool.capability, task=task
-        )
+        try:
+            allowed = self.policy.authorize(
+                actor=actor, tool_name=tool.name, capability=tool.capability, task=task
+            )
+        except Exception as exc:
+            raise RuntimeDenied("host authorization check failed") from exc
         if allowed is not True:
             raise RuntimeDenied("host authorization denied")
 
@@ -394,9 +398,13 @@ class AgentRuntime:
         }
         self.audit_store.append(started, idempotency_key=idem if tool.idempotency_required else None)
         # Revalidate immediately before handler invocation to narrow TOCTOU window.
-        if self.policy.authorize(
-            actor=actor, tool_name=tool.name, capability=tool.capability, task=task
-        ) is not True:
+        try:
+            reauthorized = self.policy.authorize(
+                actor=actor, tool_name=tool.name, capability=tool.capability, task=task
+            )
+        except Exception:
+            reauthorized = False
+        if reauthorized is not True:
             result = {"status": "blocked", "reason": "host authorization revoked"}
             self.audit_store.append({**started, "event": "tool_blocked", "reason": result["reason"]})
             return result
@@ -406,6 +414,8 @@ class AgentRuntime:
             )
             encoded = json.dumps(output, ensure_ascii=False, sort_keys=True,
                                  separators=(",", ":"), allow_nan=False)
+            if len(encoded.encode("utf-8")) > MAX_RUNTIME_OUTPUT_BYTES:
+                raise ValueError("handler output exceeds runtime output size limit")
             safe_output = json.loads(encoded)
             result = {"status": "executed", "task_id": task["task_id"],
                       "tool_name": tool.name, "task_sha256": fingerprint,
@@ -414,6 +424,14 @@ class AgentRuntime:
                            "task_id": task["task_id"], "tool_name": tool.name,
                            "task_sha256": fingerprint, "actor": actor,
                            "occurred_at": now_dt.isoformat()}
+        except asyncio.CancelledError:
+            self.audit_store.append({
+                "event": "tool_cancelled", "request_id": request_id,
+                "task_id": task["task_id"], "tool_name": tool.name,
+                "task_sha256": fingerprint, "actor": actor,
+                "occurred_at": now_dt.isoformat(),
+            })
+            raise
         except asyncio.TimeoutError:
             result = {"status": "timed_out", "task_id": task["task_id"],
                       "tool_name": tool.name, "task_sha256": fingerprint}
@@ -437,6 +455,6 @@ class AgentRuntime:
 __all__ = [
     "AgentRuntime", "ApprovalStore", "AuthorizationPolicy", "Capability",
     "TaskLifecycleApprovalStore",
-    "MAX_RUNTIME_REQUEST_BYTES", "RuntimeDenied", "SQLiteRuntimeAuditStore",
+    "MAX_RUNTIME_REQUEST_BYTES", "MAX_RUNTIME_OUTPUT_BYTES", "RuntimeDenied", "SQLiteRuntimeAuditStore",
     "ToolDefinition", "ToolRegistry",
 ]
