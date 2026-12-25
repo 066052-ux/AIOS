@@ -52,3 +52,21 @@ The branch CI workflow installs the optional MCP extra and includes an in-memory
 ## Security hardening
 
 Task reads are exposed only when the trusted host injects both a task store and an authorization callback. The callback must resolve the authenticated MCP session identity and authorize access to the requested task before the store is queried. If no callback is supplied, kee_get_task is not registered. Serialized task responses are size-bounded.
+
+
+## M050 response bounds
+
+All four exposed tools enforce a 64 KiB serialized JSON response ceiling after producing the complete result:
+
+- `kee_run`
+- `kee_search_knowledge`
+- `kee_plan_tasks`
+- `kee_get_task`
+
+Oversized or non-JSON-compatible results are rejected with a stable `MCPResponseError`. Results are never silently truncated, so provenance and audit records are not partially returned. Error messages do not echo result contents. The response limit is separate from the 64 KiB request limit.
+
+## Authentication boundary — remaining M050 host integration gate
+
+A callback supplied to `create_mcp_server` is trusted host code, but the current adapter contract does not yet supply it with an authenticated per-request principal. It MUST NOT infer identity from tool arguments, request metadata, or client-controlled headers. An embedding HTTP host must pass verifier-authenticated, request-scoped identity into an authorization adapter; stdio/in-memory deployments must explicitly establish a trusted process principal or keep task reads disabled. Shared server instances must not use mutable global “current principal” state.
+
+The response-bound implementation does not claim to complete session-bound authorization or production host security. Those remain open M050 requirements and must be tested with the actual authenticated host transport before release.
