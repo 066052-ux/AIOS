@@ -70,6 +70,8 @@ def search_canonical_records(
     Hypothesis-status records are excluded unless explicitly opted in.
     Original IDs, statuses, provenance and canonical fingerprints are returned.
     """
+    domain_filters = tuple(domains)
+    type_filters = tuple(types)
     normalized = [normalize_record(item) for item in records]
     seen: set[str] = set()
     indexed: list[dict[str, Any]] = []
@@ -78,7 +80,7 @@ def search_canonical_records(
     allowed_statuses = {"verified", "provisional"}
     if include_hypotheses:
         allowed_statuses.add("hypothesis")
-    allowed_types = set(types)
+    allowed_types = set(type_filters)
     for record in normalized:
         rid = record["id"]
         if rid in seen:
@@ -99,7 +101,7 @@ def search_canonical_records(
 
     registry = KnowledgeRegistry(indexed, version="canonical-records")
     report = retrieval_report_to_dict(registry.search_report(
-        query, domains=domains, types=types, limit=limit,
+        query, domains=domain_filters, types=type_filters, limit=limit,
         min_score=min_score, include_provisional=include_provisional,
     ))
     results = []
