@@ -80,4 +80,4 @@ Unit tests can verify resolver behavior, denial ordering, callback failures and 
 
 ## Validation
 
-CI installs the optional MCP extra and includes an in-memory client/server handshake test using the official SDK. A successful CI run verifies the adapter against that SDK version; it does not establish deployment-specific authentication or connectivity.
+CI installs the optional MCP extra and includes an in-memory client/server handshake test using the official SDK. The workflow is configured to validate pull requests targeting both `main` and the M048 integration branch, so stacked M050 changes are tested against the integrated runtime. A successful CI run verifies the adapter against that SDK version; it does not establish deployment-specific authentication or connectivity.
