@@ -126,9 +126,10 @@ class SQLiteRuntimeAuditStore:
     """Append-only hash-chained runtime audit and idempotency ledger."""
 
     def __init__(self, database: str | Path):
-        self.database = str(database)
-        if self.database != ":memory:":
-            Path(self.database).expanduser().resolve().parent.mkdir(parents=True, exist_ok=True)
+        if str(database) == ":memory:":
+            raise ValueError("runtime audit storage requires a persistent database path")
+        self.database = str(Path(database).expanduser())
+        Path(self.database).resolve().parent.mkdir(parents=True, exist_ok=True)
         self._initialize()
 
     def _initialize(self) -> None:
