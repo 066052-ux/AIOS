@@ -7,9 +7,10 @@ from .knowledge_contract import validate_record, normalize_record, record_finger
 from .knowledge_repository import KnowledgeRepository
 from .canonical_retrieval import search_canonical_records
 from .canonical_graph import build_canonical_knowledge_graph
+from .discovery_engine import discover_knowledge
 
 __all__ = [
     "KEEEngine", "KEERequest", "KEEError", "TaskType",
     "validate_record", "normalize_record", "record_fingerprint",
-    "KnowledgeRepository", "search_canonical_records", "build_canonical_knowledge_graph",
+    "KnowledgeRepository", "search_canonical_records", "build_canonical_knowledge_graph", "discover_knowledge",
 ]
