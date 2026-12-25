@@ -204,6 +204,12 @@ def test_expired_challenge_and_wrong_nonce_are_rejected():
         stream_id="stream-a", nonce="4" * 64,
         now=datetime(2026, 12, 26, 0, 0, tzinfo=timezone.utc),
     )
+    expired_response = {
+        "protocol": RESPONSE_PROTOCOL, "challenge_nonce": challenge["nonce"],
+        "signed_head": {}, "record": {}, "record_signature_hex": "0" * 128,
+        "responder_id": "peer-a", "responder_key_id": "transport-key",
+        "responder_signature_hex": "0" * 128,
+    }
     with pytest.raises(GossipError, match="expired"):
-        verify_response({}, challenge=challenge, witness_keys={}, responder_keys={},
+        verify_response(expired_response, challenge=challenge, witness_keys={}, responder_keys={},
                         now=datetime(2026, 12, 26, 0, 2, tzinfo=timezone.utc))
