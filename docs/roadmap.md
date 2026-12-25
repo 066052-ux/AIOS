@@ -15,7 +15,8 @@
 - [ ] Add source adapters, persistent caching and invalidation.
 - [x] Add offline labeled retrieval evaluation metrics and initial smoke benchmark (M012).
 - [x] Add approval-gated versioned knowledge lifecycle, stale-write checks, snapshot rollback and provenance metadata audit (M013).
-- [x] Add labeled canonical-record retrieval evaluation with ranking metrics, per-domain diagnostics and reproducible benchmark fingerprints (M033).\n- [ ] Expand and independently review benchmark labels before using them as release gates.
+- [x] Add labeled canonical-record retrieval evaluation with ranking metrics, per-domain diagnostics and reproducible benchmark fingerprints (M033).
+- [ ] Expand and independently review benchmark labels before using them as release gates.
 
 ## Phase 3 — Synthesis, discovery and validation
 - [x] Add SI dimensional checks and numeric constraint checks (M003).
@@ -51,7 +52,9 @@
 - [x] Add evidence-driven knowledge revalidation monitoring with snapshot fingerprints and human-reviewed lifecycle triggers (M024).
 - [x] Add incremental impact propagation through explicit knowledge dependencies, topological review ordering and cycle detection (M025).
 - [x] Add hash-chained inference run records, integrity verification and auditable conclusion/provenance comparison (M026).
-- [x] Add transactional SQLite persistence for inference runs and immutable knowledge/evidence snapshots, with schema versioning and integrity verification (M027).\n- [x] Add a dependency-free canonical knowledge-record contract with deterministic normalization, validation and SHA-256 fingerprints (M028).\n- [x] Connect canonical records to immutable SQLite knowledge snapshots with validation-before-write, duplicate-ID rejection and record-level integrity fingerprints (M029).
+- [x] Add transactional SQLite persistence for inference runs and immutable knowledge/evidence snapshots, with schema versioning and integrity verification (M027).
+- [x] Add a dependency-free canonical knowledge-record contract with deterministic normalization, validation and SHA-256 fingerprints (M028).
+- [x] Connect canonical records to immutable SQLite knowledge snapshots with validation-before-write, duplicate-ID rejection and record-level integrity fingerprints (M029).
 - [x] Adapt canonical records into the existing indexed formula/model retrieval engine, preserving IDs, status, provenance and fingerprints while excluding unsupported or unsafe states (M030).
 - [x] Connect canonical records and explicitly declared relations to the existing auditable knowledge graph, with conflict/path/neighbor queries and conservative status mapping (M031).
 - [x] Add a unified canonical-record discovery entry point combining problem structuring, M030 retrieval, M031 declared graph inspection, conflict/gap reporting and deterministic provenance trace (M032).
@@ -63,12 +66,13 @@
 - [x] Add fingerprint-bound explicit approvals and allowlisted host-handler dispatch for proposed tasks, with bounded execution and failure records (M036).
 
 ## Phase 5 — Integrations and optimization
-- [ ] Expose stable APIs for ChatGPT/Codex/AI Agents.
+- [x] Expose a versioned public Python API and optional MCP adapter; live ChatGPT plugin/production host connectivity remains unverified.
 - [ ] Add optional Notion and database adapters.
 - [ ] Profile end-to-end latency and cost on a fixed representative workload.
 - [ ] Add optional LLM and external-search provider adapters with explicit provenance contracts.
 - [ ] Optimize only measured bottlenecks.
-- [ ] Publish versioned releases and installation instructions.
+- [x] Add Python 3.11/3.12/3.13 CI matrix, wheel build/install and clean-environment smoke tests.
+- [ ] Publish versioned V1.0 release after all manual/security/deployment gates and explicit approval.
 
 ## Release gates
 A phase is complete only when implementation is runnable, automated tests pass, acceptance criteria pass, limitations are documented, and artifacts are reproducible.
@@ -83,3 +87,20 @@ A phase is complete only when implementation is runnable, automated tests pass, 
 - [x] M039: Bind execution outcomes to task/result fingerprints, record verification outcomes in the durable task event history, and generate review-only knowledge impact plans after passed verification.
 
 - [x] M040: Integrate plan-only workflow, durable task persistence, fingerprint-bound approval/start, read-only queue inspection and verified feedback into a host-controlled scheduler.
+
+
+## Phase 6 — V1.0 integration and release hardening
+
+- [x] M041: versioned public API facade over existing orchestration.
+- [x] M042: optional MCP SDK v2 adapter with bounded tool surface and host-authorized task reads.
+- [x] M043: ordered SQLite migrations, integrity checks and verified backup/restore.
+- [x] M044: host-controlled Agent Runtime with deny-by-default authorization, approval binding, timeout and audit controls.
+- [x] M045: offline end-to-end lifecycle, feedback and restart/recovery acceptance.
+- [x] M046: Python 3.11/3.12/3.13 matrix, wheel packaging and clean installation smoke tests.
+- [x] M047: MCP task-read authorization and durable approval-chain hardening.
+- [ ] Complete human threat-model/security review and line-by-line M001–M040 source/test audit (inventory: `docs/KEE_M001_M040_TRACEABILITY.md`).
+- [ ] Independently review representative retrieval benchmark labels.
+- [ ] Validate live host/provider connectivity before claiming those integrations.
+- [ ] Obtain explicit maintainer approval, then version/tag/publish KEE V1.0.
+
+Current package version remains 0.40.0; V1.0 is not released.
