@@ -253,3 +253,17 @@ async def test_missing_idempotency_key_is_denied_before_handler(tmp_path):
         await runtime.execute(task, actor="u", request_id="r", now=now)
     assert not calls
     assert audit.verify_chain()["valid"] is True
+
+@pytest.mark.anyio
+async def test_stale_policy_version_is_denied(tmp_path):
+    calls = []
+    async def handler(task):
+        calls.append(task)
+    task = make_task()
+    runtime, _, audit, now = build_runtime(
+        tmp_path, task, handler, approval_changes={"policy_version": "old-policy"}
+    )
+    with pytest.raises(RuntimeDenied, match="policy version"):
+        await runtime.execute(task, actor="u", request_id="r", now=now)
+    assert not calls
+    assert audit.verify_chain()["valid"] is True
