@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from kee.task_lifecycle import TaskLifecycleStore, _canonical, _digest
+from kee.task_integrity import task_event_v2_sha256
 
 
 def legacy_task(task_id="legacy-1"):
@@ -356,8 +357,9 @@ def test_migration_boundary_tampering_fails_closed(tmp_path, tamper):
     store = _migrated_store(tmp_path)
     with sqlite3.connect(store.database) as db:
         boundary = db.execute(
-            "SELECT event_id, event_sha256, payload_json FROM kee_task_events "
-            "WHERE task_id='legacy-1' AND digest_version=2"
+            "SELECT event_id, task_id, from_state, to_state, event_type, actor, occurred_at, "
+            "payload_json, event_sha256, task_sequence, previous_event_sha256 "
+            "FROM kee_task_events WHERE task_id='legacy-1' AND digest_version=2"
         ).fetchone()
         if tamper == "payload":
             db.execute(
@@ -372,16 +374,33 @@ def test_migration_boundary_tampering_fails_closed(tmp_path, tamper):
         elif tamper == "missing":
             db.execute("DELETE FROM kee_task_events WHERE event_id=?", (boundary[0],))
         else:
-            # A second boundary at a fresh sequence bypasses the unique sequence
-            # index; the verifier must reject its illegal lifecycle placement.
+            # Add a second, internally valid V2 migration_boundary at a fresh
+            # sequence. Its digest is correct; rejection must come from lifecycle
+            # semantics (a second boundary is never a legal transition).
+            duplicate = {
+                "digest_version": 2,
+                "task_id": boundary[1],
+                "task_sequence": boundary[9] + 10,
+                "previous_event_sha256": boundary[8],
+                "from_state": boundary[2],
+                "to_state": boundary[3],
+                "event_type": boundary[4],
+                "actor": boundary[5],
+                "occurred_at": boundary[6],
+                "payload": json.loads(boundary[7]),
+            }
+            duplicate_digest = task_event_v2_sha256(duplicate)
             db.execute(
                 "INSERT INTO kee_task_events "
                 "(task_id, from_state, to_state, event_type, actor, occurred_at, "
                 "payload_json, event_sha256, digest_version, task_sequence, previous_event_sha256) "
-                "SELECT task_id, from_state, to_state, event_type, actor, occurred_at, "
-                "payload_json, ?, 2, task_sequence+10, event_sha256 "
-                "FROM kee_task_events WHERE event_id=?",
-                ("e" * 64, boundary[0]),
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 2, ?, ?)",
+                (
+                    duplicate["task_id"], duplicate["from_state"], duplicate["to_state"],
+                    duplicate["event_type"], duplicate["actor"], duplicate["occurred_at"],
+                    boundary[7], duplicate_digest, duplicate["task_sequence"],
+                    duplicate["previous_event_sha256"],
+                ),
             )
     assert store.verify_event_chain("legacy-1")["status"] == "integrity_failure"
 
