@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import multiprocessing
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 import queue
@@ -9,20 +10,21 @@ import ssl
 
 import pytest
 from cryptography import x509
-from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.x509.oid import NameOID
 
-from kee.anchor_http import HTTPSAnchorSubmitter
+from kee.anchor_http import AnchorTransportError, HTTPSAnchorSubmitter
 from kee.anchor_keys import ProducerKeyRecord
 from kee.anchor_protocol import (
     PROTOCOL,
+    checkpoint_digest,
     sign_checkpoint,
     verify_receipt_signature,
 )
 from kee.anchor_server import AnchorPrincipal, create_anchor_http_server
-from kee.anchor_signer import Ed25519SeedSigner
-from kee.anchor_store import SQLiteAnchorService
+from kee.anchor_signer import CallbackAnchorSigner, Ed25519SeedSigner
+from kee.anchor_store import AnchorConflictError, SQLiteAnchorService
 from kee.producer_registry import SQLiteProducerKeyRegistry
 
 
@@ -53,7 +55,14 @@ class ProcessAuthorizer:
         }
 
 
-def _serve(database: str, cert_file: str, key_file: str, ready) -> None:
+def _unavailable_signing_callback(_digest: bytes) -> bytes:
+    raise RuntimeError("simulated signer outage")
+
+
+def _serve(
+    database: str, cert_file: str, key_file: str, ready,
+    signer_unavailable: bool = False,
+) -> None:
     registry = SQLiteProducerKeyRegistry(database + ".producer-keys.db")
     registry.register(ProducerKeyRecord(
         tenant_id="tenant-a",
@@ -62,13 +71,19 @@ def _serve(database: str, cert_file: str, key_file: str, ready) -> None:
         public_key=PRODUCER_PUBLIC,
         not_before="2026-01-01T00:00:00Z",
     ))
+    signer = (
+        CallbackAnchorSigner(
+            key_id="anchor-key-1",
+            sign_digest_callback=_unavailable_signing_callback,
+        )
+        if signer_unavailable
+        else Ed25519SeedSigner(key_id="anchor-key-1", private_key=ANCHOR_SEED)
+    )
     store = SQLiteAnchorService(
         database,
         producer_keys=registry,
         anchor_key_id="anchor-key-1",
-        anchor_signer=Ed25519SeedSigner(
-            key_id="anchor-key-1", private_key=ANCHOR_SEED
-        ),
+        anchor_signer=signer,
         clock=lambda: "2026-12-26T00:00:01Z",
     )
     server = create_anchor_http_server(
@@ -119,8 +134,8 @@ def _make_certificate(tmp_path: Path) -> tuple[Path, Path]:
     return cert_path, key_path
 
 
-def _envelope() -> dict:
-    return {
+def _envelope(**changes) -> dict:
+    value = {
         "protocol": PROTOCOL,
         "tenant_id": "tenant-a",
         "stream_id": "process-e2e",
@@ -135,15 +150,19 @@ def _envelope() -> dict:
         "key_id": "producer-key-1",
         "signature_algorithm": "Ed25519",
     }
+    value.update(changes)
+    return value
 
 
 class RunningAnchorProcess:
-    def __init__(self, database: Path, cert: Path, key: Path):
+    def __init__(
+        self, database: Path, cert: Path, key: Path, *, signer_unavailable: bool = False
+    ):
         context = multiprocessing.get_context("spawn")
         self.ready = context.Queue()
         self.process = context.Process(
             target=_serve,
-            args=(str(database), str(cert), str(key), self.ready),
+            args=(str(database), str(cert), str(key), self.ready, signer_unavailable),
         )
         self.process.start()
         try:
@@ -218,3 +237,75 @@ def test_https_client_rejects_certificate_hostname_mismatch(tmp_path, tls_materi
             submitter.submit_checkpoint(_envelope(), sign_checkpoint(_envelope(), PRODUCER_SEED))
     finally:
         process.close()
+
+
+def test_concurrent_conflicting_checkpoints_have_one_remote_winner(tmp_path, tls_material):
+    cert, key = tls_material
+    database = tmp_path / "concurrent-anchor.db"
+    process = RunningAnchorProcess(database, cert, key)
+    submitter = _submitter(process.endpoint, cert)
+    candidates = [
+        _envelope(local_head_sha256="b" * 64),
+        _envelope(local_head_sha256="c" * 64),
+    ]
+
+    def submit(item):
+        try:
+            return submitter.submit_checkpoint(item, sign_checkpoint(item, PRODUCER_SEED))
+        except AnchorConflictError:
+            return "conflict"
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes = list(pool.map(submit, candidates))
+        assert sum(item == "conflict" for item in outcomes) == 1
+        accepted = [item for item in outcomes if item != "conflict"]
+        assert len(accepted) == 1
+        assert accepted[0]["status"] == "anchored"
+        winning_envelope = next(
+            item for item in candidates
+            if checkpoint_digest(item) == accepted[0]["receipt"]["checkpoint_sha256"]
+        )
+        assert verify_receipt_signature(
+            accepted[0]["receipt"],
+            winning_envelope,
+            bytes.fromhex(accepted[0]["signature_hex"]),
+            ANCHOR_PUBLIC,
+        )
+    finally:
+        process.close()
+
+    registry = SQLiteProducerKeyRegistry(str(database) + ".producer-keys.db")
+    reopened = SQLiteAnchorService(
+        database,
+        producer_keys=registry,
+        anchor_key_id="anchor-key-1",
+        anchor_signer=Ed25519SeedSigner(key_id="anchor-key-1", private_key=ANCHOR_SEED),
+        clock=lambda: "2026-12-26T00:00:01Z",
+    )
+    assert reopened.get_head("tenant-a", "process-e2e")["last_sequence"] == 1
+
+
+def test_signer_failure_returns_503_without_advancing_remote_head(tmp_path, tls_material):
+    cert, key = tls_material
+    database = tmp_path / "signer-failure-anchor.db"
+    process = RunningAnchorProcess(database, cert, key, signer_unavailable=True)
+    item = _envelope()
+    try:
+        with pytest.raises(AnchorTransportError, match="503"):
+            _submitter(process.endpoint, cert).submit_checkpoint(
+                item, sign_checkpoint(item, PRODUCER_SEED)
+            )
+    finally:
+        process.close()
+
+    registry = SQLiteProducerKeyRegistry(str(database) + ".producer-keys.db")
+    reopened = SQLiteAnchorService(
+        database,
+        producer_keys=registry,
+        anchor_key_id="anchor-key-1",
+        anchor_signer=Ed25519SeedSigner(key_id="anchor-key-1", private_key=ANCHOR_SEED),
+        clock=lambda: "2026-12-26T00:00:01Z",
+    )
+    assert reopened.get_head("tenant-a", "process-e2e") is None
+    assert reopened.get_receipt("tenant-a", "process-e2e", 1) is None
