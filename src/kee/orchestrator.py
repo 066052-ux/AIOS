@@ -22,6 +22,7 @@ from .evidence_calibration import calibrate_source_performance
 from .evidence_fusion import analyze_evidence_fusion
 from .knowledge_monitor import monitor_knowledge_updates
 from .impact_analysis import propagate_revalidation_impact
+from .inference_ledger import InferenceLedger
 from .registry import KnowledgeRegistry
 from .retrieval_eval import evaluate_retrieval
 from .synthesis import Claim, Evidence, report_to_dict as synthesis_to_dict, synthesize
@@ -292,6 +293,31 @@ def run_pipeline(payload: dict[str, Any], *, registry: KnowledgeRegistry | None 
                 freshness_days_by_domain=knowledge_monitor.get("freshness_days_by_domain"),
             )
         steps.append(_step("knowledge_monitor", monitor_knowledge_stage))
+
+    inference_ledger = payload.get("inference_ledger")
+    if inference_ledger is not None:
+        def inference_ledger_stage():
+            if not isinstance(inference_ledger, dict):
+                raise ValueError("inference_ledger must be an object")
+            if inference_ledger.get("action", "append") != "append":
+                raise ValueError("pipeline ledger action must be append")
+            runs = inference_ledger.get("runs")
+            if not isinstance(runs, list):
+                raise ValueError("inference_ledger requires a runs list")
+            ledger = InferenceLedger()
+            for run in runs:
+                if not isinstance(run, dict):
+                    raise ValueError("each inference ledger run must be an object")
+                ledger.append_run(**run)
+            report = ledger.verify_chain()
+            report["entries"] = ledger.entries
+            pair = inference_ledger.get("compare")
+            if pair is not None:
+                if not isinstance(pair, list) or len(pair) != 2:
+                    raise ValueError("inference_ledger compare must contain exactly two run IDs")
+                report["comparison"] = ledger.compare_runs(pair[0], pair[1])
+            return report
+        steps.append(_step("inference_ledger", inference_ledger_stage))
 
     impact_analysis = payload.get("impact_analysis")
     if impact_analysis is not None:
