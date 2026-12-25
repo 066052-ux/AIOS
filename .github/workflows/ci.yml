@@ -2,18 +2,39 @@ name: KEE CI
 
 on:
   push:
-    branches: [main, feat/kee-m041-public-api, feat/kee-m042-mcp-adapter]
+    branches: [main, release/kee-python-matrix-wheel]
   pull_request:
     branches: [main]
 
 jobs:
   test:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: ${{ matrix.python-version }}
       - run: python -m pip install --upgrade pip
       - run: python -m pip install -e ".[dev,mcp]"
+      - run: python -m pip check
       - run: pytest -q
+      - name: Build wheel
+        run: python -m pip wheel . --no-deps --wheel-dir dist
+      - name: Install wheel in clean virtual environment
+        shell: bash
+        run: |
+          python -m venv /tmp/kee-wheel-venv
+          WHEEL="$(find dist -maxdepth 1 -type f -name 'kee_engine-*.whl' -print -quit)"
+          test -n "$WHEEL"
+          /tmp/kee-wheel-venv/bin/python -m pip install --upgrade pip
+          /tmp/kee-wheel-venv/bin/python -m pip install "${WHEEL}[mcp]"
+          /tmp/kee-wheel-venv/bin/python -m pip check
+      - name: Smoke-test installed wheel outside source tree
+        run: |
+          cd /tmp
+          /tmp/kee-wheel-venv/bin/kee --help
+          /tmp/kee-wheel-venv/bin/python -c "import kee; from kee import AgentRuntime, TaskLifecycleApprovalStore, execute_request; from kee.mcp_server import create_mcp_server; from kee.registry import KnowledgeRegistry; assert kee.__version__ == '0.40.0'; assert KnowledgeRegistry.default().size >= 5; print('wheel import and registry smoke test passed')"
