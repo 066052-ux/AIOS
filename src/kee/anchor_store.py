@@ -14,7 +14,7 @@ import sqlite3
 from contextlib import closing
 from typing import Callable, Mapping
 
-from kee.anchor_keys import ProducerKeyRegistryError, StaticProducerKeyRegistry
+from kee.anchor_keys import ProducerKeyRegistryError, ProducerKeyResolver
 from kee.anchor_protocol import (
     AnchorProtocolError,
     AnchorSignatureError,
@@ -49,7 +49,7 @@ class SQLiteAnchorService:
         self,
         database: str | Path,
         *,
-        producer_keys: Mapping[str, bytes] | StaticProducerKeyRegistry,
+        producer_keys: Mapping[str, bytes] | ProducerKeyResolver,
         anchor_key_id: str,
         anchor_private_key: bytes | None = None,
         anchor_signer: AnchorSigner | None = None,
@@ -77,11 +77,10 @@ class SQLiteAnchorService:
                 "SQLiteAnchorService requires a file-backed database; "
                 "separate connections cannot share a plain :memory: database"
             )
-        self.producer_keys = (
-            producer_keys
-            if isinstance(producer_keys, StaticProducerKeyRegistry)
-            else dict(producer_keys)
-        )
+        if callable(getattr(producer_keys, "resolve", None)):
+            self.producer_keys = producer_keys
+        else:
+            self.producer_keys = dict(producer_keys)
         self.anchor_key_id = anchor_key_id
         self._anchor_signer = anchor_signer
         self._clock = clock or self._utc_now
@@ -144,7 +143,7 @@ class SQLiteAnchorService:
         """Verify, accept and durably sign a checkpoint; retries are idempotent."""
         checkpoint = validate_checkpoint_envelope(envelope)
         now = self._clock()
-        if isinstance(self.producer_keys, StaticProducerKeyRegistry):
+        if callable(getattr(self.producer_keys, "resolve", None)):
             try:
                 producer_key = self.producer_keys.resolve(
                     tenant_id=checkpoint["tenant_id"],
@@ -156,8 +155,7 @@ class SQLiteAnchorService:
                 raise AnchorAuthenticationError("producer key is not authorized") from exc
         else:
             # Compatibility path for existing local integrations. Production
-            # deployments should inject StaticProducerKeyRegistry (or an
-            # equivalent externally administered resolver) for tenant scoping.
+            # deployments must inject a tenant-scoped ProducerKeyResolver.
             producer_key = self.producer_keys.get(checkpoint["key_id"])
         if producer_key is None:
             raise AnchorAuthenticationError("unknown producer key_id")
