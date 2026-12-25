@@ -7,10 +7,11 @@ import sqlite3
 import pytest
 
 from kee.agent_runtime import (
-    AgentRuntime, Capability, RuntimeDenied, SQLiteRuntimeAuditStore,
+    AgentRuntime, Capability, RuntimeDenied, SQLiteRuntimeAuditStore, TaskLifecycleApprovalStore,
     ToolDefinition, ToolRegistry,
 )
 from kee.task_executor import task_fingerprint
+from kee.task_lifecycle import TaskLifecycleStore
 
 
 @pytest.fixture
@@ -282,3 +283,44 @@ async def test_missing_task_id_is_denied_before_approval_lookup(tmp_path):
         await runtime.execute(task, actor="u", request_id="r", now=now)
     assert not calls
     assert audit.verify_chain()["valid"] is True
+
+
+def _approved_lifecycle_store(tmp_path):
+    task = make_task()
+    store = TaskLifecycleStore(tmp_path / "approval-store.sqlite")
+    store.submit_task(task, actor="submitter", occurred_at="2026-12-25T00:00:00Z")
+    from kee.scheduler import KnowledgeEvolutionScheduler
+    scheduler = KnowledgeEvolutionScheduler(store)
+    scheduler.approve_task(
+        task["task_id"],
+        expected_task_sha256=task_fingerprint(task),
+        approver="reviewer",
+        approved_at="2026-12-25T00:01:00Z",
+        expires_at="2026-12-26T00:00:00Z",
+        policy_version="policy-v1",
+        idempotency_key="approval-key",
+    )
+    return store, task
+
+
+def test_lifecycle_approval_adapter_requires_valid_event_chain(tmp_path):
+    store, task = _approved_lifecycle_store(tmp_path)
+    adapter = TaskLifecycleApprovalStore(store)
+    approval = adapter.get_approval(task["task_id"])
+    assert approval["task_sha256"] == task_fingerprint(task)
+
+    with sqlite3.connect(store.database) as db:
+        db.execute(
+            "UPDATE kee_task_events SET payload_json='{}' WHERE task_id=? AND event_type='approved'",
+            (task["task_id"],),
+        )
+    assert TaskLifecycleApprovalStore(store).get_approval(task["task_id"]) is None
+
+
+def test_lifecycle_approval_adapter_rejects_terminal_task_state(tmp_path):
+    store, task = _approved_lifecycle_store(tmp_path)
+    store.transition_task(
+        task["task_id"], expected_state="approved", new_state="rejected",
+        actor="reviewer", occurred_at="2026-12-25T00:02:00Z",
+    )
+    assert TaskLifecycleApprovalStore(store).get_approval(task["task_id"]) is None
