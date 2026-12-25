@@ -42,3 +42,8 @@ All operations are local and offline. The adapter does not approve tasks, start 
 ## Validation
 
 Unit tests exercise boundary validation, request-size rejection, tool allowlisting and host-injected task-store behavior. CI must install the optional mcp extra and run an actual MCP client/server handshake before the adapter can be considered integration-verified. A passing unit test alone does not establish host connectivity.
+
+
+## Release gate
+
+The branch CI workflow installs the optional MCP extra and includes an in-memory client handshake test using the official SDK. A successful CI run verifies the adapter against that SDK version; a separate real-host configuration is still required for deployment-specific authentication and connectivity.
