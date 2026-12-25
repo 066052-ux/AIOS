@@ -60,6 +60,10 @@ def test_m051_schema_migration_preserves_legacy_event_rows_byte_for_byte(tmp_pat
             "SELECT digest_version, task_sequence, previous_event_sha256 "
             "FROM kee_task_events WHERE event_id=7"
         ).fetchone()
+        legacy_task = db.execute(
+            "SELECT task_digest_version, legacy_task_sha256, task_sha256 "
+            "FROM kee_tasks WHERE task_id='legacy-1'"
+        ).fetchone()
 
     assert after == before
     assert columns["digest_version"] is not None
@@ -72,6 +76,7 @@ def test_m051_schema_migration_preserves_legacy_event_rows_byte_for_byte(tmp_pat
          "sha256:kee-m051-v2-task-fingerprint-version-2026-12-25"),
     ]
     assert tuple(legacy_version) == (1, None, None)
+    assert tuple(legacy_task) == (1, "legacy-task-digest", "legacy-task-digest")
 
 
 def test_m051_schema_migration_rejects_modified_migration_ledger(tmp_path):
