@@ -269,3 +269,16 @@ async def test_stale_policy_version_is_denied(tmp_path):
         await runtime.execute(task, actor="u", request_id="r", now=now)
     assert not calls
     assert audit.verify_chain()["valid"] is True
+
+@pytest.mark.anyio
+async def test_missing_task_id_is_denied_before_approval_lookup(tmp_path):
+    calls = []
+    async def handler(task):
+        calls.append(task)
+    task = make_task()
+    task.pop("task_id")
+    runtime, _, audit, now = build_runtime(tmp_path, make_task(), handler)
+    with pytest.raises(RuntimeDenied, match="task_id"):
+        await runtime.execute(task, actor="u", request_id="r", now=now)
+    assert not calls
+    assert audit.verify_chain()["valid"] is True
