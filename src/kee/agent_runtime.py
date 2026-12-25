@@ -241,6 +241,9 @@ class AgentRuntime:
             raise RuntimeDenied("task exceeds runtime request size limit")
         if task.get("status") != "proposed" or task.get("execution") != "not_executed":
             raise RuntimeDenied("task is not in proposed/not_executed state")
+        task_id = task.get("task_id")
+        if not isinstance(task_id, str) or not task_id.strip():
+            raise RuntimeDenied("task_id must be a non-empty string")
 
         action = task.get("action")
         tool = self.registry.get(action) if isinstance(action, str) else None
