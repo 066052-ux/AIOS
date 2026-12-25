@@ -227,3 +227,6 @@ MCP does not expose Agent Runtime execution. External identity, credentials, aut
 ## Audit and release traceability
 
 See [M001–M040 source/test/specification traceability](docs/KEE_M001_M040_TRACEABILITY.md), [baseline audit](docs/KEE_V1_BASELINE_AUDIT.md) and [V1.0 release readiness checklist](docs/KEE_V1_RELEASE_READINESS.md). The traceability table is a repository inventory, not a substitute for the remaining line-by-line manual review.
+
+
+The targeted security review and residual deployment risks are recorded in [KEE V1.0 Security Review](docs/KEE_V1_SECURITY_REVIEW.md). It is not an independent security certification.
