@@ -9,6 +9,7 @@ on:
       - feat/kee-m052-https-e2e-v3
   pull_request:
     branches:
+      - feat/kee-m052-failure-hardening
       - feat/kee-m052-https-e2e-v3
       - main
       - feat/kee-m052-protocol-primitives
