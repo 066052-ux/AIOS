@@ -128,3 +128,12 @@ Run [#440](https://github.com/066052-ux/AIOS/actions/runs/51788765784), exact he
 - Append benchmarks completed for 1k/10k only. 100k remains unexecuted.
 
 Detailed measurements are in `docs/M049_RUNTIME_AUDIT_BENCHMARK.md`. No production append path or integrity policy was changed.
+
+
+## Transaction-internal process termination harness added (pending CI evidence)
+
+Added `benchmarks/benchmark_runtime_audit_transaction_crash.py` and wired it into the M049 CI job. The harness uses a spawned child and a SQLite trace callback installed only by the benchmark process; it sends SIGKILL immediately before the selected SQL statement executes:
+- Before `INSERT INTO kee_runtime_audit`: expected committed ledger remains at the seeded one-event prefix.
+- Before `COMMIT`, after SQLite has executed the INSERT statement: expected uncommitted row is rolled back and the seeded one-event prefix remains intact.
+
+Each case reopens the database and checks SQLite `PRAGMA integrity_check`, production `verify_chain()`, and exact event count. No production runtime failpoint or production code modification is introduced. This is a test-only SQL-boundary crash simulation; it does not simulate power loss, kernel crash, filesystem failure, or physical storage failure. Results remain pending until a successful Actions run and raw artifact are inspected.
