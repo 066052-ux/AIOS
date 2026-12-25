@@ -1,7 +1,4 @@
 
-@pytest.fixture
-def anyio_backend():
-    return "asyncio"
 import asyncio
 from datetime import datetime, timedelta, timezone
 import json
@@ -14,6 +11,11 @@ from kee.agent_runtime import (
     ToolDefinition, ToolRegistry,
 )
 from kee.task_executor import task_fingerprint
+
+
+@pytest.fixture
+def anyio_backend():
+    return "asyncio"
 
 
 def make_task():
