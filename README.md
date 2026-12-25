@@ -222,3 +222,8 @@ Current package version: **0.40.0**. KEE V1.0 has not been released.
 The latest security-hardened CI run passed **289 tests on each supported Python version** and verified wheel installation, CLI, public API, MCP adapter and bundled registry imports. This does not establish live ChatGPT plugin connectivity or production host deployment.
 
 MCP does not expose Agent Runtime execution. External identity, credentials, authorization policy, network access and real-world handler compensation remain host responsibilities. Retrieval evaluation remains a smoke/limited-label benchmark, not a representative quality guarantee.
+
+
+## Audit and release traceability
+
+See [M001–M040 source/test/specification traceability](docs/KEE_M001_M040_TRACEABILITY.md), [baseline audit](docs/KEE_V1_BASELINE_AUDIT.md) and [V1.0 release readiness checklist](docs/KEE_V1_RELEASE_READINESS.md). The traceability table is a repository inventory, not a substitute for the remaining line-by-line manual review.
