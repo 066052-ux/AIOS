@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from types import MappingProxyType
 import re
 
 _TIMESTAMP = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z\Z")
@@ -73,7 +74,7 @@ class StaticProducerKeyRegistry:
                 or key != (record.tenant_id, record.producer_id, record.key_id)
             ):
                 raise ValueError("registry keys must match (tenant_id, producer_id, key_id)")
-        self._records = copied
+        self._records = MappingProxyType(copied)
 
     def resolve(
         self,
