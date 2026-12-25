@@ -6,7 +6,10 @@ import pytest
 from kee.mcp_server import (
     MAX_REQUEST_BYTES,
     MCPInputError,
+    MCPResponseError,
+    MAX_RESPONSE_BYTES,
     _check_size,
+    _check_response_size,
     _validate_domains,
     _validate_query,
     create_mcp_server,
@@ -76,7 +79,8 @@ def test_task_read_tool_requires_host_injected_store(monkeypatch):
         def get_task(self, task_id):
             return {"task_id": task_id, "state": "proposed"}
 
-    create_mcp_server(task_store=Store(), authorize_task_read=lambda task_id: True)
+    create_mcp_server(task_store=Store(), resolve_task_principal=lambda: "test-host",
+                      authorize_task_read=lambda principal_id, task_id: True)
     assert "kee_get_task" in registered
     assert registered["kee_get_task"]("t-1") == {"task_id": "t-1", "state": "proposed"}
 
@@ -123,7 +127,8 @@ def test_task_read_denial_happens_before_store_access(monkeypatch):
             return {"task_id": task_id}
 
     store = Store()
-    create_mcp_server(task_store=store, authorize_task_read=lambda task_id: False)
+    create_mcp_server(task_store=store, resolve_task_principal=lambda: "test-host",
+                      authorize_task_read=lambda principal_id, task_id: False)
     with pytest.raises(PermissionError, match="authorization denied"):
         registered["kee_get_task"]("t-1")
     assert store.calls == 0
@@ -136,8 +141,9 @@ def test_task_read_response_size_is_bounded(monkeypatch):
         def get_task(self, task_id):
             return {"task_id": task_id, "payload": "x" * MAX_REQUEST_BYTES}
 
-    create_mcp_server(task_store=Store(), authorize_task_read=lambda task_id: True)
-    with pytest.raises(MCPInputError, match="exceeds"):
+    create_mcp_server(task_store=Store(), resolve_task_principal=lambda: "test-host",
+                      authorize_task_read=lambda principal_id, task_id: True)
+    with pytest.raises(MCPResponseError, match="tool response exceeds"):
         registered["kee_get_task"]("t-1")
 
 
@@ -196,3 +202,52 @@ async def test_real_mcp_client_lists_and_calls_tools():
         )
         assert result.is_error is False
         assert result.structured_content is not None
+
+
+def test_response_size_limit_rejects_without_echoing_payload():
+    secret = "sensitive-provenance-" + "x" * MAX_RESPONSE_BYTES
+    with pytest.raises(MCPResponseError, match="tool response exceeds") as error:
+        _check_response_size({"provenance": secret})
+    assert secret not in str(error.value)
+
+
+def test_run_tool_rejects_oversized_response(monkeypatch):
+    registered = _fake_mcp_modules(monkeypatch)
+    import kee.mcp_server as module
+
+    monkeypatch.setattr(module, "execute_request", lambda *args, **kwargs: {"result": "x" * MAX_RESPONSE_BYTES})
+    create_mcp_server()
+    with pytest.raises(MCPResponseError, match="tool response exceeds"):
+        registered["kee_run"]("bounded query")
+
+
+def test_search_tool_rejects_oversized_response(monkeypatch):
+    from dataclasses import dataclass
+
+    registered = _fake_mcp_modules(monkeypatch)
+
+    @dataclass
+    class Report:
+        provenance: str
+
+    class Catalog:
+        def search_report(self, *args, **kwargs):
+            return Report("x" * MAX_RESPONSE_BYTES)
+
+    create_mcp_server(registry=Catalog())
+    with pytest.raises(MCPResponseError, match="tool response exceeds"):
+        registered["kee_search_knowledge"]("bounded query")
+
+
+def test_plan_tool_rejects_oversized_response(monkeypatch):
+    registered = _fake_mcp_modules(monkeypatch)
+    import kee.mcp_server as module
+
+    monkeypatch.setattr(
+        module,
+        "run_knowledge_evolution_workflow",
+        lambda *args, **kwargs: {"execution_plans": ["x" * MAX_RESPONSE_BYTES]},
+    )
+    create_mcp_server()
+    with pytest.raises(MCPResponseError, match="tool response exceeds"):
+        registered["kee_plan_tasks"]("bounded query", records=[])
