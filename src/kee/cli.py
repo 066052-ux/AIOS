@@ -23,6 +23,7 @@ from .evidence_calibration import calibrate_source_performance
 from .evidence_fusion import analyze_evidence_fusion
 from .knowledge_monitor import monitor_knowledge_updates
 from .impact_analysis import propagate_revalidation_impact
+from .inference_ledger import InferenceLedger
 from .registry import KnowledgeRegistry
 from .validation import validate_formula
 from .orchestrator import run_pipeline
@@ -60,6 +61,7 @@ def main() -> int:
     parser.add_argument("--fuse-evidence", help="JSON object with explicit claims and evidence intervals")
     parser.add_argument("--monitor-knowledge", help="JSON object with knowledge records and previous/current evidence snapshots")
     parser.add_argument("--analyze-impact", help="JSON object with knowledge_records and seed_record_ids")
+    parser.add_argument("--inference-ledger", help="JSON object with runs and optional compare run IDs")
     args = parser.parse_args()
     try:
         if args.pipeline is not None:
@@ -180,6 +182,23 @@ def main() -> int:
                 as_of=payload.get("as_of"),
                 freshness_days_by_domain=payload.get("freshness_days_by_domain"),
                 source_priority=payload.get("source_priority"))
+        if args.inference_ledger:
+            payload = json.loads(args.inference_ledger)
+            if not isinstance(payload, dict) or not isinstance(payload.get("runs"), list):
+                raise ValueError("--inference-ledger requires a JSON object with a runs list")
+            ledger = InferenceLedger()
+            for run in payload["runs"]:
+                if not isinstance(run, dict):
+                    raise ValueError("each inference ledger run must be an object")
+                ledger.append_run(**run)
+            report = ledger.verify_chain()
+            report["entries"] = ledger.entries
+            pair = payload.get("compare")
+            if pair is not None:
+                if not isinstance(pair, list) or len(pair) != 2:
+                    raise ValueError("inference ledger compare must contain exactly two run IDs")
+                report["comparison"] = ledger.compare_runs(pair[0], pair[1])
+            output["inference_ledger"] = report
         if args.analyze_impact:
             payload = json.loads(args.analyze_impact)
             if not isinstance(payload, dict) or "knowledge_records" not in payload or "seed_record_ids" not in payload:
