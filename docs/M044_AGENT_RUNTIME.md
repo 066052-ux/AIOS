@@ -28,3 +28,8 @@ Status: incremental implementation; not a V1.0 release.
 - Tool input schema validation supports a deliberately small JSON Schema subset; it is not a full JSON Schema implementation.
 - Host handlers must implement their own transactional boundaries and safe cancellation semantics.
 - This module does not expose execution through MCP. The MCP adapter remains read/plan-oriented until a host explicitly integrates this runtime.
+
+
+## Security hardening
+
+The TaskLifecycleApprovalStore adapter fails closed unless the task lifecycle event chain verifies and the task remains in approved or running state. Terminal states and tampered event histories cannot yield an approval record. The lifecycle database and its trusted head remain host-protected; hash chaining is tamper-evident, not a digital signature or remote immutable log.
