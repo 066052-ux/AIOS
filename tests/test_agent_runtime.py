@@ -1,3 +1,7 @@
+
+@pytest.fixture
+def anyio_backend():
+    return "asyncio"
 import asyncio
 from datetime import datetime, timedelta, timezone
 import json
@@ -61,7 +65,7 @@ def build_runtime(tmp_path, task, handler, *, allowed=True, approval_changes=Non
     return runtime, policy, audit, now
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_registered_approved_and_authorized_tool_executes(tmp_path):
     calls = []
     async def handler(task):
@@ -76,7 +80,7 @@ async def test_registered_approved_and_authorized_tool_executes(tmp_path):
     assert audit.verify_chain()["valid"] is True
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_unknown_tool_denied_without_handler_call(tmp_path):
     calls = []
     async def handler(task):
@@ -89,7 +93,7 @@ async def test_unknown_tool_denied_without_handler_call(tmp_path):
     assert not calls
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_missing_or_stale_approval_denied(tmp_path):
     calls = []
     async def handler(task):
@@ -101,7 +105,7 @@ async def test_missing_or_stale_approval_denied(tmp_path):
     assert not calls
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_policy_denial_and_revocation_block_handler(tmp_path):
     calls = []
     async def handler(task):
@@ -114,7 +118,7 @@ async def test_policy_denial_and_revocation_block_handler(tmp_path):
     assert not calls
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_expired_approval_denied(tmp_path):
     calls = []
     async def handler(task):
@@ -129,7 +133,7 @@ async def test_expired_approval_denied(tmp_path):
     assert not calls
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_duplicate_idempotency_key_prevents_second_dispatch(tmp_path):
     calls = []
     async def handler(task):
@@ -143,7 +147,7 @@ async def test_duplicate_idempotency_key_prevents_second_dispatch(tmp_path):
     assert len(calls) == 1
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_timeout_is_reported_and_not_retried(tmp_path):
     calls = []
     async def handler(task):
@@ -158,7 +162,7 @@ async def test_timeout_is_reported_and_not_retried(tmp_path):
     assert audit.verify_chain()["valid"] is True
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_handler_exception_message_is_not_exposed(tmp_path):
     async def handler(task):
         raise RuntimeError("secret-token-should-not-leak")
@@ -169,7 +173,7 @@ async def test_handler_exception_message_is_not_exposed(tmp_path):
     assert "secret-token" not in json.dumps(result)
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_invalid_tool_input_rejected(tmp_path):
     calls = []
     async def handler(task):
@@ -204,7 +208,7 @@ def test_registry_rejects_sync_handlers_and_duplicate_names():
     with pytest.raises(ValueError, match="already registered"):
         registry.register(ToolDefinition("inspect", {"type": "object"}, Capability.READ, handler))
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_policy_revocation_between_checks_prevents_dispatch(tmp_path):
     calls = []
     async def handler(task):
@@ -219,7 +223,7 @@ async def test_policy_revocation_between_checks_prevents_dispatch(tmp_path):
     assert audit.verify_chain()["valid"] is True
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_denied_request_is_audited_without_task_payload(tmp_path):
     calls = []
     async def handler(task):
