@@ -173,3 +173,31 @@ def test_non_object_persisted_legacy_payload_fails_closed(tmp_path):
         )
     result = store.verify_event_chain("legacy-1")
     assert result["status"] == "integrity_failure"
+
+@pytest.mark.parametrize("history_kind", ["new_v2", "migrated_v2"])
+def test_non_object_v2_event_payload_fails_closed(tmp_path, history_kind):
+    store = TaskLifecycleStore(tmp_path / f"{history_kind}.db")
+    if history_kind == "new_v2":
+        task = {
+            "task_id": "new-v2-1",
+            "action": "research",
+            "status": "proposed",
+            "execution": "not_executed",
+        }
+        task_id = task["task_id"]
+        store.submit_task(task, actor="submitter", occurred_at="2026-12-25T00:00:00Z")
+    else:
+        task_id = "legacy-1"
+        seed_legacy(store, task_id)
+        store.migrate_legacy_task_to_v2(
+            task_id, actor="migration", occurred_at="2026-12-25T00:00:00Z"
+        )
+
+    with sqlite3.connect(store.database) as db:
+        db.execute(
+            "UPDATE kee_task_events SET payload_json=? "
+            "WHERE task_id=? AND digest_version=2",
+            ("[]", task_id),
+        )
+    result = store.verify_event_chain(task_id)
+    assert result["status"] == "integrity_failure"
