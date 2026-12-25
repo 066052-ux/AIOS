@@ -1,4 +1,4 @@
-"""M052 checkpoint envelope validation, canonicalization and Ed25519 primitives.
+"""M052 checkpoint and receipt validation, canonicalization and Ed25519 primitives.
 
 This module provides protocol primitives only. It does not provide a remote
 trust anchor, durable outbox, tenant authentication, or production key custody.
@@ -12,22 +12,28 @@ import re
 from typing import Any, Mapping
 
 PROTOCOL = "kee.anchor.checkpoint.v1"
-CHECKPOINT_DOMAIN = b"KEE:ANCHOR:CHECKPOINT:V1\0"
-RECEIPT_DOMAIN = b"KEE:ANCHOR:RECEIPT:V1\0"
+CHECKPOINT_DOMAIN = b"KEE:ANCHOR:CHECKPOINT:V1\\0"
+RECEIPT_DOMAIN = b"KEE:ANCHOR:RECEIPT:V1\\0"
 SIGNATURE_ALGORITHM = "Ed25519"
-_DIGEST_RE = re.compile(r"[0-9a-f]{64}\Z")
-_TIMESTAMP_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z\Z")
+_DIGEST_RE = re.compile(r"[0-9a-f]{64}\\Z")
+_TIMESTAMP_RE = re.compile(r"\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,6})?Z\\Z")
 _REQUIRED_ENVELOPE_FIELDS = frozenset({
     "protocol", "tenant_id", "stream_id", "sequence",
     "previous_checkpoint_sha256", "local_head_sha256", "event_count",
     "digest_version", "schema_version", "created_at", "producer_id",
     "key_id", "signature_algorithm",
 })
+_REQUIRED_RECEIPT_FIELDS = frozenset({
+    "protocol", "tenant_id", "stream_id", "sequence",
+    "previous_checkpoint_sha256", "checkpoint_sha256", "local_head_sha256",
+    "event_count", "receipt_id", "anchor_key_id", "signature_algorithm",
+    "anchored_at",
+})
 _MAX_IDENTIFIER_LENGTH = 256
 
 
 class AnchorProtocolError(ValueError):
-    """Raised when a checkpoint is malformed or violates protocol v1."""
+    """Raised when a checkpoint or receipt is malformed or violates protocol v1."""
 
 
 class AnchorSignatureError(AnchorProtocolError):
@@ -105,18 +111,32 @@ def _digest(value: Any, field: str, *, nullable: bool = False) -> None:
         raise AnchorProtocolError(f"{field} must be lowercase 64-character SHA-256 hex")
 
 
-def validate_checkpoint_envelope(envelope: Mapping[str, Any]) -> dict[str, Any]:
-    """Validate and return a detached plain dict for a checkpoint envelope."""
-    if not isinstance(envelope, Mapping):
-        raise AnchorProtocolError("checkpoint envelope must be an object")
-    value = dict(envelope)
-    keys = frozenset(value)
-    missing = _REQUIRED_ENVELOPE_FIELDS - keys
-    extra = keys - _REQUIRED_ENVELOPE_FIELDS
+def _timestamp(value: Any, field: str) -> None:
+    if not isinstance(value, str) or _TIMESTAMP_RE.fullmatch(value) is None:
+        raise AnchorProtocolError(f"{field} must be RFC 3339 UTC with Z suffix")
+    try:
+        datetime.fromisoformat(value[:-1] + "+00:00")
+    except ValueError as exc:
+        raise AnchorProtocolError(f"{field} is not a valid UTC timestamp") from exc
+
+
+def _exact_fields(value: Mapping[str, Any], required: frozenset[str], label: str) -> dict[str, Any]:
+    if not isinstance(value, Mapping):
+        raise AnchorProtocolError(f"{label} must be an object")
+    result = dict(value)
+    missing = required - frozenset(result)
+    extra = frozenset(result) - required
     if missing or extra:
         raise AnchorProtocolError(
-            f"checkpoint fields mismatch; missing={sorted(missing)}, extra={sorted(extra)}"
+            f"{label} fields mismatch; missing={sorted(missing)}, extra={sorted(extra)}"
         )
+    canonical_json(result)
+    return result
+
+
+def validate_checkpoint_envelope(envelope: Mapping[str, Any]) -> dict[str, Any]:
+    """Validate and return a detached plain dict for a checkpoint envelope."""
+    value = _exact_fields(envelope, _REQUIRED_ENVELOPE_FIELDS, "checkpoint")
     if value["protocol"] != PROTOCOL:
         raise AnchorProtocolError("unsupported checkpoint protocol")
     for field in ("tenant_id", "stream_id", "producer_id", "key_id"):
@@ -131,17 +151,9 @@ def validate_checkpoint_envelope(envelope: Mapping[str, Any]) -> dict[str, Any]:
     else:
         _digest(value["previous_checkpoint_sha256"], "previous_checkpoint_sha256")
     _digest(value["local_head_sha256"], "local_head_sha256")
-    timestamp = value["created_at"]
-    if not isinstance(timestamp, str) or _TIMESTAMP_RE.fullmatch(timestamp) is None:
-        raise AnchorProtocolError("created_at must be RFC 3339 UTC with Z suffix")
-    try:
-        datetime.fromisoformat(timestamp[:-1] + "+00:00")
-    except ValueError as exc:
-        raise AnchorProtocolError("created_at is not a valid UTC timestamp") from exc
+    _timestamp(value["created_at"], "created_at")
     if value["signature_algorithm"] != SIGNATURE_ALGORITHM:
         raise AnchorProtocolError("unsupported signature algorithm")
-    # Ensure all strings can be canonically encoded before accepting the object.
-    canonical_json(value)
     return value
 
 
@@ -151,15 +163,58 @@ def checkpoint_digest(envelope: Mapping[str, Any]) -> str:
     return sha256(CHECKPOINT_DOMAIN + canonical_json(value)).hexdigest()
 
 
-def receipt_digest(receipt_without_signature: Mapping[str, Any]) -> str:
-    """Return a domain-separated digest for a receipt object.
+def validate_anchor_receipt(
+    receipt: Mapping[str, Any], envelope: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Validate exact receipt schema and bind every covered field to its envelope."""
+    item = _exact_fields(receipt, _REQUIRED_RECEIPT_FIELDS, "receipt")
+    checkpoint = validate_checkpoint_envelope(envelope)
+    if item["protocol"] != PROTOCOL:
+        raise AnchorProtocolError("unsupported receipt protocol")
+    for field in ("tenant_id", "stream_id", "receipt_id", "anchor_key_id"):
+        _identifier(item[field], field)
+    _positive_integer(item["sequence"], "sequence")
+    _positive_integer(item["event_count"], "event_count")
+    _digest(item["checkpoint_sha256"], "checkpoint_sha256")
+    _digest(item["local_head_sha256"], "local_head_sha256")
+    _digest(item["previous_checkpoint_sha256"], "previous_checkpoint_sha256", nullable=True)
+    _timestamp(item["anchored_at"], "anchored_at")
+    if item["signature_algorithm"] != SIGNATURE_ALGORITHM:
+        raise AnchorProtocolError("unsupported receipt signature algorithm")
+    expected = {
+        "protocol": checkpoint["protocol"],
+        "tenant_id": checkpoint["tenant_id"],
+        "stream_id": checkpoint["stream_id"],
+        "sequence": checkpoint["sequence"],
+        "previous_checkpoint_sha256": checkpoint["previous_checkpoint_sha256"],
+        "checkpoint_sha256": checkpoint_digest(checkpoint),
+        "local_head_sha256": checkpoint["local_head_sha256"],
+        "event_count": checkpoint["event_count"],
+    }
+    for field, expected_value in expected.items():
+        if item[field] != expected_value:
+            raise AnchorProtocolError(f"receipt binding mismatch: {field}")
+    return item
 
-    Receipt schema/binding validation is performed by the caller until the
-    receipt model is introduced in the next implementation increment.
-    """
-    if not isinstance(receipt_without_signature, Mapping):
-        raise AnchorProtocolError("receipt must be an object")
-    return sha256(RECEIPT_DOMAIN + canonical_json(dict(receipt_without_signature))).hexdigest()
+
+def receipt_digest(receipt_without_signature: Mapping[str, Any]) -> str:
+    """Return the domain-separated SHA-256 digest of a schema-valid unsigned receipt."""
+    item = _exact_fields(receipt_without_signature, _REQUIRED_RECEIPT_FIELDS, "receipt")
+    if item["protocol"] != PROTOCOL:
+        raise AnchorProtocolError("unsupported receipt protocol")
+    for field in ("tenant_id", "stream_id", "receipt_id", "anchor_key_id"):
+        _identifier(item[field], field)
+    _positive_integer(item["sequence"], "sequence")
+    _positive_integer(item["event_count"], "event_count")
+    _digest(item["checkpoint_sha256"], "checkpoint_sha256")
+    _digest(item["local_head_sha256"], "local_head_sha256")
+    _digest(item["previous_checkpoint_sha256"], "previous_checkpoint_sha256", nullable=True)
+    _timestamp(item["anchored_at"], "anchored_at")
+    if item["signature_algorithm"] != SIGNATURE_ALGORITHM:
+        raise AnchorProtocolError("unsupported receipt signature algorithm")
+    if (item["sequence"] == 1) != (item["previous_checkpoint_sha256"] is None):
+        raise AnchorProtocolError("receipt predecessor does not match sequence")
+    return sha256(RECEIPT_DOMAIN + canonical_json(item)).hexdigest()
 
 
 def sign_checkpoint(envelope: Mapping[str, Any], private_key: bytes) -> bytes:
@@ -190,9 +245,40 @@ def verify_checkpoint_signature(
         raise AnchorSignatureError("checkpoint signature verification failed") from exc
 
 
+def sign_receipt(receipt: Mapping[str, Any], private_key: bytes) -> bytes:
+    """Sign the raw 32-byte receipt digest using an Ed25519 private key seed."""
+    try:
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        key = Ed25519PrivateKey.from_private_bytes(private_key)
+        return key.sign(bytes.fromhex(receipt_digest(receipt)))
+    except ImportError as exc:
+        raise RuntimeError("Ed25519 support requires the 'cryptography' package") from exc
+    except (TypeError, ValueError) as exc:
+        raise AnchorProtocolError("invalid Ed25519 private key or receipt") from exc
+
+
+def verify_receipt_signature(
+    receipt: Mapping[str, Any], envelope: Mapping[str, Any],
+    signature: bytes, public_key: bytes,
+) -> bool:
+    """Verify receipt signature and its complete binding to the submitted envelope."""
+    try:
+        from cryptography.exceptions import InvalidSignature
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+        item = validate_anchor_receipt(receipt, envelope)
+        key = Ed25519PublicKey.from_public_bytes(public_key)
+        key.verify(signature, bytes.fromhex(receipt_digest(item)))
+        return True
+    except ImportError as exc:
+        raise RuntimeError("Ed25519 support requires the 'cryptography' package") from exc
+    except (InvalidSignature, TypeError, ValueError) as exc:
+        raise AnchorSignatureError("receipt signature verification failed") from exc
+
+
 __all__ = [
     "PROTOCOL", "SIGNATURE_ALGORITHM", "AnchorProtocolError",
     "AnchorSignatureError", "strict_json_loads", "canonical_json",
-    "validate_checkpoint_envelope", "checkpoint_digest", "receipt_digest",
-    "sign_checkpoint", "verify_checkpoint_signature",
+    "validate_checkpoint_envelope", "checkpoint_digest",
+    "validate_anchor_receipt", "receipt_digest", "sign_checkpoint",
+    "verify_checkpoint_signature", "sign_receipt", "verify_receipt_signature",
 ]
