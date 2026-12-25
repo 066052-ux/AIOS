@@ -181,3 +181,8 @@ This is a local SQLite adapter, not a configured PostgreSQL/Supabase connection.
 ## M038 — Persistent task lifecycle
 
 `TaskLifecycleStore` provides SQLite task persistence, append-only SHA-256 event records, explicit compare-and-set state transitions, idempotent submission and interrupted-task recovery. Recovery marks running tasks `interrupted`; it never automatically resumes external side effects. See `docs/m038-task-lifecycle.md`.
+
+
+## M039 — Verified execution feedback
+
+`validate_task_outcome` binds independent verification metadata to the exact task and result fingerprints. `record_task_feedback` appends the verified result to the M038 task history and, only after a passed verification, can produce an M025 dependency-based revalidation plan. It never mutates canonical knowledge or promotes records to `verified`. See `docs/m039-feedback-loop.md`.
