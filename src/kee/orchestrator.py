@@ -20,6 +20,7 @@ from .evidence_quality import assess_evidence_quality
 from .evidence_reconciliation import reconcile_evidence
 from .evidence_calibration import calibrate_source_performance
 from .evidence_fusion import analyze_evidence_fusion
+from .knowledge_monitor import monitor_knowledge_updates
 from .registry import KnowledgeRegistry
 from .retrieval_eval import evaluate_retrieval
 from .synthesis import Claim, Evidence, report_to_dict as synthesis_to_dict, synthesize
@@ -273,6 +274,23 @@ def run_pipeline(payload: dict[str, Any], *, registry: KnowledgeRegistry | None 
                 raise ValueError("evidence_fusion requires claims and evidence")
             return analyze_evidence_fusion(evidence_fusion["claims"], evidence_fusion["evidence"])
         steps.append(_step("evidence_fusion", fuse_evidence_stage))
+
+    knowledge_monitor = payload.get("knowledge_monitor")
+    if knowledge_monitor is not None:
+        def monitor_knowledge_stage():
+            if not isinstance(knowledge_monitor, dict):
+                raise ValueError("knowledge_monitor must be an object")
+            required = ("knowledge_records", "previous_evidence", "current_evidence")
+            if any(key not in knowledge_monitor for key in required):
+                raise ValueError("knowledge_monitor requires knowledge_records, previous_evidence and current_evidence")
+            return monitor_knowledge_updates(
+                knowledge_monitor["knowledge_records"],
+                knowledge_monitor["previous_evidence"],
+                knowledge_monitor["current_evidence"],
+                as_of=knowledge_monitor.get("as_of"),
+                freshness_days_by_domain=knowledge_monitor.get("freshness_days_by_domain"),
+            )
+        steps.append(_step("knowledge_monitor", monitor_knowledge_stage))
 
     model_applicability = payload.get("model_applicability")
     if model_applicability is not None:
