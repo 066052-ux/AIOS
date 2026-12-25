@@ -112,7 +112,7 @@ def test_untrusted_identity_and_key_version_are_rejected(tmp_path):
 def test_wrong_tenant_or_receipt_binding_is_rejected(tmp_path):
     item, receipt = anchored_receipt(tmp_path)
     evidence = make_evidence(tmp_path, "witness-a", WITNESS_SEEDS["witness-a"], receipt, item)
-    with pytest.raises(WitnessQuorumError, match="scope or receipt binding"):
+    with pytest.raises(WitnessQuorumConflictError, match="disagree on anchor receipt"):
         verify_witness_quorum(
             [evidence], policy=policy(threshold=1), tenant_id="tenant-b",
             stream_id="stream-a", sequence=1,
