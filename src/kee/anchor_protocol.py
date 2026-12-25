@@ -225,6 +225,8 @@ def sign_checkpoint(envelope: Mapping[str, Any], private_key: bytes) -> bytes:
         return key.sign(bytes.fromhex(checkpoint_digest(envelope)))
     except ImportError as exc:
         raise RuntimeError("Ed25519 support requires the 'cryptography' package") from exc
+    except AnchorProtocolError:
+        raise
     except (TypeError, ValueError) as exc:
         raise AnchorProtocolError("invalid Ed25519 private key or checkpoint") from exc
 
@@ -241,6 +243,8 @@ def verify_checkpoint_signature(
         return True
     except ImportError as exc:
         raise RuntimeError("Ed25519 support requires the 'cryptography' package") from exc
+    except AnchorProtocolError:
+        raise
     except (InvalidSignature, TypeError, ValueError) as exc:
         raise AnchorSignatureError("checkpoint signature verification failed") from exc
 
@@ -253,6 +257,8 @@ def sign_receipt(receipt: Mapping[str, Any], private_key: bytes) -> bytes:
         return key.sign(bytes.fromhex(receipt_digest(receipt)))
     except ImportError as exc:
         raise RuntimeError("Ed25519 support requires the 'cryptography' package") from exc
+    except AnchorProtocolError:
+        raise
     except (TypeError, ValueError) as exc:
         raise AnchorProtocolError("invalid Ed25519 private key or receipt") from exc
 
@@ -271,6 +277,8 @@ def verify_receipt_signature(
         return True
     except ImportError as exc:
         raise RuntimeError("Ed25519 support requires the 'cryptography' package") from exc
+    except AnchorProtocolError:
+        raise
     except (InvalidSignature, TypeError, ValueError) as exc:
         raise AnchorSignatureError("receipt signature verification failed") from exc
 
