@@ -251,3 +251,132 @@ def test_plan_tool_rejects_oversized_response(monkeypatch):
     create_mcp_server()
     with pytest.raises(MCPResponseError, match="tool response exceeds"):
         registered["kee_plan_tasks"]("bounded query", records=[])
+
+
+
+@pytest.mark.parametrize("principal", [None, "", "   ", 7, True, "p" * 257])
+def test_task_read_rejects_missing_or_malformed_principal_before_store_access(monkeypatch, principal):
+    registered = _fake_mcp_modules(monkeypatch)
+
+    class Store:
+        calls = 0
+
+        def get_task(self, task_id):
+            self.calls += 1
+            raise AssertionError("store must not be queried")
+
+    store = Store()
+    create_mcp_server(
+        task_store=store,
+        resolve_task_principal=lambda: principal,
+        authorize_task_read=lambda principal_id, task_id: True,
+    )
+    with pytest.raises(PermissionError, match="authorization denied"):
+        registered["kee_get_task"]("task-1")
+    assert store.calls == 0
+
+
+@pytest.mark.parametrize("decision", [False, None, 1, "true", [], {}])
+def test_task_read_requires_literal_true_authorization(monkeypatch, decision):
+    registered = _fake_mcp_modules(monkeypatch)
+
+    class Store:
+        calls = 0
+
+        def get_task(self, task_id):
+            self.calls += 1
+            raise AssertionError("store must not be queried")
+
+    store = Store()
+    create_mcp_server(
+        task_store=store,
+        resolve_task_principal=lambda: "principal-a",
+        authorize_task_read=lambda principal_id, task_id: decision,
+    )
+    with pytest.raises(PermissionError, match="authorization denied"):
+        registered["kee_get_task"]("task-1")
+    assert store.calls == 0
+
+
+@pytest.mark.parametrize("failure_at", ["resolver", "authorizer"])
+def test_task_read_callback_exceptions_fail_closed_without_leaking_details(monkeypatch, failure_at):
+    registered = _fake_mcp_modules(monkeypatch)
+
+    class Store:
+        calls = 0
+
+        def get_task(self, task_id):
+            self.calls += 1
+            raise AssertionError("store must not be queried")
+
+    store = Store()
+
+    def resolver():
+        if failure_at == "resolver":
+            raise RuntimeError("private resolver detail")
+        return "principal-a"
+
+    def authorizer(principal_id, task_id):
+        if failure_at == "authorizer":
+            raise RuntimeError("private policy detail")
+        return True
+
+    create_mcp_server(
+        task_store=store,
+        resolve_task_principal=resolver,
+        authorize_task_read=authorizer,
+    )
+    with pytest.raises(PermissionError, match="authorization denied") as error:
+        registered["kee_get_task"]("task-1")
+    assert "private" not in str(error.value)
+    assert store.calls == 0
+
+
+@pytest.mark.anyio
+async def test_task_read_principal_context_isolated_across_concurrent_calls(monkeypatch):
+    import asyncio
+    from contextvars import ContextVar
+
+    registered = _fake_mcp_modules(monkeypatch)
+    active_principal = ContextVar("active_principal", default=None)
+
+    class Store:
+        def __init__(self):
+            self.owners = {"task-a": "principal-a", "task-b": "principal-b"}
+
+        def get_task(self, task_id):
+            return {"task_id": task_id, "owner": self.owners[task_id]}
+
+    store = Store()
+
+    def authorize(principal_id, task_id):
+        return store.owners.get(task_id) == principal_id
+
+    create_mcp_server(
+        task_store=store,
+        resolve_task_principal=active_principal.get,
+        authorize_task_read=authorize,
+    )
+
+    async def read_as(principal_id, task_id):
+        token = active_principal.set(principal_id)
+        try:
+            return await asyncio.to_thread(registered["kee_get_task"], task_id)
+        finally:
+            active_principal.reset(token)
+
+    results = await asyncio.gather(
+        read_as("principal-a", "task-a"),
+        read_as("principal-b", "task-b"),
+    )
+    assert results == [
+        {"task_id": "task-a", "owner": "principal-a"},
+        {"task_id": "task-b", "owner": "principal-b"},
+    ]
+
+    token = active_principal.set("principal-a")
+    try:
+        with pytest.raises(PermissionError, match="authorization denied"):
+            await asyncio.to_thread(registered["kee_get_task"], "task-b")
+    finally:
+        active_principal.reset(token)
