@@ -114,3 +114,25 @@ Use `impact_analysis` in a pipeline payload or `--analyze-impact` in the CLI wit
 ## M026 — Inference run ledger
 
 The `InferenceLedger` API records run inputs/outputs, algorithm versions and optional evidence/knowledge snapshot fingerprints in a SHA-256 hash chain. It verifies chain integrity and compares two runs to expose output-field, algorithm-version and provenance changes. The CLI accepts `--inference-ledger`; pipeline payloads can use `inference_ledger`. The current ledger is in-memory; durable persistence and exact historical re-execution remain host responsibilities. See `docs/m026-inference-ledger.md`.
+
+
+## M027 — Durable local storage
+
+`SQLiteKnowledgeStore` provides transactional, file-backed persistence for M026 inference runs and immutable knowledge/evidence snapshots. It uses SQLite WAL mode, full synchronous writes, serialized append transactions, unique IDs and hash-chain verification. Example:
+
+```python
+from kee.storage import SQLiteKnowledgeStore
+
+store = SQLiteKnowledgeStore("data/kee.sqlite3")
+store.append_run(
+    run_id="run-001",
+    query="Example research question",
+    input_snapshot={"question": "Example research question"},
+    output_snapshot={"status": "provisional"},
+    algorithm_versions={"kee": "0.27.0"},
+    recorded_at="2026-12-25T00:00:00Z",
+)
+print(store.verify_runs())
+```
+
+This is a local SQLite adapter, not a configured PostgreSQL/Supabase connection. See `docs/m027-durable-storage.md`.
