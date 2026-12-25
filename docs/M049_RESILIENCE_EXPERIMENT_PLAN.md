@@ -1,6 +1,6 @@
 # M049 Resilience and Concurrency Experiment Plan
 
-Status: bounded concurrency smoke and two synchronized process-crash boundary cases executed successfully in Actions run #438; larger contention, transaction-internal crash, and backup/restore interruption/tampering stress validation remain outstanding. This document distinguishes completed smoke evidence from unexecuted acceptance experiments.
+Status: bounded concurrency smoke, synchronized process-crash boundaries, transaction-internal SQL-boundary crash probes, and backup/restore tampering validation executed successfully in Actions run #448. Larger contention, backup/restore interruption, and independent external trust-anchor validation remain outstanding. This document distinguishes completed evidence from unexecuted acceptance experiments.
 
 ## Goals
 
@@ -159,3 +159,22 @@ Run #445 also repeated 1k/10k append measurements; detailed values and environme
 Added `benchmarks/benchmark_runtime_audit_backup_restore.py` and wired it into the M049 benchmark job. The harness exercises production `backup_to()` and `restore_from()` APIs. It first checks a valid backup/restore round trip, then independently mutates copied backup rows across event JSON, previous hash, event hash, idempotency key and hash version. For every tampered source it requires restore rejection and proves the pre-existing target's event count and verified chain head remain unchanged. It also verifies that backup creation refuses a corrupt source.
 
 The harness does not yet test interruption during the online SQLite backup/restore operation, physical page corruption, power loss or storage failure. Its CI result must be inspected before treating these tampering scenarios as passed.
+
+
+## Run #448: complete M049 CI resilience probe set inspected
+
+GitHub Actions [run #448](https://github.com/066052-ux/AIOS/actions/runs/51791808084), exact tested head `c006cc82894e930361a2d6a5e5f6391590f03a9b`, completed successfully. Python 3.11/3.12/3.13 test, wheel-build, clean-install and smoke-test jobs passed, as did every M049 benchmark step. Artifact `kee-m049-pr-25-51791808084` (ID `17850463664`; ZIP SHA-256 `22649d992993ae681c58f6d9810ac960ef4ea2c09f2c8a4c7c56c0ad0c3525ac`). The downloaded ZIP hash independently matched the GitHub artifact digest.
+
+### Backup/restore tampering
+
+The raw result reports `acceptance_passed: true` for the valid backup/restore round trip, all five tampering variants, and corrupt-source backup refusal. Mutated fields were `event_json`, `previous_sha256`, `event_sha256`, `idempotency_key`, and `hash_version`. Every tampered restore was rejected with `RuntimeDenied`; the pre-existing target's event count and verified head remained unchanged in all five cases. The normal round trip restored 2 events with the same chain head as the source.
+
+### Contention and crash boundaries
+
+- Contention: 2/4/8 processes; 350/350 attempts succeeded; no worker errors or abnormal exits; fresh-process chain verification valid for 50/100/200 events. This remains a smoke workload (25 events per process), not the 100/1,000/5,000-per-process acceptance target.
+- Synchronized process crash: before append expected/observed 0; after commit expected/observed 1. Both passed SQLite integrity_check and production `verify_chain()`.
+- Transaction-internal SQL boundaries: before INSERT and after INSERT/before COMMIT each retained the one committed seed event; both passed SQLite integrity_check and production `verify_chain()`. The uncommitted row was rolled back after SIGKILL.
+
+### Remaining limits
+
+Run #448 does not test backup/restore interruption, physical SQLite page corruption, power loss, kernel crash, filesystem failure or physical storage failure. The 100k benchmark, larger contention stress, concurrent backup with active writers, and independent external head anchoring remain outstanding. A checkpoint inside the same SQLite file is not an independent trust anchor.
