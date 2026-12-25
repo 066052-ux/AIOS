@@ -104,3 +104,8 @@ Use `evidence_fusion` in a pipeline payload or `--fuse-evidence` in the CLI with
 ## M024 — Evidence-driven knowledge revalidation
 
 Use `knowledge_monitor` in a pipeline payload or `--monitor-knowledge` in the CLI with explicit knowledge records and previous/current evidence snapshots. The monitor maps changed, missing, stale and conflicting evidence to review events, with deterministic snapshot fingerprints. It never mutates the catalog; M013 remains the approval-gated lifecycle and rollback mechanism. See `docs/m024-knowledge-monitor.md`.
+
+
+## M025 — Incremental knowledge impact propagation
+
+Use `impact_analysis` in a pipeline payload or `--analyze-impact` in the CLI with explicit knowledge records and seed record IDs. The module propagates review impact through declared `depends_on` edges, separates direct and transitive dependents, returns dependency-safe review order and detects cycles. It never infers dependencies or mutates lifecycle state. See `docs/m025-impact-analysis.md`.
