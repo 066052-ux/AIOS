@@ -167,3 +167,44 @@ Raw artifact contains append, concurrency and crash JSON. The 100k baseline, tra
 ## Transaction-boundary crash harness added
 
 The M049 CI job now also invokes `benchmarks/benchmark_runtime_audit_transaction_crash.py`. It uses a test-process-only SQLite trace callback to terminate a spawned writer immediately before INSERT, and immediately before COMMIT after INSERT execution. Both cases retain a previously committed seed event and require the post-crash database to contain exactly that one event with valid SQLite integrity and production chain verification. This harness has been added but its CI execution has not yet been inspected; no transaction-crash result is claimed here. It does not simulate power loss or storage-device failure.
+
+
+## Run #445: transaction-boundary crash probe verified
+
+Source: GitHub Actions [run #445](https://github.com/066052-ux/AIOS/actions/runs/51789797711), exact tested head `76de4b9a6fe2023211271c657c4a733547ac2e6e`. All Python 3.11/3.12/3.13 test, wheel-build, clean-install and smoke-test jobs passed; the M049 benchmark job also passed, including the new transaction-boundary crash step. Artifact `kee-m049-pr-25-51789797711` (artifact ID `17850087524`; ZIP SHA-256 `82f2cb1815275bff104e0dbe8bec714efe65062b5762f384e3643af6cb679cc0`). The downloaded ZIP was independently hashed and matched the GitHub artifact digest.
+
+Environment: CPython 3.12.16, SQLite 3.46.1, Linux x86_64 Azure runner, 4 reported CPUs.
+
+| Metric | 1,000 events | 10,000 events |
+|---|---:|---:|
+| Append total duration | 4.695 s | 373.863 s |
+| Append p50 | 4.712 ms | 37.083 ms |
+| Append p95 | 7.769 ms | 71.092 ms |
+| Throughput | 213.002 events/s | 26.748 events/s |
+| SQLite integrity_check | 0.001008 s | 0.011162 s |
+| Isolated hash-chain traversal | 0.006334 s | 0.063401 s |
+| Production verify_chain | 0.007218 s | 0.073245 s |
+| Database size | 434,176 bytes | 4,296,704 bytes |
+
+Both sizes verified the expected event count and chain head. These are hosted-runner observations, not controlled comparisons with earlier runs or universal performance guarantees. The 100k workload remains unexecuted.
+
+### Transaction-internal SQL-boundary crash probe
+
+The raw `runtime-audit-transaction-crash.json` was inspected. Both cases passed:
+
+| Kill boundary | Expected events | Observed events | SQLite integrity | Production chain |
+|---|---:|---:|---|---|
+| Before INSERT | 1 | 1 | ok | valid, 1 event |
+| After INSERT statement, before COMMIT | 1 | 1 | ok | valid, 1 event |
+
+Both child processes exited via SIGKILL (exit code -9). The committed seed event remained exactly once; the uncommitted insert did not survive. This validates only the two instrumented SQL statement boundaries. It does not simulate power loss, kernel crash, filesystem failure, or physical storage failure.
+
+### Run #445 bounded contention repeat
+
+| Writers | Attempts | Successful | Chain |
+|---:|---:|---:|---|
+| 2 | 50 | 50 | valid, 50 |
+| 4 | 100 | 100 | valid, 100 |
+| 8 | 200 | 200 | valid, 200 |
+
+All 350 attempts succeeded. This remains a 25-appends-per-process smoke test, not the larger stress acceptance workload.
