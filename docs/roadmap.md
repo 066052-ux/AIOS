@@ -81,3 +81,5 @@ A phase is complete only when implementation is runnable, automated tests pass, 
 - [x] M038: Add durable task lifecycle storage, append-only event fingerprints, compare-and-set transitions, idempotent task submission and safe interrupted-task marking without automatic execution recovery.
 
 - [x] M039: Bind execution outcomes to task/result fingerprints, record verification outcomes in the durable task event history, and generate review-only knowledge impact plans after passed verification.
+
+- [x] M040: Integrate plan-only workflow, durable task persistence, fingerprint-bound approval/start, read-only queue inspection and verified feedback into a host-controlled scheduler.
