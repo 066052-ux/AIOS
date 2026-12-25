@@ -1,12 +1,10 @@
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
-import sqlite3
-
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from kee.anchor_protocol import (
+    AnchorProtocolError,
     PROTOCOL,
     verify_receipt_signature,
     sign_checkpoint,
@@ -116,20 +114,37 @@ def test_same_sequence_different_digest_fails_closed(tmp_path):
     assert store.get_head("tenant-a", "audit-main")["last_sequence"] == 1
 
 
-@pytest.mark.parametrize(
-    "changes, message",
-    [
-        ({"sequence": 2, "previous_checkpoint_sha256": None}, "sequence"),
-        ({"sequence": 1, "previous_checkpoint_sha256": "f" * 64}, "predecessor"),
-    ],
-)
-def test_out_of_order_or_wrong_predecessor_is_rejected(tmp_path, changes, message):
+def test_protocol_rejects_invalid_genesis_and_sequence_predecessor_pair(tmp_path):
+    store = service(tmp_path / "anchor.db")
+    invalid = make_envelope(sequence=2, previous_checkpoint_sha256=None)
+    with pytest.raises(AnchorProtocolError, match="previous_checkpoint"):
+        store.submit_checkpoint(invalid, signed(invalid))
+    invalid_genesis = make_envelope(previous_checkpoint_sha256="f" * 64)
+    with pytest.raises(AnchorProtocolError, match="genesis predecessor"):
+        store.submit_checkpoint(invalid_genesis, signed(invalid_genesis))
+
+
+def test_anchor_rejects_sequence_gap_and_wrong_current_predecessor(tmp_path):
     store = service(tmp_path / "anchor.db")
     first = make_envelope()
-    store.submit_checkpoint(first, signed(first))
-    bad = make_envelope(**changes)
-    with pytest.raises(AnchorConflictError, match=message):
-        store.submit_checkpoint(bad, signed(bad))
+    first_result = store.submit_checkpoint(first, signed(first))
+    first_digest = first_result["receipt"]["checkpoint_sha256"]
+
+    gap = make_envelope(
+        sequence=3,
+        previous_checkpoint_sha256=first_digest,
+        local_head_sha256="c" * 64,
+    )
+    with pytest.raises(AnchorConflictError, match="expected sequence 2"):
+        store.submit_checkpoint(gap, signed(gap))
+
+    wrong_predecessor = make_envelope(
+        sequence=2,
+        previous_checkpoint_sha256="f" * 64,
+        local_head_sha256="d" * 64,
+    )
+    with pytest.raises(AnchorConflictError, match="predecessor"):
+        store.submit_checkpoint(wrong_predecessor, signed(wrong_predecessor))
 
 
 def test_tenant_and_stream_heads_are_isolated(tmp_path):
