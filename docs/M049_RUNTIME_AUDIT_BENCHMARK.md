@@ -13,7 +13,11 @@ python benchmarks/benchmark_runtime_audit.py --sizes 1000 10000 100000 --output 
 
 The 100k workload may take substantial time because the production append path verifies SQLite integrity and traverses the full hash chain on every append. Use smaller sizes only for smoke validation; preserve the full workload for the baseline.
 
-## GitHub Actions execution\n\nThe M048 integration branch's CI workflow now contains an M049 benchmark job that runs 1k and 10k events after the test matrix and uploads raw JSON as a 90-day artifact. The separate `.github/workflows/m049-runtime-audit-benchmark.yml` provides a manually triggered 1k/10k/100k run once that workflow is present on the repository's default branch; GitHub only enables `workflow_dispatch` for workflow files on the default branch. The 100k workload is opt-in because the current production append path performs full integrity and chain verification on every append. Record the workflow run URL and exact commit SHA with any reported results. The new benchmark workflow has not been dispatched, and no benchmark result is claimed.\n\n## Reported metrics
+## GitHub Actions execution
+
+The M048 integration branch's CI workflow now contains an M049 benchmark job that runs 1k and 10k events after the test matrix and uploads raw JSON as a 90-day artifact. The separate `.github/workflows/m049-runtime-audit-benchmark.yml` provides a manually triggered 1k/10k/100k run once that workflow is present on the repository's default branch; GitHub only enables `workflow_dispatch` for workflow files on the default branch. The 100k workload is opt-in because the current production append path performs full integrity and chain verification on every append. Record the workflow run URL and exact commit SHA with any reported results. The new benchmark workflow has not been dispatched, and no benchmark result is claimed.
+
+## Reported metrics
 
 - p50 and p95 per-append latency (nearest-rank p95)
 - append throughput and total append duration
