@@ -6,8 +6,8 @@ from kee.anchor_protocol import PROTOCOL, sign_checkpoint
 from kee.anchor_store import SQLiteAnchorService
 from kee.witness_store import Ed25519WitnessSigner, SQLiteWitnessStore
 from kee.witness_quorum import (
-    WitnessQuorumConflictError, WitnessQuorumError, WitnessQuorumPolicy,
-    verify_witness_quorum,
+    WitnessAuthenticationError, WitnessQuorumConflictError, WitnessQuorumError,
+    WitnessQuorumPolicy, verify_witness_quorum,
 )
 
 PRODUCER_SEED = b"p" * 32
@@ -101,7 +101,7 @@ def test_untrusted_identity_and_key_version_are_rejected(tmp_path):
     item, receipt = anchored_receipt(tmp_path)
     evidence = make_evidence(tmp_path, "witness-a", WITNESS_SEEDS["witness-a"], receipt, item)
     altered = {**evidence, "record": {**evidence["record"], "witness_id": "untrusted"}}
-    with pytest.raises(Exception, match="not trusted"):
+    with pytest.raises(WitnessAuthenticationError, match="not trusted"):
         verify_witness_quorum(
             [altered], policy=policy(threshold=1), tenant_id="tenant-a",
             stream_id="stream-a", sequence=1,
@@ -112,7 +112,7 @@ def test_untrusted_identity_and_key_version_are_rejected(tmp_path):
 def test_wrong_tenant_or_receipt_binding_is_rejected(tmp_path):
     item, receipt = anchored_receipt(tmp_path)
     evidence = make_evidence(tmp_path, "witness-a", WITNESS_SEEDS["witness-a"], receipt, item)
-    with pytest.raises(WitnessQuorumConflictError, match="disagree on anchor receipt"):
+    with pytest.raises(WitnessQuorumError, match="scope or receipt binding"):
         verify_witness_quorum(
             [evidence], policy=policy(threshold=1), tenant_id="tenant-b",
             stream_id="stream-a", sequence=1,
@@ -154,7 +154,7 @@ def test_conflicting_receipt_digest_is_security_conflict(tmp_path):
     second = make_evidence(tmp_path, "witness-b", WITNESS_SEEDS["witness-b"], fork_result, fork)
     # Both are individually valid, but the caller's expected digest binds the
     # batch. A conflicting acknowledgement cannot be counted toward quorum.
-    with pytest.raises(WitnessQuorumError, match="scope or receipt binding"):
+    with pytest.raises(WitnessQuorumConflictError, match="disagree on anchor receipt"):
         verify_witness_quorum(
             [first, second], policy=policy(), tenant_id="tenant-a",
             stream_id="stream-a", sequence=1,
