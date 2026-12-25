@@ -58,6 +58,8 @@
 
 - [x] Add run-level evolution evaluation across discovery, optional retrieval benchmarks and specialist reports, with missing/failure distinctions and opt-in hash-chained persistence (M034).
 
+- [x] Convert explicit run-evaluation failures, missing reports, retrieval gaps, conflicts and research gaps into deterministic, review-gated proposed tasks (M035).
+
 ## Phase 5 — Integrations and optimization
 - [ ] Expose stable APIs for ChatGPT/Codex/AI Agents.
 - [ ] Add optional Notion and database adapters.
