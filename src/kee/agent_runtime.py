@@ -58,13 +58,17 @@ class TaskLifecycleApprovalStore:
     """Read approved evidence from the trusted append-only task lifecycle store."""
 
     def __init__(self, task_store: Any):
-        if not callable(getattr(task_store, "get_task", None)):
-            raise TypeError("task_store must expose get_task")
+        if (not callable(getattr(task_store, "get_task", None))
+                or not callable(getattr(task_store, "verify_event_chain", None))):
+            raise TypeError("task_store must expose get_task and verify_event_chain")
         self.task_store = task_store
 
     def get_approval(self, task_id: str) -> dict[str, Any] | None:
         item = self.task_store.get_task(task_id)
-        if item is None:
+        if item is None or item.get("state") not in {"approved", "running"}:
+            return None
+        chain = self.task_store.verify_event_chain(task_id)
+        if not isinstance(chain, dict) or chain.get("status") != "chain_valid":
             return None
         for event in reversed(item.get("events", [])):
             if event.get("event_type") != "approved":
