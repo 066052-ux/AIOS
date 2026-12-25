@@ -13,7 +13,7 @@ python benchmarks/benchmark_runtime_audit.py --sizes 1000 10000 100000 --output 
 
 The 100k workload may take substantial time because the production append path verifies SQLite integrity and traverses the full hash chain on every append. Use smaller sizes only for smoke validation; preserve the full workload for the baseline.
 
-## Reported metrics
+## GitHub Actions execution\n\nThe repository includes a manually triggered workflow at `.github/workflows/m049-runtime-audit-benchmark.yml`. Run it from the Actions tab on this branch. The default run measures 1k and 10k events; enable `include_100k` to add the expensive 100k workload. The workflow uploads the raw JSON as a 90-day artifact, including when the run fails after producing output. The workflow has a six-hour job timeout. Record the workflow run URL and commit SHA with any reported results. This workflow has been added but has not yet been dispatched; no run or result is claimed.\n\n## Reported metrics
 
 - p50 and p95 per-append latency (nearest-rank p95)
 - append throughput and total append duration
