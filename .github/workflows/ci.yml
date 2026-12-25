@@ -8,6 +8,7 @@ on:
       - main
       - feat/kee-m052-protocol-primitives
       - docs/kee-m052-remote-anchor-service-contract
+      - feat/kee-m052-anchor-http-server
 
 jobs:
   test:
