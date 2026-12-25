@@ -275,14 +275,15 @@ class TaskLifecycleStore:
                                 (task_id,)).fetchall()
         if row is None:
             return None
-        task = json.loads(row["task_json"])
+        task = strict_json_loads(row["task_json"])
         return {"task_id": row["task_id"], "task": task, "task_sha256": row["task_sha256"],
                 "state": row["state"], "version": row["version"],
+                "task_digest_version": row["task_digest_version"],
                 "created_at": row["created_at"], "updated_at": row["updated_at"],
                 "events": [{"event_id": e["event_id"], "from_state": e["from_state"],
                             "to_state": e["to_state"], "event_type": e["event_type"],
                             "actor": e["actor"], "occurred_at": e["occurred_at"],
-                            "payload": json.loads(e["payload_json"]),
+                            "payload": strict_json_loads(e["payload_json"]),
                             "event_sha256": e["event_sha256"],
                             "digest_version": e["digest_version"],
                             "task_sequence": e["task_sequence"],
@@ -323,7 +324,7 @@ class TaskLifecycleStore:
                 actual_fingerprint = task_payload_sha256(stored_task)
             except (StrictJSONError, TypeError, ValueError):
                 return {"status": "integrity_failure", "reason": "task_payload_invalid"}
-            if actual_fingerprint != item["task_sha256"]:
+            if actual_fingerprint != item["task_sha256"] or item["task_digest_version"] != 2:
                 return {"status": "integrity_failure", "reason": "task_fingerprint_mismatch"}
             previous_state = None
             previous_digest = task_event_genesis_sha256(task_id)
@@ -341,6 +342,13 @@ class TaskLifecycleStore:
                 if event["from_state"] != previous_state:
                     return {"status": "integrity_failure", "event_id": event["event_id"],
                             "reason": "event_state_sequence_mismatch"}
+                if expected_sequence == 1:
+                    if event["to_state"] != "proposed":
+                        return {"status": "integrity_failure", "event_id": event["event_id"],
+                                "reason": "invalid_submission_state"}
+                elif event["to_state"] not in _TRANSITIONS.get(event["from_state"], set()):
+                    return {"status": "integrity_failure", "event_id": event["event_id"],
+                            "reason": "invalid_state_transition"}
                 raw = {
                     "digest_version": 2, "task_id": task_id,
                     "task_sequence": event["task_sequence"],
