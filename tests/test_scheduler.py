@@ -35,7 +35,7 @@ def test_approval_is_bound_to_exact_task_fingerprint(tmp_path, monkeypatch):
     item = scheduler.store.get_task("task-a")
     with pytest.raises(ValueError, match="fingerprint"):
         scheduler.approve_task("task-a", expected_task_sha256="0" * 64,
-                               approver="reviewer", approved_at="t1")
+                               approver="reviewer", approved_at="2026-12-25T00:00:00Z", expires_at="2026-12-26T00:00:00Z", policy_version="policy-v1", idempotency_key="idem-1")
     approved = scheduler.approve_task("task-a", expected_task_sha256=item["task_sha256"],
                                       approver="reviewer", approved_at="t1")
     assert approved["state"] == "approved"
@@ -52,7 +52,7 @@ def test_start_requires_approval_and_exact_fingerprint(tmp_path, monkeypatch):
         scheduler.start_task("task-a", actor="host", started_at="t1",
                              expected_task_sha256=item["task_sha256"])
     scheduler.approve_task("task-a", expected_task_sha256=item["task_sha256"],
-                           approver="reviewer", approved_at="t1")
+                           approver="reviewer", approved_at="2026-12-25T00:00:00Z", expires_at="2026-12-26T00:00:00Z", policy_version="policy-v1", idempotency_key="idem-1")
     with pytest.raises(ValueError, match="fingerprint"):
         scheduler.start_task("task-a", actor="host", started_at="t2",
                              expected_task_sha256="f" * 64)
