@@ -4,6 +4,7 @@ import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+from kee.anchor_keys import ProducerKeyRecord, StaticProducerKeyRegistry
 from kee.anchor_protocol import (
     AnchorProtocolError,
     PROTOCOL,
@@ -229,3 +230,52 @@ def test_invalid_anchor_private_key_is_rejected(tmp_path):
             anchor_key_id="anchor-key-1",
             anchor_private_key=b"short",
         )
+
+
+
+def test_anchor_enforces_tenant_scoped_producer_key_registry(tmp_path):
+    registry = StaticProducerKeyRegistry({
+        ("tenant-a", "kee-host", "producer-key-1"): ProducerKeyRecord(
+            tenant_id="tenant-a",
+            producer_id="kee-host",
+            key_id="producer-key-1",
+            public_key=PRODUCER_PUBLIC,
+            not_before="2026-01-01T00:00:00Z",
+        )
+    })
+    store = SQLiteAnchorService(
+        tmp_path / "anchor.db",
+        producer_keys=registry,
+        anchor_key_id="anchor-key-1",
+        anchor_private_key=ANCHOR_SEED,
+        clock=lambda: "2026-12-25T12:00:01Z",
+    )
+    allowed = make_envelope(tenant_id="tenant-a")
+    store.submit_checkpoint(allowed, signed(allowed))
+
+    cross_tenant = make_envelope(tenant_id="tenant-b")
+    with pytest.raises(AnchorAuthenticationError, match="not authorized"):
+        store.submit_checkpoint(cross_tenant, signed(cross_tenant))
+
+
+def test_anchor_rejects_revoked_producer_key(tmp_path):
+    registry = StaticProducerKeyRegistry({
+        ("tenant-a", "kee-host", "producer-key-1"): ProducerKeyRecord(
+            tenant_id="tenant-a",
+            producer_id="kee-host",
+            key_id="producer-key-1",
+            public_key=PRODUCER_PUBLIC,
+            not_before="2026-01-01T00:00:00Z",
+            revoked_at="2026-12-01T00:00:00Z",
+        )
+    })
+    store = SQLiteAnchorService(
+        tmp_path / "anchor.db",
+        producer_keys=registry,
+        anchor_key_id="anchor-key-1",
+        anchor_private_key=ANCHOR_SEED,
+        clock=lambda: "2026-12-25T12:00:01Z",
+    )
+    item = make_envelope()
+    with pytest.raises(AnchorAuthenticationError, match="not authorized"):
+        store.submit_checkpoint(item, signed(item))
