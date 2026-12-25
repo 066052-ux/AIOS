@@ -22,6 +22,7 @@ from .evidence_reconciliation import reconcile_evidence
 from .evidence_calibration import calibrate_source_performance
 from .evidence_fusion import analyze_evidence_fusion
 from .knowledge_monitor import monitor_knowledge_updates
+from .impact_analysis import propagate_revalidation_impact
 from .registry import KnowledgeRegistry
 from .validation import validate_formula
 from .orchestrator import run_pipeline
@@ -58,6 +59,7 @@ def main() -> int:
     parser.add_argument("--calibrate-evidence", help="JSON object with independently adjudicated_records and optional calibration policy")
     parser.add_argument("--fuse-evidence", help="JSON object with explicit claims and evidence intervals")
     parser.add_argument("--monitor-knowledge", help="JSON object with knowledge records and previous/current evidence snapshots")
+    parser.add_argument("--analyze-impact", help="JSON object with knowledge_records and seed_record_ids")
     args = parser.parse_args()
     try:
         if args.pipeline is not None:
@@ -178,6 +180,12 @@ def main() -> int:
                 as_of=payload.get("as_of"),
                 freshness_days_by_domain=payload.get("freshness_days_by_domain"),
                 source_priority=payload.get("source_priority"))
+        if args.analyze_impact:
+            payload = json.loads(args.analyze_impact)
+            if not isinstance(payload, dict) or "knowledge_records" not in payload or "seed_record_ids" not in payload:
+                raise ValueError("--analyze-impact requires a JSON object with knowledge_records and seed_record_ids")
+            output["impact_analysis"] = propagate_revalidation_impact(
+                payload["knowledge_records"], payload["seed_record_ids"])
         if args.monitor_knowledge:
             payload = json.loads(args.monitor_knowledge)
             if not isinstance(payload, dict):
