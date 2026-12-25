@@ -3,10 +3,9 @@ from __future__ import annotations
 
 import multiprocessing
 from pathlib import Path
+from datetime import datetime, timedelta, timezone
 import queue
-import socket
 import ssl
-import time
 
 import pytest
 from cryptography import x509
@@ -94,15 +93,15 @@ def _make_certificate(tmp_path: Path) -> tuple[Path, Path]:
     subject = issuer = x509.Name([
         x509.NameAttribute(NameOID.COMMON_NAME, "localhost"),
     ])
-    now = x509.datetime.datetime.now(x509.datetime.timezone.utc)
+    now = datetime.now(timezone.utc)
     certificate = (
         x509.CertificateBuilder()
         .subject_name(subject)
         .issuer_name(issuer)
         .public_key(private_key.public_key())
         .serial_number(x509.random_serial_number())
-        .not_valid_before(now - x509.datetime.timedelta(minutes=1))
-        .not_valid_after(now + x509.datetime.timedelta(days=1))
+        .not_valid_before(now - timedelta(minutes=1))
+        .not_valid_after(now + timedelta(days=1))
         .add_extension(
             x509.SubjectAlternativeName([x509.DNSName("localhost")]),
             critical=False,
