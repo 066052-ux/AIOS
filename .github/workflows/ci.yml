@@ -9,6 +9,7 @@ on:
       - feat/kee-m052-https-e2e-v3
       - feat/kee-m052-failure-hardening
       - docs/kee-m052-threat-model
+      - feat/kee-m052-witness-reference-engine
   pull_request:
     branches:
       - feat/kee-m052-failure-hardening
@@ -20,6 +21,7 @@ on:
       - feat/kee-m052-anchor-signer-abstraction
       - feat/kee-m052-durable-producer-registry
       - feat/kee-m052-hosted-signer-adapter
+      - docs/kee-m052-witness-contract
 
 jobs:
   test:
