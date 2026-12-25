@@ -1,5 +1,6 @@
 import json
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -201,3 +202,125 @@ def test_non_object_v2_event_payload_fails_closed(tmp_path, history_kind):
         )
     result = store.verify_event_chain(task_id)
     assert result["status"] == "integrity_failure"
+
+def test_migration_accepts_multi_event_m038_history(tmp_path):
+    store = TaskLifecycleStore(tmp_path / "multi-event.db")
+    seed_legacy(store)
+    store.transition_task(
+        "legacy-1", expected_state="proposed", new_state="approved",
+        actor="reviewer", occurred_at="t1", expected_version=1,
+    )
+    store.transition_task(
+        "legacy-1", expected_state="approved", new_state="running",
+        actor="operator", occurred_at="t2", expected_version=2,
+    )
+    store.transition_task(
+        "legacy-1", expected_state="running", new_state="completed",
+        actor="worker", occurred_at="t3", expected_version=3,
+    )
+
+    migrated = store.migrate_legacy_task_to_v2(
+        "legacy-1", actor="migration", occurred_at="t4"
+    )
+    verified = store.verify_event_chain("legacy-1")
+    assert migrated["legacy_event_count"] == 4
+    assert verified["status"] == "migrated_chain_valid"
+    assert verified["legacy_event_count"] == 4
+    assert verified["v2_event_count"] == 1
+
+
+def test_two_concurrent_migrations_create_one_boundary(tmp_path):
+    store = TaskLifecycleStore(tmp_path / "concurrent-migration.db")
+    seed_legacy(store)
+
+    def migrate():
+        return store.migrate_legacy_task_to_v2(
+            "legacy-1", actor="migration", occurred_at="concurrent"
+        )["status"]
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        statuses = sorted(pool.map(lambda _: migrate(), range(2)))
+
+    assert statuses == ["already_migrated", "migrated"]
+    verified = store.verify_event_chain("legacy-1")
+    assert verified["status"] == "migrated_chain_valid"
+    assert verified["v2_event_count"] == 1
+
+
+def test_concurrent_migration_and_transition_are_serialized(tmp_path):
+    store = TaskLifecycleStore(tmp_path / "migration-transition-race.db")
+    seed_legacy(store)
+
+    def migrate():
+        return store.migrate_legacy_task_to_v2(
+            "legacy-1", actor="migration", occurred_at="concurrent"
+        )
+
+    def transition():
+        return store.transition_task(
+            "legacy-1", expected_state="proposed", new_state="approved",
+            actor="reviewer", occurred_at="concurrent", expected_version=1,
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        migration_future = pool.submit(migrate)
+        transition_future = pool.submit(transition)
+        migration_future.result()
+        transition_future.result()
+
+    item = store.get_task("legacy-1")
+    verified = store.verify_event_chain("legacy-1")
+    assert item["state"] == "approved"
+    assert item["version"] == 2
+    assert verified["status"] == "migrated_chain_valid"
+    assert verified["legacy_event_count"] + verified["v2_event_count"] == 3
+
+
+def test_actual_m038_schema_upgrades_and_migrates_without_rewriting_history(tmp_path):
+    database = tmp_path / "actual-m038.db"
+    task = legacy_task()
+    task_json = _canonical(task)
+    task_fingerprint = _digest(task)
+    payload = {"task_sha256": task_fingerprint}
+    payload_json = _canonical(payload)
+    event = {
+        "task_id": "legacy-1", "from_state": None, "to_state": "proposed",
+        "event_type": "submitted", "actor": "legacy-user",
+        "occurred_at": "2026-12-24T00:00:00Z", "payload": payload,
+    }
+    event_fingerprint = _digest(event)
+
+    with sqlite3.connect(database) as db:
+        db.execute("""CREATE TABLE kee_tasks (
+            task_id TEXT PRIMARY KEY, task_json TEXT NOT NULL,
+            task_sha256 TEXT NOT NULL, state TEXT NOT NULL,
+            version INTEGER NOT NULL, created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL)""")
+        db.execute("""CREATE TABLE kee_task_events (
+            event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            task_id TEXT NOT NULL REFERENCES kee_tasks(task_id),
+            from_state TEXT, to_state TEXT NOT NULL, event_type TEXT NOT NULL,
+            actor TEXT NOT NULL, occurred_at TEXT NOT NULL,
+            payload_json TEXT NOT NULL, event_sha256 TEXT NOT NULL UNIQUE)""")
+        db.execute(
+            "INSERT INTO kee_tasks VALUES (?, ?, ?, 'proposed', 1, ?, ?)",
+            ("legacy-1", task_json, task_fingerprint, "t0", "t0"),
+        )
+        db.execute(
+            """INSERT INTO kee_task_events
+            (task_id, from_state, to_state, event_type, actor, occurred_at,
+             payload_json, event_sha256)
+            VALUES (?, NULL, 'proposed', 'submitted', ?, ?, ?, ?)""",
+            ("legacy-1", "legacy-user", "2026-12-24T00:00:00Z",
+             payload_json, event_fingerprint),
+        )
+
+    store = TaskLifecycleStore(database)
+    assert store.verify_event_chain("legacy-1")["status"] == "legacy_verified"
+    original = raw_legacy_row(store)
+    migrated = store.migrate_legacy_task_to_v2(
+        "legacy-1", actor="migration", occurred_at="t1"
+    )
+    assert migrated["status"] == "migrated"
+    assert raw_legacy_row(store) == original
+    assert store.verify_event_chain("legacy-1")["status"] == "migrated_chain_valid"
