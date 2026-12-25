@@ -109,3 +109,8 @@ Use `knowledge_monitor` in a pipeline payload or `--monitor-knowledge` in the CL
 ## M025 — Incremental knowledge impact propagation
 
 Use `impact_analysis` in a pipeline payload or `--analyze-impact` in the CLI with explicit knowledge records and seed record IDs. The module propagates review impact through declared `depends_on` edges, separates direct and transitive dependents, returns dependency-safe review order and detects cycles. It never infers dependencies or mutates lifecycle state. See `docs/m025-impact-analysis.md`.
+
+
+## M026 — Inference run ledger
+
+The `InferenceLedger` API records run inputs/outputs, algorithm versions and optional evidence/knowledge snapshot fingerprints in a SHA-256 hash chain. It verifies chain integrity and compares two runs to expose output-field, algorithm-version and provenance changes. The CLI accepts `--inference-ledger`; pipeline payloads can use `inference_ledger`. The current ledger is in-memory; durable persistence and exact historical re-execution remain host responsibilities. See `docs/m026-inference-ledger.md`.
