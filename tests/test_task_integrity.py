@@ -89,3 +89,20 @@ def test_v2_event_digest_rejects_invalid_sequence_and_missing_linkage():
 def test_v2_event_digest_rejects_non_hex_previous_digest():
     with pytest.raises(ValueError, match="hexadecimal"):
         task_event_v2_sha256(dict(event(), previous_event_sha256="z" * 64))
+
+
+
+@pytest.mark.parametrize("previous", [" " * 64, "A" * 64, "g" * 64, "a" * 63])
+def test_v2_event_digest_rejects_noncanonical_previous_digest(previous):
+    with pytest.raises(ValueError, match="lowercase"):
+        task_event_v2_sha256(dict(event(), previous_event_sha256=previous))
+
+
+def test_canonical_json_rejects_unpaired_surrogate():
+    with pytest.raises(StrictJSONError, match="Unicode"):
+        canonical_json({"value": "\\ud800"})
+
+
+def test_genesis_rejects_unpaired_surrogate_task_id():
+    with pytest.raises(ValueError, match="Unicode"):
+        task_event_genesis_sha256("\\ud800")
