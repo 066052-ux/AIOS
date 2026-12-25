@@ -100,6 +100,8 @@ def test_https_adapter_sends_bounded_canonical_request_and_bearer_token():
         "https://user:secret@anchor.example.test/v1/checkpoints",
         "https://anchor.example.test/v1/checkpoints?tenant=unsafe",
         "https://anchor.example.test/v1/../checkpoints",
+        "https://anchor.example.test/v1/%2e%2e/checkpoints",
+        "https://anchor.example.test/v1/%5c..%5ccheckpoints",
     ],
 )
 def test_https_adapter_rejects_unsafe_endpoint(endpoint):
