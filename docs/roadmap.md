@@ -77,3 +77,5 @@ A phase is complete only when implementation is runnable, automated tests pass, 
 “100x faster” remains a hypothesis until measured on a fixed workload. Report latency, throughput, retrieval quality and cost; never trade correctness or evidence quality for raw speed.
 
 - [x] M037: Connect canonical discovery, run evaluation and deterministic task planning into a unified workflow that emits fingerprinted, approval-gated, strictly plan-only execution proposals.
+
+- [x] M038: Add durable task lifecycle storage, append-only event fingerprints, compare-and-set transitions, idempotent task submission and safe interrupted-task marking without automatic execution recovery.
