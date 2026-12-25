@@ -1,0 +1,212 @@
+"""Durable, append-only task lifecycle store for KEE (M038)."""
+from __future__ import annotations
+
+from hashlib import sha256
+import json
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+from typing import Any
+
+ALGORITHM_VERSION = "0.38.0"
+_STATES = {"proposed", "approved", "running", "completed", "failed", "interrupted", "rejected"}
+_TRANSITIONS = {
+    "proposed": {"approved", "rejected"},
+    "approved": {"running", "rejected"},
+    "running": {"completed", "failed", "interrupted"},
+    "interrupted": {"approved", "failed"},
+    "failed": set(),
+    "completed": set(),
+    "rejected": set(),
+}
+
+
+def _canonical(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True,
+                      separators=(",", ":"), allow_nan=False)
+
+
+def _digest(value: Any) -> str:
+    return sha256(_canonical(value).encode("utf-8")).hexdigest()
+
+
+class TaskLifecycleStore:
+    """SQLite task state with append-only events and compare-and-set transitions.
+
+    This store tracks lifecycle metadata only. It does not execute handlers,
+    grant permissions, resume external side effects, or infer task success.
+    """
+
+    def __init__(self, database: str | Path):
+        self.database = str(database)
+        if self.database != ":memory:":
+            Path(self.database).expanduser().resolve().parent.mkdir(parents=True, exist_ok=True)
+        self._initialize()
+
+    def _connect(self) -> sqlite3.Connection:
+        db = sqlite3.connect(self.database, timeout=30, isolation_level=None)
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA foreign_keys = ON")
+        db.execute("PRAGMA busy_timeout = 30000")
+        if self.database != ":memory:":
+            db.execute("PRAGMA journal_mode = WAL")
+            db.execute("PRAGMA synchronous = FULL")
+        return db
+
+    def _initialize(self) -> None:
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("""CREATE TABLE IF NOT EXISTS kee_tasks (
+                task_id TEXT PRIMARY KEY,
+                task_json TEXT NOT NULL,
+                task_sha256 TEXT NOT NULL,
+                state TEXT NOT NULL,
+                version INTEGER NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS kee_task_events (
+                event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                task_id TEXT NOT NULL REFERENCES kee_tasks(task_id),
+                from_state TEXT,
+                to_state TEXT NOT NULL,
+                event_type TEXT NOT NULL,
+                actor TEXT NOT NULL,
+                occurred_at TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                event_sha256 TEXT NOT NULL UNIQUE)""")
+            db.commit()
+
+    def submit_task(self, task: dict[str, Any], *, actor: str, occurred_at: str) -> dict[str, Any]:
+        if not isinstance(task, dict) or not isinstance(task.get("task_id"), str) or not task["task_id"].strip():
+            raise ValueError("task requires a non-empty task_id")
+        if task.get("status") != "proposed" or task.get("execution") != "not_executed":
+            raise ValueError("only proposed, not_executed tasks can be submitted")
+        if not isinstance(actor, str) or not actor.strip() or not isinstance(occurred_at, str) or not occurred_at.strip():
+            raise ValueError("actor and occurred_at are required")
+        encoded = _canonical(task)
+        fingerprint = _digest(task)
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            existing = db.execute("SELECT task_sha256, state, version FROM kee_tasks WHERE task_id=?",
+                                  (task["task_id"],)).fetchone()
+            if existing:
+                if existing["task_sha256"] != fingerprint:
+                    raise ValueError("task_id already exists with a different fingerprint")
+                db.commit()
+                return {"task_id": task["task_id"], "state": existing["state"],
+                        "version": existing["version"], "task_sha256": fingerprint,
+                        "status": "already_exists"}
+            db.execute("INSERT INTO kee_tasks VALUES (?, ?, ?, 'proposed', 1, ?, ?)",
+                       (task["task_id"], encoded, fingerprint, occurred_at, occurred_at))
+            payload = {"task_sha256": fingerprint}
+            self._append_event(db, task["task_id"], None, "proposed", "submitted",
+                               actor, occurred_at, payload)
+            db.commit()
+        return {"task_id": task["task_id"], "state": "proposed", "version": 1,
+                "task_sha256": fingerprint, "status": "created"}
+
+    @staticmethod
+    def _append_event(db: sqlite3.Connection, task_id: str, from_state: str | None,
+                      to_state: str, event_type: str, actor: str, occurred_at: str,
+                      payload: dict[str, Any]) -> None:
+        event = {"task_id": task_id, "from_state": from_state, "to_state": to_state,
+                 "event_type": event_type, "actor": actor, "occurred_at": occurred_at,
+                 "payload": payload}
+        db.execute("""INSERT INTO kee_task_events
+            (task_id, from_state, to_state, event_type, actor, occurred_at, payload_json, event_sha256)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            (task_id, from_state, to_state, event_type, actor, occurred_at,
+             _canonical(payload), _digest(event)))
+
+    def transition_task(self, task_id: str, *, expected_state: str, new_state: str,
+                        actor: str, occurred_at: str, payload: dict[str, Any] | None = None,
+                        expected_version: int | None = None) -> dict[str, Any]:
+        if expected_state not in _STATES or new_state not in _STATES:
+            raise ValueError("unknown task state")
+        if new_state not in _TRANSITIONS[expected_state]:
+            raise ValueError(f"invalid task transition: {expected_state} -> {new_state}")
+        if not isinstance(actor, str) or not actor.strip() or not isinstance(occurred_at, str) or not occurred_at.strip():
+            raise ValueError("actor and occurred_at are required")
+        if payload is not None and not isinstance(payload, dict):
+            raise ValueError("payload must be an object")
+        payload = payload or {}
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT state, version FROM kee_tasks WHERE task_id=?", (task_id,)).fetchone()
+            if row is None:
+                raise KeyError(task_id)
+            if row["state"] != expected_state:
+                raise ValueError(f"stale task state: expected {expected_state}, found {row['state']}")
+            if expected_version is not None and row["version"] != expected_version:
+                raise ValueError("stale task version")
+            version = row["version"] + 1
+            db.execute("UPDATE kee_tasks SET state=?, version=?, updated_at=? WHERE task_id=?",
+                       (new_state, version, occurred_at, task_id))
+            self._append_event(db, task_id, expected_state, new_state, new_state,
+                               actor, occurred_at, payload)
+            db.commit()
+        return {"task_id": task_id, "state": new_state, "version": version}
+
+    def get_task(self, task_id: str) -> dict[str, Any] | None:
+        with closing(self._connect()) as db:
+            row = db.execute("SELECT * FROM kee_tasks WHERE task_id=?", (task_id,)).fetchone()
+            events = db.execute("SELECT * FROM kee_task_events WHERE task_id=? ORDER BY event_id",
+                                (task_id,)).fetchall()
+        if row is None:
+            return None
+        task = json.loads(row["task_json"])
+        return {"task_id": row["task_id"], "task": task, "task_sha256": row["task_sha256"],
+                "state": row["state"], "version": row["version"],
+                "created_at": row["created_at"], "updated_at": row["updated_at"],
+                "events": [{"event_id": e["event_id"], "from_state": e["from_state"],
+                            "to_state": e["to_state"], "event_type": e["event_type"],
+                            "actor": e["actor"], "occurred_at": e["occurred_at"],
+                            "payload": json.loads(e["payload_json"]),
+                            "event_sha256": e["event_sha256"]} for e in events]}
+
+    def list_tasks(self, *, states: tuple[str, ...] = ()) -> list[dict[str, Any]]:
+        if any(state not in _STATES for state in states):
+            raise ValueError("unknown task state filter")
+        with closing(self._connect()) as db:
+            if states:
+                placeholders = ",".join("?" for _ in states)
+                rows = db.execute(f"SELECT task_id FROM kee_tasks WHERE state IN ({placeholders}) ORDER BY created_at, task_id",
+                                  states).fetchall()
+            else:
+                rows = db.execute("SELECT task_id FROM kee_tasks ORDER BY created_at, task_id").fetchall()
+        return [item for row in rows if (item := self.get_task(row["task_id"])) is not None]
+
+    def recover_interrupted(self, *, actor: str, occurred_at: str) -> dict[str, Any]:
+        """Mark stale running tasks interrupted; never rerun them automatically."""
+        running = self.list_tasks(states=("running",))
+        recovered = []
+        for item in running:
+            recovered.append(self.transition_task(
+                item["task_id"], expected_state="running", new_state="interrupted",
+                expected_version=item["version"], actor=actor, occurred_at=occurred_at,
+                payload={"reason": "process_recovery_requires_manual_review"},
+            ))
+        return {"status": "recovery_scan_completed", "interrupted_count": len(recovered),
+                "tasks": recovered, "execution_resumed": False}
+
+    def verify_event_chain(self, task_id: str) -> dict[str, Any]:
+        item = self.get_task(task_id)
+        if item is None:
+            raise KeyError(task_id)
+        previous_state = None
+        for event in item["events"]:
+            if event["from_state"] != previous_state:
+                return {"status": "integrity_failure", "event_id": event["event_id"],
+                        "reason": "event_state_sequence_mismatch"}
+            raw = {"task_id": task_id, "from_state": event["from_state"],
+                   "to_state": event["to_state"], "event_type": event["event_type"],
+                   "actor": event["actor"], "occurred_at": event["occurred_at"],
+                   "payload": event["payload"]}
+            if _digest(raw) != event["event_sha256"]:
+                return {"status": "integrity_failure", "event_id": event["event_id"],
+                        "reason": "event_fingerprint_mismatch"}
+            previous_state = event["to_state"]
+        if previous_state != item["state"]:
+            return {"status": "integrity_failure", "reason": "current_state_mismatch"}
+        return {"status": "chain_valid", "event_count": len(item["events"]),
+                "task_sha256": item["task_sha256"]}
