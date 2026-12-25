@@ -186,3 +186,8 @@ This is a local SQLite adapter, not a configured PostgreSQL/Supabase connection.
 ## M039 — Verified execution feedback
 
 `validate_task_outcome` binds independent verification metadata to the exact task and result fingerprints. `record_task_feedback` appends the verified result to the M038 task history and, only after a passed verification, can produce an M025 dependency-based revalidation plan. It never mutates canonical knowledge or promotes records to `verified`. See `docs/m039-feedback-loop.md`.
+
+
+## M040 — Durable knowledge evolution scheduler
+
+`KnowledgeEvolutionScheduler` connects the M037 plan-only workflow with M038 task persistence and M039 verified feedback. It persists deterministic proposals, binds human approval and task start to the stored SHA-256 fingerprint, exposes a read-only queue, and verifies task event history. It does not invoke M036 handlers or bypass host authorization. See `docs/m040-scheduler.md`.
