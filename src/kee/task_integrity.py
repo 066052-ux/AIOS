@@ -131,6 +131,57 @@ def task_event_v2_sha256(event: dict[str, Any]) -> str:
     return sha256(_EVENT_DOMAIN + canonical_json(event)).hexdigest()
 
 
+_LEGACY_TRANSCRIPT_DOMAIN = b"KEE:TASK_LEGACY_TRANSCRIPT:V1\0"
+
+
+def task_legacy_transcript_sha256(
+    task_id: str,
+    legacy_task_sha256: str,
+    events: list[dict[str, Any]],
+) -> str:
+    """Commit to an ordered, byte-preserving representation of a legacy V1 transcript.
+
+    payload_json is deliberately committed as its original stored string; it is
+    not parsed and re-serialized. This commitment identifies the exact legacy
+    rows presented at migration time, but is not proof they were authentic
+    before that time and is not an external trust anchor.
+    """
+    if not isinstance(task_id, str) or not task_id:
+        raise ValueError("task_id must be a non-empty string")
+    if not isinstance(legacy_task_sha256, str) or re.fullmatch(r"[0-9a-f]{64}", legacy_task_sha256) is None:
+        raise ValueError("legacy_task_sha256 must be a lowercase SHA-256 digest")
+    if not isinstance(events, list) or not events:
+        raise ValueError("legacy transcript must contain at least one event")
+    required = (
+        "event_id", "task_id", "from_state", "to_state", "event_type",
+        "actor", "occurred_at", "payload_json", "event_sha256",
+    )
+    committed_events: list[dict[str, Any]] = []
+    previous_id = 0
+    for event in events:
+        if not isinstance(event, dict) or any(key not in event for key in required):
+            raise ValueError("legacy event is missing required transcript fields")
+        event_id = event["event_id"]
+        if isinstance(event_id, bool) or not isinstance(event_id, int) or event_id <= previous_id:
+            raise ValueError("legacy events must have strictly increasing positive event_id values")
+        if event["task_id"] != task_id:
+            raise ValueError("legacy event task_id mismatch")
+        if not isinstance(event["payload_json"], str):
+            raise ValueError("legacy payload_json must preserve its original text")
+        if not isinstance(event["event_sha256"], str) or re.fullmatch(r"[0-9a-f]{64}", event["event_sha256"]) is None:
+            raise ValueError("legacy event digest must be lowercase SHA-256")
+        previous_id = event_id
+        committed_events.append({key: event[key] for key in required})
+    transcript = {
+        "format_version": 1,
+        "task_id": task_id,
+        "legacy_task_sha256": legacy_task_sha256,
+        "event_count": len(committed_events),
+        "events": committed_events,
+    }
+    return sha256(_LEGACY_TRANSCRIPT_DOMAIN + canonical_json(transcript)).hexdigest()
+
+
 __all__ = [
     "StrictJSONError",
     "strict_json_loads",
@@ -139,4 +190,5 @@ __all__ = [
     "task_payload_sha256_from_json",
     "task_event_genesis_sha256",
     "task_event_v2_sha256",
+    "task_legacy_transcript_sha256",
 ]
