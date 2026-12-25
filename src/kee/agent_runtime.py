@@ -224,6 +224,7 @@ class SQLiteRuntimeAuditStore:
         if self.database != ":memory:" and Path(self.database).expanduser().resolve() == target.resolve():
             raise ValueError("backup destination must differ from source database")
         with closing(self._connect()) as source, closing(sqlite3.connect(str(target))) as backup:
+            backup.row_factory = sqlite3.Row
             source_status = self._verify_connection(source)
             if source_status.get("valid") is not True:
                 raise RuntimeDenied("source audit chain is corrupt; backup refused")
