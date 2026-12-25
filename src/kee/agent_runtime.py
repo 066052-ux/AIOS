@@ -141,9 +141,9 @@ class SQLiteRuntimeAuditStore:
             current = db.execute(
                 "SELECT COALESCE(MAX(version), 0) FROM kee_runtime_audit_schema_migrations"
             ).fetchone()[0]
-            if current > 1:
+            if current > 2:
                 raise RuntimeError(
-                    f"Runtime audit schema {current} is newer than supported 1"
+                    f"Runtime audit schema {current} is newer than supported 2"
                 )
             if current < 1:
                 db.execute("""CREATE TABLE IF NOT EXISTS kee_runtime_audit (
@@ -156,6 +156,22 @@ class SQLiteRuntimeAuditStore:
                 db.execute(
                     "INSERT INTO kee_runtime_audit_schema_migrations(version, applied_at) "
                     "VALUES (1, datetime('now'))"
+                )
+                current = 1
+            if current < 2:
+                columns = {
+                    row["name"] for row in db.execute(
+                        "PRAGMA table_info(kee_runtime_audit)"
+                    ).fetchall()
+                }
+                if "hash_version" not in columns:
+                    db.execute(
+                        "ALTER TABLE kee_runtime_audit "
+                        "ADD COLUMN hash_version INTEGER NOT NULL DEFAULT 1"
+                    )
+                db.execute(
+                    "INSERT INTO kee_runtime_audit_schema_migrations(version, applied_at) "
+                    "VALUES (2, datetime('now'))"
                 )
             db.commit()
 
@@ -176,18 +192,37 @@ class SQLiteRuntimeAuditStore:
         integrity = db.execute("PRAGMA integrity_check").fetchone()
         if integrity is None or integrity[0] != "ok":
             return {"valid": False, "reason": "sqlite_integrity_failure"}
+        columns = {
+            row["name"] for row in db.execute(
+                "PRAGMA table_info(kee_runtime_audit)"
+            ).fetchall()
+        }
+        has_hash_version = "hash_version" in columns
+        has_idempotency = "idempotency_key" in columns
+        selected = ["event_json", "previous_sha256", "event_sha256"]
+        selected.append("idempotency_key" if has_idempotency else "NULL AS idempotency_key")
+        selected.append("hash_version" if has_hash_version else "1 AS hash_version")
         rows = db.execute(
-            "SELECT event_json, previous_sha256, event_sha256 "
-            "FROM kee_runtime_audit ORDER BY event_id"
+            f"SELECT {', '.join(selected)} FROM kee_runtime_audit ORDER BY event_id"
         ).fetchall()
         previous_hash = "0" * 64
         for index, row in enumerate(rows, start=1):
             if row["previous_sha256"] != previous_hash:
                 return {"valid": False, "events_checked": index - 1,
                         "failed_event": index, "reason": "previous_hash_mismatch"}
-            digest = hashlib.sha256(
-                (previous_hash + row["event_json"]).encode("utf-8")
-            ).hexdigest()
+            version = row["hash_version"]
+            if version == 1:
+                # Backward-compatible verification for pre-M048 audit records.
+                payload = previous_hash + row["event_json"]
+            elif version == 2:
+                payload = previous_hash + SQLiteRuntimeAuditStore._canonical({
+                    "event_json": row["event_json"],
+                    "idempotency_key": row["idempotency_key"],
+                })
+            else:
+                return {"valid": False, "events_checked": index - 1,
+                        "failed_event": index, "reason": "unsupported_hash_version"}
+            digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()
             if digest != row["event_sha256"]:
                 return {"valid": False, "events_checked": index - 1,
                         "failed_event": index, "reason": "event_hash_mismatch"}
@@ -203,10 +238,14 @@ class SQLiteRuntimeAuditStore:
                 db.rollback()
                 raise RuntimeDenied("runtime audit chain is corrupt; append refused")
             previous_hash = integrity["head_sha256"]
-            digest = hashlib.sha256((previous_hash + encoded).encode("utf-8")).hexdigest()
+            digest_payload = previous_hash + self._canonical({
+                "event_json": encoded,
+                "idempotency_key": idempotency_key,
+            })
+            digest = hashlib.sha256(digest_payload.encode("utf-8")).hexdigest()
             try:
                 cur = db.execute(
-                    "INSERT INTO kee_runtime_audit(event_json, previous_sha256, event_sha256, idempotency_key) VALUES (?, ?, ?, ?)",
+                    "INSERT INTO kee_runtime_audit(event_json, previous_sha256, event_sha256, idempotency_key, hash_version) VALUES (?, ?, ?, ?, 2)",
                     (encoded, previous_hash, digest, idempotency_key),
                 )
             except sqlite3.IntegrityError as exc:
@@ -255,6 +294,12 @@ class SQLiteRuntimeAuditStore:
                 target_status = self._verify_connection(target)
         if target_status.get("valid") is not True:
             raise RuntimeError("restored audit database failed verification")
+        # A legacy backup may predate the hash_version column; migrate it after
+        # validating its original chain, then verify the migrated target again.
+        self._initialize()
+        target_status = self.verify_chain()
+        if target_status.get("valid") is not True:
+            raise RuntimeError("restored audit database failed post-migration verification")
         return {"status": "restore_completed",
                 "events": target_status["events_checked"],
                 "head_sha256": target_status["head_sha256"]}
