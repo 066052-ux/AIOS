@@ -34,6 +34,12 @@ def _canonical(value: Any) -> str:
 def _digest(value: Any) -> str:
     return sha256(_canonical(value).encode("utf-8")).hexdigest()
 
+def _strict_event_payload(payload_json: str) -> dict[str, Any]:
+    payload = strict_json_loads(payload_json)
+    if not isinstance(payload, dict):
+        raise StrictJSONError("event payload must be a JSON object")
+    return payload
+
 
 class TaskLifecycleStore:
     """SQLite task state with append-only events and compare-and-set transitions.
@@ -283,7 +289,7 @@ class TaskLifecycleStore:
                 "events": [{"event_id": e["event_id"], "from_state": e["from_state"],
                             "to_state": e["to_state"], "event_type": e["event_type"],
                             "actor": e["actor"], "occurred_at": e["occurred_at"],
-                            "payload": strict_json_loads(e["payload_json"]),
+                            "payload": _strict_event_payload(e["payload_json"]),
                             "payload_json": e["payload_json"],
                             "event_sha256": e["event_sha256"],
                             "digest_version": e["digest_version"],
