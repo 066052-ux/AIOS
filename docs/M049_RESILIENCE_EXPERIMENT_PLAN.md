@@ -152,3 +152,10 @@ Both child processes were terminated by SIGKILL at the instrumented SQL statemen
 The same run repeated the bounded 2/4/8-process contention smoke: 350/350 writes succeeded, no abnormal process exits, and fresh-process chain verification was valid at 50/100/200 events. This remains a smoke test (25 events per process), not the larger concurrency acceptance workload.
 
 Run #445 also repeated 1k/10k append measurements; detailed values and environment are recorded in `docs/M049_RUNTIME_AUDIT_BENCHMARK.md`. 100k, larger concurrency stress, backup/restore interruption and tampering experiments, and an independently protected external head anchor remain outstanding.
+
+
+## Backup/restore tampering harness added (CI result pending)
+
+Added `benchmarks/benchmark_runtime_audit_backup_restore.py` and wired it into the M049 benchmark job. The harness exercises production `backup_to()` and `restore_from()` APIs. It first checks a valid backup/restore round trip, then independently mutates copied backup rows across event JSON, previous hash, event hash, idempotency key and hash version. For every tampered source it requires restore rejection and proves the pre-existing target's event count and verified chain head remain unchanged. It also verifies that backup creation refuses a corrupt source.
+
+The harness does not yet test interruption during the online SQLite backup/restore operation, physical page corruption, power loss or storage failure. Its CI result must be inspected before treating these tampering scenarios as passed.
