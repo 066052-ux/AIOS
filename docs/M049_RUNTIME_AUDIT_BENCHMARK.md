@@ -162,3 +162,8 @@ All 350 writes succeeded; no worker errors or abnormal exits were recorded. This
 Run #440 repeated the two synchronized SIGKILL boundaries. Before append: 0 expected/observed events. After append returned: 1 expected/observed event. Both cases passed SQLite integrity_check and production verify_chain. This still does not test interruption inside INSERT/COMMIT, backup/restore interruption, power loss, or storage failure.
 
 Raw artifact contains append, concurrency and crash JSON. The 100k baseline, transaction-internal interruption, backup/restore interruption/tampering stress, larger concurrency and independent external trust anchor remain outstanding.
+
+
+## Transaction-boundary crash harness added
+
+The M049 CI job now also invokes `benchmarks/benchmark_runtime_audit_transaction_crash.py`. It uses a test-process-only SQLite trace callback to terminate a spawned writer immediately before INSERT, and immediately before COMMIT after INSERT execution. Both cases retain a previously committed seed event and require the post-crash database to contain exactly that one event with valid SQLite integrity and production chain verification. This harness has been added but its CI execution has not yet been inspected; no transaction-crash result is claimed here. It does not simulate power loss or storage-device failure.
