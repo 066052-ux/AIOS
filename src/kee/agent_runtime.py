@@ -206,6 +206,27 @@ class AgentRuntime:
 
     async def execute(self, task: dict[str, Any], *, actor: str,
                       request_id: str, now: str) -> dict[str, Any]:
+        """Execute or deny one request, recording denial metadata without payloads."""
+        try:
+            return await self._execute(task, actor=actor, request_id=request_id, now=now)
+        except (RuntimeDenied, ValueError) as exc:
+            task_id = task.get("task_id") if isinstance(task, dict) else None
+            action = task.get("action") if isinstance(task, dict) else None
+            self.audit_store.append({
+                "event": "tool_denied",
+                "request_id": request_id if isinstance(request_id, str) else "invalid",
+                "task_id": task_id if isinstance(task_id, str) else None,
+                "tool_name": action if isinstance(action, str) else None,
+                "actor": actor if isinstance(actor, str) else "unknown",
+                "reason": str(exc)[:240],
+                "occurred_at": now if isinstance(now, str) else "unknown",
+            })
+            if isinstance(exc, RuntimeDenied):
+                raise
+            raise RuntimeDenied(str(exc)) from exc
+
+    async def _execute(self, task: dict[str, Any], *, actor: str,
+                       request_id: str, now: str) -> dict[str, Any]:
         if not isinstance(task, dict):
             raise RuntimeDenied("task must be an object")
         if not isinstance(actor, str) or not actor.strip():
