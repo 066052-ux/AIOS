@@ -44,3 +44,33 @@ The PR CI workflow runs 1k/10k and uploads raw JSON. The manual workflow support
 - Compare any future optimization against the same environment and workload. Preserve full `verify_chain()`, backup and restore verification; do not weaken controls to improve the benchmark.
 
 No production optimization or integrity-policy reduction is introduced by this benchmark.
+
+
+## Repeatability run and bounded multi-process result
+
+A second benchmark execution was captured on GitHub Actions [run #434](https://github.com/066052-ux/AIOS/actions/runs/51782026338), exact head commit `9522f36e73a33023f05f7a304ad898e98a766e3c`, artifact `kee-m049-pr-25-51782026338` (artifact ID `17846514687`; ZIP SHA-256 `f09754241ca18ef8c204c78d32df5daa88f1912660576a1aac3a1c0c7d8b6e02`). Environment metadata again reported CPython 3.12.16, SQLite 3.46.1, Linux x86_64 Azure runner and 4 CPUs.
+
+| Metric | 1,000 events | 10,000 events |
+|---|---:|---:|
+| Append total duration | 4.997 s | 384.276 s |
+| Append p50 | 4.847 ms | 37.847 ms |
+| Append p95 | 8.183 ms | 72.347 ms |
+| Throughput | 200.116 events/s | 26.023 events/s |
+| SQLite integrity_check | 0.001012 s | 0.011297 s |
+| Isolated hash-chain traversal | 0.006403 s | 0.064168 s |
+| Production verify_chain | 0.007156 s | 0.073968 s |
+| Database size | 434,176 bytes | 4,296,704 bytes |
+
+The second run independently verified all expected rows and matching chain heads. Its append latency was higher than run #430 (p50: 4.847 vs 3.953 ms at 1k; 37.847 vs 30.224 ms at 10k). The reported software/OS/CPU metadata matches, but hosted-runner hardware contention and placement are not controlled; treat this as observed run-to-run variance, not a controlled regression measurement.
+
+The same run executed the new multi-process contention smoke probe with production append verification enabled:
+
+| Writers | Attempts | Successful appends | p50 | p95 | Throughput | Chain verification |
+|---:|---:|---:|---:|---:|---:|---|
+| 2 | 50 | 50 | 1.194 ms | 1.622 ms | 246.537 events/s | valid, 50 |
+| 4 | 100 | 100 | 1.592 ms | 2.644 ms | 272.142 events/s | valid, 100 |
+| 8 | 200 | 200 | 2.125 ms | 4.641 ms | 264.821 events/s | valid, 200 |
+
+No worker errors or abnormal exits were recorded. These are small smoke workloads (25 appends per process), not the larger contention acceptance workload. Raw JSON SHA-256: concurrency `e0bd77f72477f80e912e83326597fe1d3594bb01a9810a68a6ab88b779406e64`; append benchmark `23e848be40eccd4a152685e01004a288eb75aa4e4f17473986f41023873c8242`.
+
+The CI run #434 completed successfully across Python 3.11/3.12/3.13 and the M049 benchmark job. The crash-boundary probe has since been added to CI but has not yet produced a result.
