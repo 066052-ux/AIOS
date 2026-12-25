@@ -134,8 +134,8 @@ def _make_certificate(tmp_path: Path) -> tuple[Path, Path]:
     return cert_path, key_path
 
 
-def _envelope() -> dict:
-    return {
+def _envelope(**changes) -> dict:
+    value = {
         "protocol": PROTOCOL,
         "tenant_id": "tenant-a",
         "stream_id": "process-e2e",
@@ -150,15 +150,19 @@ def _envelope() -> dict:
         "key_id": "producer-key-1",
         "signature_algorithm": "Ed25519",
     }
+    value.update(changes)
+    return value
 
 
 class RunningAnchorProcess:
-    def __init__(self, database: Path, cert: Path, key: Path):
+    def __init__(
+        self, database: Path, cert: Path, key: Path, *, signer_unavailable: bool = False
+    ):
         context = multiprocessing.get_context("spawn")
         self.ready = context.Queue()
         self.process = context.Process(
             target=_serve,
-            args=(str(database), str(cert), str(key), self.ready),
+            args=(str(database), str(cert), str(key), self.ready, signer_unavailable),
         )
         self.process.start()
         try:
