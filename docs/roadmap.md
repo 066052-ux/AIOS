@@ -60,6 +60,8 @@
 
 - [x] Convert explicit run-evaluation failures, missing reports, retrieval gaps, conflicts and research gaps into deterministic, review-gated proposed tasks (M035).
 
+- [x] Add fingerprint-bound explicit approvals and allowlisted host-handler dispatch for proposed tasks, with bounded execution and failure records (M036).
+
 ## Phase 5 — Integrations and optimization
 - [ ] Expose stable APIs for ChatGPT/Codex/AI Agents.
 - [ ] Add optional Notion and database adapters.
