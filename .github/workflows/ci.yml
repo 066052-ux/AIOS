@@ -4,7 +4,7 @@ on:
   push:
     branches: [main, release/kee-python-matrix-wheel]
   pull_request:
-    branches: [main]
+    branches: [main, feat/kee-m048-runtime-audit-durability]
 
 jobs:
   test:
