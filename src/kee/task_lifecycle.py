@@ -8,6 +8,11 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any
 
+from kee.task_integrity import (
+    StrictJSONError, canonical_json, strict_json_loads,
+    task_event_genesis_sha256, task_event_v2_sha256, task_payload_sha256,
+)
+
 ALGORITHM_VERSION = "0.38.0"
 _STATES = {"proposed", "approved", "running", "completed", "failed", "interrupted", "rejected"}
 _TRANSITIONS = {
@@ -120,6 +125,33 @@ class TaskLifecycleStore:
             (migration["version"], migration["name"], migration["checksum"]),
         )
 
+        # Migration 2 distinguishes new domain-separated task fingerprints from
+        # preserved M038 fingerprints. Existing rows remain explicitly legacy.
+        migration2 = {
+            "version": 2,
+            "name": "m051_task_fingerprint_version_and_legacy_digest",
+            "checksum": "sha256:kee-m051-v2-task-fingerprint-version-2026-12-25",
+        }
+        applied2 = db.execute(
+            "SELECT name, checksum FROM kee_schema_migrations WHERE version=2"
+        ).fetchone()
+        if applied2 is not None:
+            if applied2["name"] != migration2["name"] or applied2["checksum"] != migration2["checksum"]:
+                raise RuntimeError("M051 schema migration v2 ledger checksum mismatch")
+            return
+        task_columns = {row["name"] for row in db.execute("PRAGMA table_info(kee_tasks)")}
+        if "task_digest_version" not in task_columns:
+            db.execute("ALTER TABLE kee_tasks ADD COLUMN task_digest_version INTEGER NOT NULL DEFAULT 1")
+        if "legacy_task_sha256" not in task_columns:
+            db.execute("ALTER TABLE kee_tasks ADD COLUMN legacy_task_sha256 TEXT")
+        db.execute(
+            "UPDATE kee_tasks SET legacy_task_sha256=task_sha256 WHERE task_digest_version=1 AND legacy_task_sha256 IS NULL"
+        )
+        db.execute(
+            "INSERT INTO kee_schema_migrations(version, name, checksum) VALUES (?, ?, ?)",
+            (migration2["version"], migration2["name"], migration2["checksum"]),
+        )
+
     def submit_task(self, task: dict[str, Any], *, actor: str, occurred_at: str) -> dict[str, Any]:
         if not isinstance(task, dict) or not isinstance(task.get("task_id"), str) or not task["task_id"].strip():
             raise ValueError("task requires a non-empty task_id")
@@ -127,8 +159,11 @@ class TaskLifecycleStore:
             raise ValueError("only proposed, not_executed tasks can be submitted")
         if not isinstance(actor, str) or not actor.strip() or not isinstance(occurred_at, str) or not occurred_at.strip():
             raise ValueError("actor and occurred_at are required")
-        encoded = _canonical(task)
-        fingerprint = _digest(task)
+        try:
+            encoded = canonical_json(task).decode("utf-8")
+            fingerprint = task_payload_sha256(task)
+        except (StrictJSONError, UnicodeError) as exc:
+            raise ValueError("task payload is not valid strict canonical JSON") from exc
         with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
             existing = db.execute("SELECT task_sha256, state, version FROM kee_tasks WHERE task_id=?",
@@ -140,11 +175,14 @@ class TaskLifecycleStore:
                 return {"task_id": task["task_id"], "state": existing["state"],
                         "version": existing["version"], "task_sha256": fingerprint,
                         "status": "already_exists"}
-            db.execute("INSERT INTO kee_tasks VALUES (?, ?, ?, 'proposed', 1, ?, ?)",
-                       (task["task_id"], encoded, fingerprint, occurred_at, occurred_at))
-            payload = {"task_sha256": fingerprint}
-            self._append_event(db, task["task_id"], None, "proposed", "submitted",
-                               actor, occurred_at, payload)
+            db.execute("""INSERT INTO kee_tasks
+                (task_id, task_json, task_sha256, state, version, created_at, updated_at,
+                 task_digest_version, legacy_task_sha256)
+                VALUES (?, ?, ?, 'proposed', 1, ?, ?, 2, NULL)""",
+                (task["task_id"], encoded, fingerprint, occurred_at, occurred_at))
+            payload = {"task_sha256": fingerprint, "task_digest_version": 2}
+            self._append_v2_event(db, task["task_id"], None, "proposed", "submitted",
+                                  actor, occurred_at, payload)
             db.commit()
         return {"task_id": task["task_id"], "state": "proposed", "version": 1,
                 "task_sha256": fingerprint, "status": "created"}
@@ -162,6 +200,41 @@ class TaskLifecycleStore:
             (task_id, from_state, to_state, event_type, actor, occurred_at,
              _canonical(payload), _digest(event)))
 
+    @staticmethod
+    def _append_v2_event(db: sqlite3.Connection, task_id: str, from_state: str | None,
+                         to_state: str, event_type: str, actor: str, occurred_at: str,
+                         payload: dict[str, Any]) -> None:
+        previous = db.execute(
+            "SELECT task_sequence, event_sha256 FROM kee_task_events "
+            "WHERE task_id=? AND digest_version=2 ORDER BY task_sequence DESC LIMIT 1",
+            (task_id,),
+        ).fetchone()
+        if previous is None:
+            sequence = 1
+            previous_digest = task_event_genesis_sha256(task_id)
+        else:
+            sequence = previous["task_sequence"] + 1
+            previous_digest = previous["event_sha256"]
+        event = {
+            "digest_version": 2,
+            "task_id": task_id,
+            "task_sequence": sequence,
+            "previous_event_sha256": previous_digest,
+            "from_state": from_state,
+            "to_state": to_state,
+            "event_type": event_type,
+            "actor": actor,
+            "occurred_at": occurred_at,
+            "payload": payload,
+        }
+        digest = task_event_v2_sha256(event)
+        db.execute("""INSERT INTO kee_task_events
+            (task_id, from_state, to_state, event_type, actor, occurred_at,
+             payload_json, event_sha256, digest_version, task_sequence, previous_event_sha256)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 2, ?, ?)""",
+            (task_id, from_state, to_state, event_type, actor, occurred_at,
+             canonical_json(payload).decode("utf-8"), digest, sequence, previous_digest))
+
     def transition_task(self, task_id: str, *, expected_state: str, new_state: str,
                         actor: str, occurred_at: str, payload: dict[str, Any] | None = None,
                         expected_version: int | None = None) -> dict[str, Any]:
@@ -176,7 +249,7 @@ class TaskLifecycleStore:
         payload = payload or {}
         with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
-            row = db.execute("SELECT state, version FROM kee_tasks WHERE task_id=?", (task_id,)).fetchone()
+            row = db.execute("SELECT state, version, task_digest_version FROM kee_tasks WHERE task_id=?", (task_id,)).fetchone()
             if row is None:
                 raise KeyError(task_id)
             if row["state"] != expected_state:
@@ -186,8 +259,12 @@ class TaskLifecycleStore:
             version = row["version"] + 1
             db.execute("UPDATE kee_tasks SET state=?, version=?, updated_at=? WHERE task_id=?",
                        (new_state, version, occurred_at, task_id))
-            self._append_event(db, task_id, expected_state, new_state, new_state,
-                               actor, occurred_at, payload)
+            if row["task_digest_version"] == 2:
+                self._append_v2_event(db, task_id, expected_state, new_state, new_state,
+                                      actor, occurred_at, payload)
+            else:
+                self._append_event(db, task_id, expected_state, new_state, new_state,
+                                   actor, occurred_at, payload)
             db.commit()
         return {"task_id": task_id, "state": new_state, "version": version}
 
@@ -206,7 +283,10 @@ class TaskLifecycleStore:
                             "to_state": e["to_state"], "event_type": e["event_type"],
                             "actor": e["actor"], "occurred_at": e["occurred_at"],
                             "payload": json.loads(e["payload_json"]),
-                            "event_sha256": e["event_sha256"]} for e in events]}
+                            "event_sha256": e["event_sha256"],
+                            "digest_version": e["digest_version"],
+                            "task_sequence": e["task_sequence"],
+                            "previous_event_sha256": e["previous_event_sha256"]} for e in events]}
 
     def list_tasks(self, *, states: tuple[str, ...] = ()) -> list[dict[str, Any]]:
         if any(state not in _STATES for state in states):
@@ -237,6 +317,55 @@ class TaskLifecycleStore:
         item = self.get_task(task_id)
         if item is None:
             raise KeyError(task_id)
+        if item["events"] and item["events"][0]["digest_version"] == 2:
+            try:
+                stored_task = strict_json_loads(canonical_json(item["task"]))
+                actual_fingerprint = task_payload_sha256(stored_task)
+            except (StrictJSONError, TypeError, ValueError):
+                return {"status": "integrity_failure", "reason": "task_payload_invalid"}
+            if actual_fingerprint != item["task_sha256"]:
+                return {"status": "integrity_failure", "reason": "task_fingerprint_mismatch"}
+            previous_state = None
+            previous_digest = task_event_genesis_sha256(task_id)
+            expected_sequence = 1
+            for event in item["events"]:
+                if event["digest_version"] != 2:
+                    return {"status": "integrity_failure", "event_id": event["event_id"],
+                            "reason": "legacy_v2_interleaving"}
+                if event["task_sequence"] != expected_sequence:
+                    return {"status": "integrity_failure", "event_id": event["event_id"],
+                            "reason": "task_sequence_gap_or_duplicate"}
+                if event["previous_event_sha256"] != previous_digest:
+                    return {"status": "integrity_failure", "event_id": event["event_id"],
+                            "reason": "previous_digest_mismatch"}
+                if event["from_state"] != previous_state:
+                    return {"status": "integrity_failure", "event_id": event["event_id"],
+                            "reason": "event_state_sequence_mismatch"}
+                raw = {
+                    "digest_version": 2, "task_id": task_id,
+                    "task_sequence": event["task_sequence"],
+                    "previous_event_sha256": event["previous_event_sha256"],
+                    "from_state": event["from_state"], "to_state": event["to_state"],
+                    "event_type": event["event_type"], "actor": event["actor"],
+                    "occurred_at": event["occurred_at"], "payload": event["payload"],
+                }
+                if task_event_v2_sha256(raw) != event["event_sha256"]:
+                    return {"status": "integrity_failure", "event_id": event["event_id"],
+                            "reason": "event_fingerprint_mismatch"}
+                if expected_sequence == 1 and (
+                    event["event_type"] != "submitted"
+                    or event["payload"].get("task_sha256") != actual_fingerprint
+                    or event["payload"].get("task_digest_version") != 2
+                ):
+                    return {"status": "integrity_failure", "event_id": event["event_id"],
+                            "reason": "submission_fingerprint_binding_mismatch"}
+                previous_state = event["to_state"]
+                previous_digest = event["event_sha256"]
+                expected_sequence += 1
+            if previous_state != item["state"] or len(item["events"]) != item["version"]:
+                return {"status": "integrity_failure", "reason": "current_state_or_version_mismatch"}
+            return {"status": "chain_valid", "event_count": len(item["events"]),
+                    "task_sha256": item["task_sha256"], "digest_version": 2}
         previous_state = None
         for event in item["events"]:
             if event["from_state"] != previous_state:
