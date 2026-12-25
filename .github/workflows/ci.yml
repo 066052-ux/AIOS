@@ -2,7 +2,7 @@ name: KEE CI
 
 on:
   push:
-    branches: [main, feat/kee-m041-public-api]
+    branches: [main, feat/kee-m041-public-api, feat/kee-m042-mcp-adapter]
   pull_request:
     branches: [main]
 
