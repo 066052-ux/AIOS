@@ -128,3 +128,37 @@ Both scenarios passed. This demonstrates recovery at these two explicitly synchr
 - Compare any optimization against the same environment/workload while preserving full verification.
 
 The raw run #438 artifact contains append, concurrency and crash JSON. Artifact ZIP SHA-256 is recorded above. No production optimization or integrity-policy reduction is introduced.
+
+
+## Run #440: documentation-commit CI repeatability check
+
+Source: GitHub Actions [run #440](https://github.com/066052-ux/AIOS/actions/runs/51788765784), exact head commit `00df7ccfd7c63032895d7acaed465cdc35864ba2`, artifact `kee-m049-pr-25-51788765784` (artifact ID `17850496037`; ZIP SHA-256 `1e9eab87a5cb0fdf673ba27e265dbdfcba15fd1ebcec5992c14d9676ba50ab53`). Completed 2026-12-25. Environment: CPython 3.12.16, SQLite 3.46.1, Linux x86_64 Azure runner, 4 reported CPUs. Python 3.11/3.12/3.13 CI matrix and M049 benchmark job passed.
+
+| Metric | 1,000 events | 10,000 events |
+|---|---:|---:|
+| Append total duration | 6.361 s | 248.782 s |
+| Append p50 | 3.422 ms | 25.351 ms |
+| Append p95 | 15.806 ms | 44.616 ms |
+| Throughput | 157.215 events/s | 40.196 events/s |
+| SQLite integrity_check | 0.000716 s | 0.006886 s |
+| Isolated hash-chain traversal | 0.003661 s | 0.034806 s |
+| Production verify_chain | 0.004164 s | 0.041123 s |
+| Database size | 434,176 bytes | 4,296,704 bytes |
+
+Both workloads verified expected event counts and matching chain heads. As with earlier hosted-runner results, this is a single observation and not a controlled comparison against prior runs.
+
+### Multi-process contention smoke
+
+| Writers | Attempts | Successful | p50 | p95 | Throughput | Chain |
+|---:|---:|---:|---:|---:|---:|---|
+| 2 | 50 | 50 | 0.984 ms | 1.194 ms | 346.216/s | valid, 50 |
+| 4 | 100 | 100 | 1.106 ms | 1.479 ms | 355.313/s | valid, 100 |
+| 8 | 200 | 200 | 1.507 ms | 3.679 ms | 366.048/s | valid, 200 |
+
+All 350 writes succeeded; no worker errors or abnormal exits were recorded. This remains a bounded smoke workload, not the larger contention acceptance workload.
+
+### Process-crash boundary probe
+
+Run #440 repeated the two synchronized SIGKILL boundaries. Before append: 0 expected/observed events. After append returned: 1 expected/observed event. Both cases passed SQLite integrity_check and production verify_chain. This still does not test interruption inside INSERT/COMMIT, backup/restore interruption, power loss, or storage failure.
+
+Raw artifact contains append, concurrency and crash JSON. The 100k baseline, transaction-internal interruption, backup/restore interruption/tampering stress, larger concurrency and independent external trust anchor remain outstanding.
