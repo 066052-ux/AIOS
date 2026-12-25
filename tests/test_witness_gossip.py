@@ -74,7 +74,7 @@ def test_signed_head_statement_verifies_against_pinned_key():
 
 def test_head_tampering_and_unknown_key_fail_closed():
     signed = signed_head(record())
-    altered = {**signed, "statement": {**signed["statement"], "sequence": 2}}
+    altered = {**signed, "statement": {**signed["statement"], "sequence": 2, "previous_witness_record_sha256": "e" * 64}}
     keys = {"peer-a": {"peer-a-key": public(WITNESS_SEED)}}
     with pytest.raises(GossipError, match="signature verification"):
         verify_head_statement(altered, trusted_keys=keys)
