@@ -76,3 +76,29 @@ def test_queue_is_read_only_and_reports_state_counts(tmp_path, monkeypatch):
 def test_invalid_store_interface_rejected():
     with pytest.raises(TypeError, match="TaskLifecycleStore"):
         KnowledgeEvolutionScheduler(object())
+
+def test_approval_requires_timezone_expiry_and_persists_policy_evidence(tmp_path, monkeypatch):
+    import kee.scheduler as scheduler_module
+    monkeypatch.setattr(scheduler_module, "run_knowledge_evolution_workflow", fake_workflow)
+    store = TaskLifecycleStore(tmp_path / "approval.db")
+    scheduler = KnowledgeEvolutionScheduler(store)
+    scheduler.plan_cycle("q", [], actor="system", occurred_at="t0")
+    item = store.get_task("task-a")
+    with pytest.raises(ValueError, match="timezone"):
+        scheduler.approve_task(
+            "task-a", expected_task_sha256=item["task_sha256"],
+            approver="reviewer", approved_at="2026-12-25T00:00:00",
+            expires_at="2026-12-26T00:00:00Z",
+            policy_version="policy-v1", idempotency_key="approval-key",
+        )
+    approved = scheduler.approve_task(
+        "task-a", expected_task_sha256=item["task_sha256"],
+        approver="reviewer", approved_at="2026-12-25T00:00:00Z",
+        expires_at="2026-12-26T00:00:00Z",
+        policy_version="policy-v1", idempotency_key="approval-key",
+    )
+    event = store.get_task("task-a")["events"][-1]
+    assert approved["state"] == "approved"
+    assert event["payload"]["expires_at"] == "2026-12-26T00:00:00Z"
+    assert event["payload"]["policy_version"] == "policy-v1"
+    assert event["payload"]["idempotency_key"] == "approval-key"
