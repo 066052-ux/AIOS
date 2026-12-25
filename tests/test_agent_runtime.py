@@ -239,3 +239,17 @@ async def test_denied_request_is_audited_without_task_payload(tmp_path):
     assert events[-1]["event"] == "tool_denied"
     assert "input" not in events[-1]
     assert not calls
+
+@pytest.mark.anyio
+async def test_missing_idempotency_key_is_denied_before_handler(tmp_path):
+    calls = []
+    async def handler(task):
+        calls.append(task)
+    task = make_task()
+    runtime, _, audit, now = build_runtime(
+        tmp_path, task, handler, approval_changes={"idempotency_key": None}
+    )
+    with pytest.raises(RuntimeDenied, match="idempotency key"):
+        await runtime.execute(task, actor="u", request_id="r", now=now)
+    assert not calls
+    assert audit.verify_chain()["valid"] is True
