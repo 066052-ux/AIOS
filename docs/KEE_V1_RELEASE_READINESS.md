@@ -46,10 +46,10 @@ A passing test suite alone is not sufficient to declare V1.0. No release version
 
 Automated gates above are checked only for the recorded CI commit below; human security, deployment and maintainer approval gates remain open.
 
-- Commit: `e18bfd0094f588a4d14439e05caa772a969c8717`
-- GitHub Actions run: `51774102051`
-- Python 3.11: 289 passed; wheel build/install and smoke checks passed.
-- Python 3.12: 289 passed; wheel build/install and smoke checks passed.
-- Python 3.13: 289 passed; wheel build/install and smoke checks passed.
+- Commit: `a7f413e42044a2dc7c2b29a15a11636ca1610338`
+- GitHub Actions run: `51775828610` (success)
+- Python 3.11: 305 passed; wheel build, clean install, `pip check` and installed-wheel smoke test passed.
+- Python 3.12: 305 passed; wheel build, clean install, `pip check` and installed-wheel smoke test passed.
+- Python 3.13: 305 passed; wheel build, clean install, `pip check` and installed-wheel smoke test passed.
 
 These results do not close the remaining human security review, full M001–M040 traceability, deployment validation or explicit release-approval gates.
