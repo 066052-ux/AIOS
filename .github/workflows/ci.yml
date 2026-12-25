@@ -67,6 +67,9 @@ jobs:
       - name: Run transaction-internal crash boundary probe
         run: |
           python benchmarks/benchmark_runtime_audit_transaction_crash.py --timeout-seconds 30 --output benchmark-results/runtime-audit-transaction-crash.json
+      - name: Run backup restore tampering probe
+        run: |
+          python benchmarks/benchmark_runtime_audit_backup_restore.py --output benchmark-results/runtime-audit-backup-restore.json
       - name: Upload raw benchmark result
         if: always()
         uses: actions/upload-artifact@v4
