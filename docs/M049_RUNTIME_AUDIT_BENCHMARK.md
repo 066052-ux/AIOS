@@ -244,3 +244,41 @@ Artifact integrity: downloaded ZIP SHA-256 exactly matched the GitHub artifact d
 - Transaction-internal SQL boundaries: before INSERT and after INSERT/before COMMIT both retained exactly the committed seed event; SQLite integrity was `ok`, and production chain verification was valid. The uncommitted row did not survive SIGKILL.
 
 These process-kill probes do not simulate power loss, kernel crash, filesystem failure or physical storage failure. No production append optimization or integrity-policy reduction was introduced. The 100k benchmark, larger contention workload, backup/restore interruption and independent external trust anchor remain outstanding.
+
+
+## Run #450: repeatability and complete resilience probe set
+
+Source: GitHub Actions [run #450](https://github.com/066052-ux/AIOS/actions/runs/51792821346), exact tested head commit `37b37995f51c5f045bda07fa0f55ad0228193b47`. Completed 2026-12-25. Python 3.11/3.12/3.13 test, wheel-build, clean-install and smoke-test jobs passed; every M049 benchmark step and artifact upload passed. Artifact `kee-m049-pr-25-51792821346` (ID `17851507607`; ZIP SHA-256 `493f89aaa5447e13d484a7085d97f701b2aaa7f55462b332ca766b565b198d67`). The downloaded ZIP SHA-256 independently matched the GitHub artifact digest.
+
+Environment: CPython 3.12.16, SQLite 3.46.1, Linux x86_64 Azure runner, 4 reported CPUs.
+
+| Metric | 1,000 events | 10,000 events |
+|---|---:|---:|
+| Append total duration | 4.688 s | 376.809 s |
+| Append p50 | 4.639 ms | 37.322 ms |
+| Append p95 | 7.889 ms | 71.305 ms |
+| Throughput | 213.331 events/s | 26.539 events/s |
+| SQLite integrity_check | 0.001020 s | 0.011203 s |
+| Isolated hash-chain traversal | 0.006496 s | 0.064904 s |
+| Production verify_chain | 0.007131 s | 0.075258 s |
+| Database size | 434,176 bytes | 4,296,704 bytes |
+
+Both workloads verified the expected event count and chain head. The isolated hash traversal is diagnostic only; production `verify_chain()` remains authoritative. These are hosted-runner observations, not controlled comparisons with earlier runs or universal performance guarantees. The 100k workload remains unexecuted.
+
+### Run #450 bounded multi-process contention
+
+| Writers | Attempts | Successful | p50 | p95 | Throughput | Chain |
+|---:|---:|---:|---:|---:|---:|---|
+| 2 | 50 | 50 | 1.219 ms | 4.213 ms | 246.354/s | valid, 50 |
+| 4 | 100 | 100 | 1.454 ms | 3.707 ms | 271.182/s | valid, 100 |
+| 8 | 200 | 200 | 2.003 ms | 6.310 ms | 283.620/s | valid, 200 |
+
+All 350 attempted writes succeeded; no worker errors or abnormal exits were recorded. Each worker wrote only 25 events, so this remains a bounded smoke test, not the larger contention acceptance workload.
+
+### Run #450 crash and backup/restore results
+
+- Synchronized process-crash boundaries: before append, 0 expected/observed events; after append returned, 1 expected/observed event. Both passed SQLite integrity_check and production chain verification.
+- Transaction-internal SQL boundaries: before INSERT and after INSERT/before COMMIT each retained exactly the committed seed event; SQLite integrity was `ok`, and production chain verification was valid. Both child processes were terminated with SIGKILL.
+- Backup/restore: valid 2-event round trip with matching chain head; restore rejected tampering of `event_json`, `previous_sha256`, `event_sha256`, `idempotency_key`, and `hash_version`; all five rejected restores left the existing target unchanged; backup from a corrupt source was refused.
+
+These process-kill probes do not simulate power loss, kernel crash, filesystem failure or physical storage failure. Backup/restore interruption, physical page corruption, concurrent-writer backup semantics, larger contention stress, 100k baseline, and independently protected external head anchoring remain outstanding. No production append optimization or integrity-policy reduction is introduced.
