@@ -444,6 +444,19 @@ class SQLiteVerifierHighWater:
             return "accepted"
 
 
+def verify_manifest_entries(
+    manifest: Mapping[str, object], entries: Sequence[Mapping[str, object]]
+) -> bool:
+    """Verify a snapshot's exact declared scope, count, and committed Merkle root."""
+    item = validate_manifest(manifest)
+    normalized = canonical_entries(entries)
+    if len(normalized) != item["entry_count"]:
+        return False
+    if not verify_scope_matches_entries(item["scope"], normalized):
+        return False
+    return merkle_root(normalized) == item["entries_root_sha256"]
+
+
 def classify_recovery(
     *, recovered_entries: Sequence[Mapping[str, object]],
     external_entries: Sequence[Mapping[str, object]],
@@ -469,15 +482,40 @@ def classify_recovery(
     recovered = {_entry_key(item): validate_entry(item) for item in recovered_entries}
     external = {_entry_key(item): validate_entry(item) for item in external_entries}
     affected = []
+    rollback_fields = (
+        "anchor_sequence", "witness_sequence", "peer_head_sequence",
+        "observation_generation", "unresolved_conflict_count",
+    )
+    progress_fields = rollback_fields
+    digest_fields = (
+        ("checkpoint_sha256", "anchor_sequence"),
+        ("anchor_receipt_sha256", "anchor_sequence"),
+        ("witness_record_sha256", "witness_sequence"),
+        ("peer_head_sha256", "peer_head_sequence"),
+        ("observation_ledger_sha256", "observation_generation"),
+        ("conflict_set_sha256", "unresolved_conflict_count"),
+    )
     for key, expected in external.items():
         actual = recovered.get(key)
-        if actual is None or actual["witness_sequence"] < expected["witness_sequence"]:
+        if actual is None:
             affected.append({"tenant_ref": key[0], "stream_ref": key[1],
                              "classification": "rollback_detected"})
-        elif actual["witness_sequence"] > expected["witness_sequence"]:
+            continue
+        lower = any(actual[field] < expected[field] for field in rollback_fields)
+        higher = any(actual[field] > expected[field] for field in progress_fields)
+        if lower:
+            affected.append({"tenant_ref": key[0], "stream_ref": key[1],
+                             "classification": "rollback_detected"})
+            continue
+        if higher:
             affected.append({"tenant_ref": key[0], "stream_ref": key[1],
                              "classification": "uncheckpointed_progress"})
-        elif actual["witness_record_sha256"] != expected["witness_record_sha256"]:
+            continue
+        for digest_field, sequence_field in digest_fields:
+            if actual[sequence_field] == expected[sequence_field] and actual[digest_field] != expected[digest_field]:
+                return {"classification": "checkpoint_equivocation",
+                        "affected_streams": [{"tenant_ref": key[0], "stream_ref": key[1]}]}
+        if actual["quorum_verified"] != expected["quorum_verified"]:
             return {"classification": "checkpoint_equivocation",
                     "affected_streams": [{"tenant_ref": key[0], "stream_ref": key[1]}]}
     if affected:
@@ -534,6 +572,6 @@ __all__ = [
     "validate_entry", "canonical_entries", "merkle_root",
     "merkle_inclusion_proof", "verify_merkle_inclusion", "validate_scope",
     "validate_manifest", "manifest_digest", "create_manifest", "sign_manifest",
-    "verify_signed_manifest", "verify_scope_matches_entries",
+    "verify_signed_manifest", "verify_scope_matches_entries", "verify_manifest_entries",
     "SQLiteVerifierHighWater", "SQLitePublicationStore", "classify_recovery",
 ]
