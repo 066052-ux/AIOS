@@ -5,22 +5,32 @@ def _record():
     return {
         "id": "formula-1",
         "type": "formula",
-        "content": "F = m * a",
+        "content": {
+            "title": "Newton second law",
+            "expression": "F = m * a",
+            "keywords": ["force", "mass", "acceleration"],
+        },
         "status": "verified",
-        "provenance": {"source_id": "source-1"},
+        "provenance": [
+            {"source_id": "source-1", "claim_or_support": "Newton second law"}
+        ],
         "created_at": "2026-12-25T00:00:00Z",
         "schema_version": "1.0",
-        "domain": "physics",
+        "domain": ["physics"],
+        "assumptions": ["classical regime"],
         "symbols": [
-            {"symbol": "F", "meaning": "force", "unit": "N"},
-            {"symbol": "m", "meaning": "mass", "unit": "kg"},
-            {"symbol": "a", "meaning": "acceleration", "unit": "m/s^2"},
+            {"symbol": "F", "meaning": "force"},
+            {"symbol": "m", "meaning": "mass"},
+            {"symbol": "a", "meaning": "acceleration"},
         ],
+        "relations": [],
     }
 
 
 def test_workflow_returns_plan_only_without_handlers():
-    result = run_knowledge_evolution_workflow("Newton force mass acceleration", [_record()])
+    result = run_knowledge_evolution_workflow(
+        "Newton force mass acceleration", [_record()], domains=["physics"]
+    )
     assert result["execution"] == {
         "status": "not_executed",
         "mode": "plan_only",
@@ -35,8 +45,12 @@ def test_workflow_returns_plan_only_without_handlers():
 
 
 def test_workflow_is_deterministic_for_same_inputs():
-    first = run_knowledge_evolution_workflow("Newton force mass acceleration", [_record()])
-    second = run_knowledge_evolution_workflow("Newton force mass acceleration", [_record()])
+    first = run_knowledge_evolution_workflow(
+        "Newton force mass acceleration", [_record()], domains=["physics"]
+    )
+    second = run_knowledge_evolution_workflow(
+        "Newton force mass acceleration", [_record()], domains=["physics"]
+    )
     assert first["trace"] == second["trace"]
     assert first["planning"]["tasks"] == second["planning"]["tasks"]
 
