@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 from datetime import datetime, timezone
 import json
+import hashlib
 import os
 from pathlib import Path
 import platform
@@ -85,7 +86,7 @@ def verify_hash_chain_only(database: Path) -> dict[str, Any]:
         else:
             return {"valid": False, "events_checked": index - 1,
                     "failed_event": index, "reason": "unsupported_hash_version"}
-        digest = __import__("hashlib").sha256(payload.encode("utf-8")).hexdigest()
+        digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()
         if digest != row["event_sha256"]:
             return {"valid": False, "events_checked": index - 1,
                     "failed_event": index, "reason": "event_hash_mismatch"}
