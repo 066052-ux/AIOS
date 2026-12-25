@@ -284,6 +284,7 @@ class TaskLifecycleStore:
                             "to_state": e["to_state"], "event_type": e["event_type"],
                             "actor": e["actor"], "occurred_at": e["occurred_at"],
                             "payload": strict_json_loads(e["payload_json"]),
+                            "payload_json": e["payload_json"],
                             "event_sha256": e["event_sha256"],
                             "digest_version": e["digest_version"],
                             "task_sequence": e["task_sequence"],
