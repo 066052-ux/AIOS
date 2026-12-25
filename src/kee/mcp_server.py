@@ -5,7 +5,7 @@ runs shell/Python, performs network access, or grants host permissions.
 """
 from __future__ import annotations
 
-from dataclasses import asdict, is_dataclass
+from dataclasses import asdict
 import json
 from typing import Any
 
@@ -75,6 +75,8 @@ def create_mcp_server(
         """Run a bounded local KEE pipeline; no network or external side effects."""
         clean_query = _validate_query(query)
         clean_domains = _validate_domains(domains)
+        if not isinstance(retrieval, bool):
+            raise MCPInputError("retrieval must be a boolean")
         payload = {
             "query": clean_query,
             "domains": clean_domains,
