@@ -16,16 +16,16 @@ def test_execute_request_returns_versioned_response():
     assert response["result"]["task_type"] == "LEARNING"
 
 
-@pytest.mark.parametrize("request", [
+@pytest.mark.parametrize("invalid_envelope", [
     None,
     {},
     {"api_version": "2.0", "request_id": "req-1", "payload": {"query": "x"}},
     {"api_version": API_VERSION, "request_id": "", "payload": {"query": "x"}},
     {"api_version": API_VERSION, "request_id": "req-1", "payload": []},
 ])
-def test_execute_request_rejects_invalid_envelopes(request):
+def test_execute_request_rejects_invalid_envelopes(invalid_envelope):
     with pytest.raises(KEEAPIError):
-        execute_request(request)
+        execute_request(invalid_envelope)
 
 
 def test_execute_request_preserves_pipeline_validation_errors():
