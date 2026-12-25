@@ -34,9 +34,16 @@ def test_denied_plan_does_not_create_tasks(tmp_path):
 
 def test_queue_and_verify_are_read_only(tmp_path):
     runtime, store, _ = make_runtime(tmp_path)
+    task = {
+        "task_id": "task-queue", "status": "proposed",
+        "execution": "not_executed", "action": "review",
+    }
+    store.submit_task(task, actor="system", occurred_at="t0")
     result = runtime.queue()
-    assert result["task_count"] == 0
-    assert runtime.verify_task if callable(runtime.verify_task) else False
+    assert result["task_count"] == 1
+    assert result["tasks"][0]["state"] == "proposed"
+    assert runtime.verify_task("task-queue")["status"] == "chain_valid"
+    assert store.get_task("task-queue")["state"] == "proposed"
 
 
 def test_authorization_callback_receives_action_and_actor(tmp_path):
