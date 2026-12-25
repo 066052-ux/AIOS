@@ -262,7 +262,9 @@ async def test_authenticated_streamable_http_uses_verified_access_token_subject(
                 result = await alice.call_tool("kee_get_task", {"task_id": "alice-task"})
                 assert result.is_error is False
                 assert result.structured_content == {
-                    "result": {"task_id": "alice-task", "owner": "alice", "state": "proposed"}
+                    "task_id": "alice-task",
+                    "owner": "alice",
+                    "state": "proposed",
                 }
 
         async with AsyncClient(
