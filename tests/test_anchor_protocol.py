@@ -62,6 +62,12 @@ def test_envelope_validates_and_digest_is_deterministic():
     assert checkpoint_digest(item) == checkpoint_digest(dict(reversed(list(item.items()))))
 
 
+def test_checkpoint_digest_matches_frozen_protocol_vector():
+    assert checkpoint_digest(envelope()) == (
+        "bb70289ac81eb40ed202bc077a3202cf1e40248aac46ec4a59b929c383021268"
+    )
+
+
 @pytest.mark.parametrize("changes, message", [
     ({"sequence": True}, "positive integer"),
     ({"event_count": 0}, "positive integer"),
@@ -92,7 +98,6 @@ def test_invalid_unicode_is_rejected():
 
 
 def test_ed25519_sign_and_verify_and_tamper_detection():
-    pytest.importorskip("cryptography")
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
