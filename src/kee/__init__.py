@@ -1,6 +1,6 @@
 """Knowledge Evolution Engine minimal runtime."""
 
-__version__ = "0.32.0"
+__version__ = "0.33.0"
 
 from .core import KEEEngine, KEERequest, KEEError, TaskType
 from .knowledge_contract import validate_record, normalize_record, record_fingerprint
