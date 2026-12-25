@@ -67,7 +67,9 @@ def test_m051_schema_migration_preserves_legacy_event_rows_byte_for_byte(tmp_pat
     assert columns["previous_event_sha256"] is not None
     assert [tuple(row) for row in ledger] == [
         (1, "m051_event_digest_version_and_linkage_columns",
-         "sha256:kee-m051-v1-additive-event-columns-2026-12-25")
+         "sha256:kee-m051-v1-additive-event-columns-2026-12-25"),
+        (2, "m051_task_fingerprint_version_and_legacy_digest",
+         "sha256:kee-m051-v2-task-fingerprint-version-2026-12-25"),
     ]
     assert tuple(legacy_version) == (1, None, None)
 
