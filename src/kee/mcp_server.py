@@ -66,12 +66,29 @@ def _validate_domains(domains: list[str] | None) -> list[str]:
     return [item.strip() for item in domains]
 
 
+def _sdk_access_token_subject() -> str | None:
+    """Resolve the verified subject from the SDK's request-scoped auth context."""
+    try:
+        from mcp.server.auth.middleware.auth_context import get_access_token
+    except ImportError:
+        return None
+    access_token = get_access_token()
+    if access_token is None:
+        return None
+    subject = getattr(access_token, "subject", None)
+    if not isinstance(subject, str) or not subject.strip():
+        return None
+    return subject.strip()
+
+
 def create_mcp_server(
     *,
     registry: KnowledgeRegistry | None = None,
     task_store: Any | None = None,
     resolve_task_principal: Callable[[], str | None] | None = None,
     authorize_task_read: Callable[[str, str], bool] | None = None,
+    token_verifier: Any | None = None,
+    auth: Any | None = None,
 ):
     """Create an MCPServer; the official SDK is an optional dependency.
 
@@ -83,6 +100,9 @@ def create_mcp_server(
     Never derive identity from tool arguments, MCP metadata, request IDs,
     client-controlled headers, or shared mutable "current principal" state.
     """
+    if (token_verifier is None) != (auth is None):
+        raise ValueError("token_verifier and auth must be supplied together")
+
     try:
         from mcp.server import MCPServer
     except ImportError as exc:
@@ -91,7 +111,21 @@ def create_mcp_server(
         ) from exc
 
     catalog = registry or KnowledgeRegistry.default()
-    server = MCPServer("KEE Knowledge Evolution Engine")
+    if token_verifier is not None:
+        server = MCPServer(
+            "KEE Knowledge Evolution Engine",
+            token_verifier=token_verifier,
+            auth=auth,
+        )
+    else:
+        server = MCPServer("KEE Knowledge Evolution Engine")
+
+    # An explicit host resolver is suitable for a trusted local process or a
+    # host-managed identity adapter. For authenticated HTTP, the default is
+    # the SDK's verifier-produced AccessToken.subject from the current request.
+    principal_resolver = resolve_task_principal
+    if principal_resolver is None and token_verifier is not None:
+        principal_resolver = _sdk_access_token_subject
 
     @server.tool()
     def kee_run(query: str, domains: list[str] | None = None, retrieval: bool = True) -> dict[str, Any]:
@@ -157,7 +191,7 @@ def create_mcp_server(
 
     if (
         task_store is not None
-        and callable(resolve_task_principal)
+        and callable(principal_resolver)
         and callable(authorize_task_read)
     ):
         @server.tool()
@@ -170,7 +204,7 @@ def create_mcp_server(
             # Both callbacks are trusted host code. Any exception or malformed
             # principal fails closed, before the task store is queried.
             try:
-                principal_id = resolve_task_principal()
+                principal_id = principal_resolver()
                 if (
                     not isinstance(principal_id, str)
                     or not principal_id.strip()
