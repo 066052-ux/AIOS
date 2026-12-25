@@ -103,27 +103,26 @@ class TaskLifecycleStore:
         if applied is not None:
             if applied["name"] != migration["name"] or applied["checksum"] != migration["checksum"]:
                 raise RuntimeError("M051 schema migration ledger checksum mismatch")
-            return
+        else:
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(kee_task_events)")}
+            additions = (
+                ("digest_version", "INTEGER NOT NULL DEFAULT 1"),
+                ("task_sequence", "INTEGER"),
+                ("previous_event_sha256", "TEXT"),
+            )
+            for column, declaration in additions:
+                if column not in columns:
+                    db.execute(f"ALTER TABLE kee_task_events ADD COLUMN {column} {declaration}")
 
-        columns = {row["name"] for row in db.execute("PRAGMA table_info(kee_task_events)")}
-        additions = (
-            ("digest_version", "INTEGER NOT NULL DEFAULT 1"),
-            ("task_sequence", "INTEGER"),
-            ("previous_event_sha256", "TEXT"),
-        )
-        for column, declaration in additions:
-            if column not in columns:
-                db.execute(f"ALTER TABLE kee_task_events ADD COLUMN {column} {declaration}")
-
-        # Legacy rows stay explicitly v1; no historical sequence or predecessor is fabricated.
-        db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS
-            idx_kee_task_events_v2_task_sequence
-            ON kee_task_events(task_id, task_sequence)
-            WHERE digest_version = 2""")
-        db.execute(
-            "INSERT INTO kee_schema_migrations(version, name, checksum) VALUES (?, ?, ?)",
-            (migration["version"], migration["name"], migration["checksum"]),
-        )
+            # Legacy rows stay explicitly v1; no historical sequence or predecessor is fabricated.
+            db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS
+                idx_kee_task_events_v2_task_sequence
+                ON kee_task_events(task_id, task_sequence)
+                WHERE digest_version = 2""")
+            db.execute(
+                "INSERT INTO kee_schema_migrations(version, name, checksum) VALUES (?, ?, ?)",
+                (migration["version"], migration["name"], migration["checksum"]),
+            )
 
         # Migration 2 distinguishes new domain-separated task fingerprints from
         # preserved M038 fingerprints. Existing rows remain explicitly legacy.
