@@ -517,3 +517,10 @@ async def test_authorization_callback_exception_fails_closed_and_is_audited(tmp_
 def test_runtime_audit_requires_file_backed_database():
     with pytest.raises(ValueError, match="persistent database path"):
         SQLiteRuntimeAuditStore(":memory:")
+
+
+@pytest.mark.parametrize("invalid_key", [123, "", " " , "x" * 257])
+def test_runtime_audit_rejects_invalid_idempotency_key(tmp_path, invalid_key):
+    store = SQLiteRuntimeAuditStore(tmp_path / "invalid-idempotency.sqlite")
+    with pytest.raises(ValueError, match="idempotency_key"):
+        store.append({"event": "invalid"}, idempotency_key=invalid_key)
