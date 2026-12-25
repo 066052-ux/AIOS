@@ -402,3 +402,52 @@ def test_runtime_audit_refuses_corrupt_restore_source(tmp_path):
     with pytest.raises(RuntimeDenied, match="corrupt"):
         target.restore_from(source_path)
     assert target.verify_chain()["events_checked"] == 1
+
+
+@pytest.mark.anyio
+async def test_cancelled_handler_records_interrupted_audit_event(tmp_path):
+    async def handler(task):
+        await asyncio.sleep(10)
+    task = make_task()
+    runtime, _, audit, now = build_runtime(tmp_path, task, handler, timeout=30)
+    running = asyncio.create_task(
+        runtime.execute(task, actor="u", request_id="cancel-test", now=now)
+    )
+    await asyncio.sleep(0.01)
+    running.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await running
+    assert audit.verify_chain()["valid"] is True
+    with sqlite3.connect(audit.database) as db:
+        events = [json.loads(row[0])["event"] for row in db.execute(
+            "SELECT event_json FROM kee_runtime_audit ORDER BY event_id"
+        )]
+    assert events == ["tool_started", "tool_cancelled"]
+
+
+@pytest.mark.anyio
+async def test_oversized_handler_output_is_failed_not_returned(tmp_path):
+    async def handler(task):
+        return {"data": "x" * (70 * 1024)}
+    task = make_task()
+    runtime, _, audit, now = build_runtime(tmp_path, task, handler)
+    result = await runtime.execute(task, actor="u", request_id="large-output", now=now)
+    assert result["status"] == "failed"
+    assert result["error_type"] == "ValueError"
+    assert audit.verify_chain()["valid"] is True
+
+
+@pytest.mark.anyio
+async def test_authorization_callback_exception_fails_closed_and_is_audited(tmp_path):
+    calls = []
+    async def handler(task):
+        calls.append(task)
+    task = make_task()
+    runtime, policy, audit, now = build_runtime(tmp_path, task, handler)
+    def broken_policy(**kwargs):
+        raise RuntimeError("private host detail")
+    policy.authorize = broken_policy
+    with pytest.raises(RuntimeDenied, match="authorization check failed"):
+        await runtime.execute(task, actor="u", request_id="policy-error", now=now)
+    assert not calls
+    assert audit.verify_chain()["valid"] is True
