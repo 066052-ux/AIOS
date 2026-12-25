@@ -79,3 +79,5 @@ A phase is complete only when implementation is runnable, automated tests pass, 
 - [x] M037: Connect canonical discovery, run evaluation and deterministic task planning into a unified workflow that emits fingerprinted, approval-gated, strictly plan-only execution proposals.
 
 - [x] M038: Add durable task lifecycle storage, append-only event fingerprints, compare-and-set transitions, idempotent task submission and safe interrupted-task marking without automatic execution recovery.
+
+- [x] M039: Bind execution outcomes to task/result fingerprints, record verification outcomes in the durable task event history, and generate review-only knowledge impact plans after passed verification.
