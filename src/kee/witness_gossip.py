@@ -254,6 +254,8 @@ def verify_response(
     record_hash = _record_digest(record)
     if record_hash != statement["witness_record_sha256"]:
         raise GossipError("head statement does not bind exact witness record")
+    if record.get("previous_witness_record_sha256") != statement["previous_witness_record_sha256"]:
+        raise GossipError("head statement predecessor binding mismatch")
     if record["checkpoint_sha256"] != statement["checkpoint_sha256"] or record["anchor_receipt_sha256"] != statement["anchor_receipt_sha256"]:
         raise GossipError("head statement receipt binding mismatch")
     responder_key_id = _identifier(response["responder_key_id"], "responder_key_id")
@@ -314,7 +316,14 @@ class SQLiteGossipLedger:
         digest = challenge_digest(challenge)
         del digest
         current = now or datetime.now(timezone.utc)
-        now_text = current.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        if current.tzinfo is None:
+            raise GossipError("nonce consumption time must be timezone-aware")
+        issued = datetime.fromisoformat(str(challenge["issued_at"])[:-1] + "+00:00")
+        expires_at = datetime.fromisoformat(str(challenge["expires_at"])[:-1] + "+00:00")
+        current_utc = current.astimezone(timezone.utc)
+        if current_utc < issued or current_utc > expires_at:
+            raise GossipError("challenge is not currently valid for nonce consumption")
+        now_text = current_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
         expires = str(challenge["expires_at"])
         with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
@@ -340,6 +349,8 @@ class SQLiteGossipLedger:
         if not isinstance(statement, Mapping):
             raise GossipError("signed head statement missing")
         seq = statement.get("sequence")
+        if isinstance(seq, bool) or not isinstance(seq, int) or seq < 1:
+            raise GossipError("observation sequence must be a positive integer")
         checkpoint = _hex_digest(statement.get("checkpoint_sha256"), "checkpoint_sha256")
         receipt = _hex_digest(statement.get("anchor_receipt_sha256"), "anchor_receipt_sha256")
         record_hash = _hex_digest(statement.get("witness_record_sha256"), "witness_record_sha256")
