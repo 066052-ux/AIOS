@@ -211,12 +211,20 @@ class SQLiteAnchorOutbox:
         now = self._now()
         with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
-            db.execute(
-                """UPDATE kee_anchor_outbox
-                   SET state=?, last_error=?, updated_at=?
-                   WHERE checkpoint_sha256=? AND state!='anchored'""",
-                (state, error[:1024], now, digest),
-            )
+            if conflict:
+                db.execute(
+                    """UPDATE kee_anchor_outbox
+                       SET state='anchor_conflict', last_error=?, updated_at=?
+                       WHERE checkpoint_sha256=? AND state NOT IN ('anchored', 'anchor_conflict')""",
+                    (error[:1024], now, digest),
+                )
+            else:
+                db.execute(
+                    """UPDATE kee_anchor_outbox
+                       SET state='anchor_pending', last_error=?, updated_at=?
+                       WHERE checkpoint_sha256=? AND state NOT IN ('anchored', 'anchor_conflict')""",
+                    (error[:1024], now, digest),
+                )
             db.commit()
         return self.get(digest) or {"checkpoint_sha256": digest, "state": state}
 
@@ -237,7 +245,7 @@ class SQLiteAnchorOutbox:
         now = self._now()
         with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
-            db.execute(
+            cursor = db.execute(
                 """UPDATE kee_anchor_outbox
                    SET state='anchor_pending', attempts=attempts+1,
                        last_error=NULL, updated_at=?
@@ -246,6 +254,8 @@ class SQLiteAnchorOutbox:
                 (now, digest),
             )
             db.commit()
+            if cursor.rowcount != 1:
+                return self.get(digest) or item
 
         try:
             response = submitter.submit_checkpoint(
