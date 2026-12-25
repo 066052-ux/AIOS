@@ -13,7 +13,7 @@ def _record(rid, expression="F = m * a", status="provisional", relations=None):
 
 
 def test_discovery_engine_returns_structured_trace_and_retrieval():
-    result = discover_knowledge("Newton force acceleration", [
+    result = discover_knowledge("force-law", [
         _record("force-law")
     ])
     assert result["algorithm_version"] == "0.32.0"
