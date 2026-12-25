@@ -231,3 +231,9 @@ def test_conflict_state_cannot_be_downgraded_to_pending(tmp_path):
     current = outbox.get(digest)
     assert current["state"] == "anchor_conflict"
     assert current["last_error"] == "receipt signature rejected"
+
+
+
+def test_plain_in_memory_database_is_rejected(tmp_path):
+    with pytest.raises(ValueError, match="file-backed database"):
+        SQLiteAnchorOutbox(":memory:")
