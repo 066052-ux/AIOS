@@ -109,3 +109,26 @@ def test_plan_tool_returns_plan_only_without_execution(monkeypatch):
     assert result["execution"]["status"] == "not_executed"
     assert result["execution"]["handler_invocations"] == 0
     assert result["execution_plans"] == []
+
+@pytest.fixture
+def anyio_backend():
+    return "asyncio"
+
+
+@pytest.mark.anyio
+async def test_real_mcp_client_lists_and_calls_tools():
+    pytest.importorskip("mcp")
+    from mcp import Client
+
+    server = create_mcp_server()
+    async with Client(server, raise_exceptions=True) as client:
+        tools = await client.list_tools()
+        names = {item.name for item in tools.tools}
+        assert {"kee_run", "kee_search_knowledge", "kee_plan_tasks"} <= names
+
+        result = await client.call_tool(
+            "kee_search_knowledge",
+            {"query": "compound interest", "limit": 3},
+        )
+        assert result.is_error is False
+        assert result.structured_content is not None
