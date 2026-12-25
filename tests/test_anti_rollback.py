@@ -121,6 +121,17 @@ def test_manifest_rejects_wrong_epoch_predecessor_and_scope_count():
     bad = dict(manifest, entry_count=2)
     with pytest.raises(AntiRollbackError, match="scope count"):
         validate_manifest(bad)
+    wrong_scope = {"scope_id": "wrong", "complete": True,
+                   "tenant_streams": [{"tenant_ref": "tenant-b", "stream_ref": "stream-x"}]}
+    with pytest.raises(AntiRollbackError, match="exactly match"):
+        create_manifest(
+            checkpoint_authority_id="arca-prod", authority_key_id="arca-key-v1",
+            epoch=1, previous_manifest_sha256=None,
+            created_at="2026-12-26T00:00:00Z", policy_id="policy-v1",
+            scope=wrong_scope, entries=[entry()],
+            witness_membership_digest="a" * 64, verifier_set_digest="b" * 64,
+            software_protocol_versions={"anchor": "v1"},
+        )
 
 
 def test_verifier_high_water_is_monotonic_idempotent_and_detects_fork(tmp_path):
@@ -179,6 +190,11 @@ def test_recovery_classification_preserves_equivocation_and_pending_states():
         manifest_epoch=1, verifier_high_water=None,
     )
     assert result["classification"] == "checkpoint_equivocation"
+    assert classify_recovery(
+        recovered_entries=[expected], external_entries=[expected], manifest_epoch=1,
+        manifest_sha256="9" * 64,
+        verifier_high_water={"epoch": 1, "manifest_sha256": "8" * 64},
+    )["classification"] == "checkpoint_equivocation"
     assert classify_recovery(
         recovered_entries=[], external_entries=[], manifest_epoch=1,
         verifier_high_water=None, authority_available=False,
