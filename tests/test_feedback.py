@@ -58,7 +58,9 @@ def test_passed_feedback_completes_task_and_plans_explicit_impact(tmp_path):
 
 def test_failed_or_review_required_verification_never_creates_impact_plan(tmp_path):
     for status, expected in (("failed", "failed"), ("review_required", "interrupted")):
-        store, task = setup_running(tmp_path)
+        case_path = tmp_path / status
+        case_path.mkdir()
+        store, task = setup_running(case_path)
         result = {"check": status}
         report = verification(task, result, status=status, affected_knowledge_ids=["k1"])
         outcome = record_task_feedback(store, task_id="job-1", result=result,
