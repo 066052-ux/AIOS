@@ -156,3 +156,8 @@ This is a local SQLite adapter, not a configured PostgreSQL/Supabase connection.
 ## M033 — Canonical Retrieval Quality Evaluation
 
 `evaluate_canonical_retrieval(records, cases, ...)` measures canonical retrieval against explicit relevance labels using Precision@k, Recall@k, MRR, NDCG@k, hit rate, empty-result rate and per-domain diagnostics. Reports include reproducible SHA-256 fingerprints. It does not infer labels, tune ranking weights or treat scores as probabilities. See [M033 specification](docs/m033-retrieval-quality-evaluation.md).
+
+
+## M034 — Knowledge Evolution Run Evaluation
+
+`evaluate_discovery_run(discovery_report, ...)` evaluates M032 discovery outputs together with optional M033 labeled retrieval metrics and specialist-stage reports. It separates missing, failed and qualified stages; reports trace completeness, explicit conflicts, research gaps and run-level fingerprints. Optional append to the M026/M027 SQLite hash-chained ledger requires explicit store, run ID and timestamp. It does not produce a composite intelligence score, rerun stages, resolve conflicts or promote knowledge. See [M034 specification](docs/m034-run-evaluation.md).
