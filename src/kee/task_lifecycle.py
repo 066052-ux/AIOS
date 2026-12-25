@@ -54,27 +54,45 @@ class TaskLifecycleStore:
         return db
 
     def _initialize(self) -> None:
+        """Apply ordered lifecycle schema migrations; existing task rows are preserved."""
         with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
-            db.execute("""CREATE TABLE IF NOT EXISTS kee_tasks (
-                task_id TEXT PRIMARY KEY,
-                task_json TEXT NOT NULL,
-                task_sha256 TEXT NOT NULL,
-                state TEXT NOT NULL,
-                version INTEGER NOT NULL,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL)""")
-            db.execute("""CREATE TABLE IF NOT EXISTS kee_task_events (
-                event_id INTEGER PRIMARY KEY AUTOINCREMENT,
-                task_id TEXT NOT NULL REFERENCES kee_tasks(task_id),
-                from_state TEXT,
-                to_state TEXT NOT NULL,
-                event_type TEXT NOT NULL,
-                actor TEXT NOT NULL,
-                occurred_at TEXT NOT NULL,
-                payload_json TEXT NOT NULL,
-                event_sha256 TEXT NOT NULL UNIQUE)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS kee_task_schema_migrations (
+                version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)""")
+            migrations = {1: self._migration_1}
+            current = db.execute(
+                "SELECT COALESCE(MAX(version), 0) FROM kee_task_schema_migrations"
+            ).fetchone()[0]
+            if current > 1:
+                raise RuntimeError(f"Task schema {current} is newer than supported 1")
+            for version in range(current + 1, 2):
+                migrations[version](db)
+                db.execute(
+                    "INSERT INTO kee_task_schema_migrations(version, applied_at) VALUES (?, datetime('now'))",
+                    (version,),
+                )
             db.commit()
+
+    @staticmethod
+    def _migration_1(db: sqlite3.Connection) -> None:
+        db.execute("""CREATE TABLE IF NOT EXISTS kee_tasks (
+            task_id TEXT PRIMARY KEY,
+            task_json TEXT NOT NULL,
+            task_sha256 TEXT NOT NULL,
+            state TEXT NOT NULL,
+            version INTEGER NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL)""")
+        db.execute("""CREATE TABLE IF NOT EXISTS kee_task_events (
+            event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            task_id TEXT NOT NULL REFERENCES kee_tasks(task_id),
+            from_state TEXT,
+            to_state TEXT NOT NULL,
+            event_type TEXT NOT NULL,
+            actor TEXT NOT NULL,
+            occurred_at TEXT NOT NULL,
+            payload_json TEXT NOT NULL,
+            event_sha256 TEXT NOT NULL UNIQUE)""")
 
     def submit_task(self, task: dict[str, Any], *, actor: str, occurred_at: str) -> dict[str, Any]:
         if not isinstance(task, dict) or not isinstance(task.get("task_id"), str) or not task["task_id"].strip():

@@ -2,18 +2,67 @@ name: KEE CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, release/kee-python-matrix-wheel]
   pull_request:
-    branches: [main]
 
 jobs:
   test:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
-          python-version: "3.11"
+          python-version: ${{ matrix.python-version }}
       - run: python -m pip install --upgrade pip
-      - run: python -m pip install -e ".[dev]"
+      - run: python -m pip install -e ".[dev,mcp]"
+      - run: python -m pip check
       - run: pytest -q
+      - name: Build wheel
+        run: python -m pip wheel . --no-deps --wheel-dir dist
+      - name: Install wheel in clean virtual environment
+        shell: bash
+        run: |
+          python -m venv /tmp/kee-wheel-venv
+          WHEEL="$(find dist -maxdepth 1 -type f -name 'kee_engine-*.whl' -print -quit)"
+          test -n "$WHEEL"
+          /tmp/kee-wheel-venv/bin/python -m pip install --upgrade pip
+          /tmp/kee-wheel-venv/bin/python -m pip install "${WHEEL}[mcp]"
+          /tmp/kee-wheel-venv/bin/python -m pip check
+      - name: Smoke-test installed wheel outside source tree
+        run: |
+          cd /tmp
+          /tmp/kee-wheel-venv/bin/kee --help
+          /tmp/kee-wheel-venv/bin/python -c "import kee; from kee import AgentRuntime, TaskLifecycleApprovalStore, execute_request; from kee.mcp_server import create_mcp_server; from kee.registry import KnowledgeRegistry; assert kee.__version__ == '0.40.0'; assert KnowledgeRegistry.default().size >= 5; print('wheel import and registry smoke test passed')"
+
+  m049-benchmark:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.ref == 'feat/kee-m049-audit-benchmarks'
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install KEE
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install .
+      - name: Run 1k and 10k audit benchmarks
+        run: |
+          mkdir -p benchmark-results
+          python benchmarks/benchmark_runtime_audit.py --sizes 1000 10000 --output benchmark-results/runtime-audit.json
+      - name: Upload raw benchmark result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kee-m049-pr-${{ github.event.pull_request.number || 'push' }}-${{ github.run_id }}
+          path: benchmark-results/
+          if-no-files-found: warn
+          retention-days: 90
