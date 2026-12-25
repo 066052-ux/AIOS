@@ -188,3 +188,47 @@ def test_receipt_ed25519_signature_matches_frozen_vector_and_verifies():
             {**receipt(), "receipt_id": "substituted"},
             envelope(), signature, public,
         )
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"sequence": 2, "previous_checkpoint_sha256": None},
+        {"sequence": 1, "previous_checkpoint_sha256": "b" * 64},
+    ],
+)
+def test_receipt_digest_rejects_inconsistent_genesis_predecessor(changes):
+    with pytest.raises(AnchorProtocolError, match="predecessor"):
+        receipt_digest(receipt(**changes))
+
+
+def test_receipt_signature_rejects_changed_signed_timestamp():
+    seed = bytes(range(32))
+    signature = sign_receipt(receipt(), seed)
+    public = bytes.fromhex(
+        "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8"
+    )
+    altered = {**receipt(), "anchored_at": "2026-12-25T12:00:02Z"}
+    with pytest.raises(AnchorSignatureError):
+        verify_receipt_signature(altered, envelope(), signature, public)
+
+
+def test_checkpoint_signature_rejects_wrong_public_key():
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives import serialization
+
+    seed = bytes(range(32))
+    signature = sign_checkpoint(envelope(), seed)
+    wrong_public = Ed25519PrivateKey.from_private_bytes(bytes(reversed(range(32)))).public_key().public_bytes(
+        encoding=serialization.Encoding.Raw,
+        format=serialization.PublicFormat.Raw,
+    )
+    with pytest.raises(AnchorSignatureError):
+        verify_checkpoint_signature(envelope(), signature, wrong_public)
+
+
+def test_checkpoint_and_receipt_validators_reject_non_mapping_inputs():
+    with pytest.raises(AnchorProtocolError, match="must be an object"):
+        validate_checkpoint_envelope([])
+    with pytest.raises(AnchorProtocolError, match="must be an object"):
+        validate_anchor_receipt([], envelope())
