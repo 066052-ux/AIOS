@@ -171,3 +171,8 @@ This is a local SQLite adapter, not a configured PostgreSQL/Supabase connection.
 ## M036 — Approval-Gated Task Execution
 
 `execute_approved_tasks(tasks, approvals, handlers, ...)` dispatches only unchanged proposed tasks with explicit fingerprint-bound approval and a registered host handler. Missing or mismatched approvals and unregistered actions are blocked; duplicate IDs are rejected, execution limits defer excess tasks, and handler failures are recorded without automatic retry. The module never executes task text or shell commands and does not mutate task or knowledge status. See [M036 specification](docs/m036-task-executor.md).
+
+
+## M037 — Unified plan-only workflow
+
+`run_knowledge_evolution_workflow(query, records, ...)` connects M032 discovery, M034 run evaluation and M035 task planning, then emits fingerprinted, approval-gated host execution plans. It is strictly plan-only: it never invokes M036, handlers, external tools, network calls or database writes. Every plan remains proposed and requires host-side permission checks, approval, verification and rollback design. See `docs/m037-unified-workflow.md`.
