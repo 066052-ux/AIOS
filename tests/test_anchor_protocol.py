@@ -6,10 +6,14 @@ from kee.anchor_protocol import (
     PROTOCOL,
     canonical_json,
     checkpoint_digest,
+    receipt_digest,
     sign_checkpoint,
+    sign_receipt,
     strict_json_loads,
+    validate_anchor_receipt,
     validate_checkpoint_envelope,
     verify_checkpoint_signature,
+    verify_receipt_signature,
 )
 
 
@@ -33,6 +37,25 @@ def envelope(**overrides):
     return value
 
 
+def receipt(**overrides):
+    value = {
+        "protocol": PROTOCOL,
+        "tenant_id": "tenant-a",
+        "stream_id": "audit-main",
+        "sequence": 1,
+        "previous_checkpoint_sha256": None,
+        "checkpoint_sha256": "bb70289ac81eb40ed202bc077a3202cf1e40248aac46ec4a59b929c383021268",
+        "local_head_sha256": "a" * 64,
+        "event_count": 1,
+        "receipt_id": "receipt-0001",
+        "anchor_key_id": "anchor-test-key-1",
+        "signature_algorithm": "Ed25519",
+        "anchored_at": "2026-12-25T12:00:01Z",
+    }
+    value.update(overrides)
+    return value
+
+
 def test_canonical_json_is_order_independent_and_compact():
     assert canonical_json({"z": 2, "a": 1}) == b'{"a":1,"z":2}'
 
@@ -51,7 +74,7 @@ def test_strict_json_rejects_ambiguous_or_nonfinite_json(raw):
 
 def test_strict_json_rejects_invalid_utf8_and_malformed_json():
     with pytest.raises(AnchorProtocolError, match="UTF-8"):
-        strict_json_loads(b"\xff")
+        strict_json_loads(b"\\xff")
     with pytest.raises(AnchorProtocolError, match="malformed"):
         strict_json_loads('{"x":')
 
@@ -113,4 +136,55 @@ def test_ed25519_sign_and_verify_and_tamper_detection():
     with pytest.raises(AnchorSignatureError):
         verify_checkpoint_signature(
             envelope(local_head_sha256="c" * 64), signature, public
+        )
+
+
+def test_receipt_validation_binds_every_checkpoint_field():
+    item = envelope()
+    accepted = receipt()
+    assert validate_anchor_receipt(accepted, item) == accepted
+    for field, changed in (
+        ("tenant_id", "tenant-b"),
+        ("stream_id", "other-stream"),
+        ("sequence", 2),
+        ("checkpoint_sha256", "c" * 64),
+        ("local_head_sha256", "d" * 64),
+        ("event_count", 2),
+        ("previous_checkpoint_sha256", "e" * 64),
+    ):
+        with pytest.raises(AnchorProtocolError, match="binding mismatch"):
+            validate_anchor_receipt({**accepted, field: changed}, item)
+
+
+def test_receipt_rejects_extra_fields_and_invalid_timestamp():
+    with pytest.raises(AnchorProtocolError, match="fields mismatch"):
+        validate_anchor_receipt({**receipt(), "extra": "no"}, envelope())
+    with pytest.raises(AnchorProtocolError, match="Z suffix"):
+        validate_anchor_receipt(
+            {**receipt(), "anchored_at": "2026-12-25T12:00:01+00:00"},
+            envelope(),
+        )
+
+
+def test_receipt_digest_matches_independent_frozen_vector():
+    assert receipt_digest(receipt()) == (
+        "15d0414202c6827d4c6b1140a931a837cf8b9db0c959231e49051154f280624d"
+    )
+
+
+def test_receipt_ed25519_signature_matches_frozen_vector_and_verifies():
+    seed = bytes(range(32))
+    signature = sign_receipt(receipt(), seed)
+    assert signature.hex() == (
+        "93019afceb50c7445d027a034565410745e030b729623c6f76527fb4fc4e6ea8"
+        "e99da8c461a8345784bf9f541f15a21c3f658d169ced96778baaf51ae9fd350f"
+    )
+    public = bytes.fromhex(
+        "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8"
+    )
+    assert verify_receipt_signature(receipt(), envelope(), signature, public)
+    with pytest.raises(AnchorSignatureError):
+        verify_receipt_signature(
+            {**receipt(), "receipt_id": "substituted"},
+            envelope(), signature, public,
         )
