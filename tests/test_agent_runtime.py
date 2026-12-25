@@ -203,3 +203,35 @@ def test_registry_rejects_sync_handlers_and_duplicate_names():
     registry.register(ToolDefinition("inspect", {"type": "object"}, Capability.READ, handler))
     with pytest.raises(ValueError, match="already registered"):
         registry.register(ToolDefinition("inspect", {"type": "object"}, Capability.READ, handler))
+
+@pytest.mark.asyncio
+async def test_policy_revocation_between_checks_prevents_dispatch(tmp_path):
+    calls = []
+    async def handler(task):
+        calls.append(task)
+    task = make_task()
+    runtime, policy, audit, now = build_runtime(tmp_path, task, handler)
+    decisions = iter([True, False])
+    policy.authorize = lambda **kwargs: next(decisions)
+    result = await runtime.execute(task, actor="u", request_id="r", now=now)
+    assert result["status"] == "blocked"
+    assert not calls
+    assert audit.verify_chain()["valid"] is True
+
+
+@pytest.mark.asyncio
+async def test_denied_request_is_audited_without_task_payload(tmp_path):
+    calls = []
+    async def handler(task):
+        calls.append(task)
+    task = make_task()
+    runtime, _, audit, now = build_runtime(tmp_path, task, handler, allowed=False)
+    with pytest.raises(RuntimeDenied):
+        await runtime.execute(task, actor="u", request_id="r", now=now)
+    with sqlite3.connect(audit.database) as db:
+        events = [json.loads(row[0]) for row in db.execute(
+            "SELECT event_json FROM kee_runtime_audit ORDER BY event_id"
+        )]
+    assert events[-1]["event"] == "tool_denied"
+    assert "input" not in events[-1]
+    assert not calls
