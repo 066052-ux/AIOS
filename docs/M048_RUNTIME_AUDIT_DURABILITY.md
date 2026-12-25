@@ -1,6 +1,6 @@
 # M048 Runtime Audit Store Durability
 
-Status: implementation candidate; awaiting CI and review.
+Status: implementation candidate; initial Python matrix and wheel checks passed on commit `9e0b6753c704eac0676f50712e6a213560cb8bcd`; workflow action upgrade is undergoing a fresh CI run.
 
 ## Implemented controls
 
@@ -25,4 +25,4 @@ Status: implementation candidate; awaiting CI and review.
 
 ## Validation
 
-Automated tests cover legacy migration preservation, future-version rejection, backup/restore, duplicate idempotency preservation, same-path rejection, corrupt-chain append/backup/restore refusal, cancellation audit, oversized handler output and authorization callback failure. GitHub Actions results are pending; no test pass is claimed.
+Automated tests cover legacy migration preservation, future-version rejection, backup/restore, duplicate idempotency preservation, same-path rejection, corrupt-chain append/backup/restore refusal, cancellation audit, oversized handler output and authorization callback failure. Initial CI run `51774681789` passed on Python 3.11, 3.12 and 3.13 with 299 tests per version; wheel build, clean virtual-environment install, pip check and installed-wheel smoke test also passed. A new run is required after upgrading checkout/setup-python actions to Node 24-compatible releases.
