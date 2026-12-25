@@ -141,3 +141,8 @@ This is a local SQLite adapter, not a configured PostgreSQL/Supabase connection.
 ## M030 — Canonical record retrieval adapter
 
 `search_canonical_records(records, query, ...)` validates M028 canonical records and adapts only explicit formula/model expressions into the existing M011 inverted-index registry. Results preserve canonical IDs, provenance, status and SHA-256 fingerprints. Facts and other unsupported types are reported as skipped rather than coerced; conflicted, unknown and deprecated records are excluded, and hypotheses require explicit opt-in. This is lexical/domain retrieval, not semantic embedding search or scientific verification. See `docs/m030-canonical-retrieval.md`.
+
+
+## M031 — Canonical knowledge graph adapter
+
+`build_canonical_knowledge_graph(records, ...)` validates M028 records and maps their explicitly declared relations into the existing M008 graph engine. It preserves canonical node IDs, provenance references and record fingerprints, and exposes report, neighbors, path and conflicts queries. Unsupported relations are reported; missing endpoints and unsafe verified equivalence declarations fail closed. No edges are inferred from text or retrieval similarity, and graph paths do not prove causality or truth. See `docs/m031-canonical-graph.md`.
