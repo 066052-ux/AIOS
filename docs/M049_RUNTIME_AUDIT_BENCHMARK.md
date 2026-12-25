@@ -1,6 +1,6 @@
 # M049 Runtime Audit Scalability Benchmark
 
-Status: baseline harness implemented and executed in GitHub Actions for 1k and 10k events. Results below are tied to the exact workflow run and commit; they are one CI-host observation, not a universal performance claim. The 100k workload and resilience experiments remain outstanding.
+Status: baseline harness implemented and executed in GitHub Actions for 1k and 10k events. Run #448 also passed bounded contention, process-crash, transaction-boundary crash, and backup/restore tampering probes. Results are tied to exact workflow runs and commits; they are CI-host observations, not universal performance claims. The 100k workload, larger contention stress, backup/restore interruption, and independent external trust anchor remain outstanding.
 
 ## Measured baseline
 
@@ -208,3 +208,39 @@ Both child processes exited via SIGKILL (exit code -9). The committed seed event
 | 8 | 200 | 200 | valid, 200 |
 
 All 350 attempts succeeded. This remains a 25-appends-per-process smoke test, not the larger stress acceptance workload.
+
+
+## Run #448: backup/restore tampering and resilience validation
+
+Source: GitHub Actions [run #448](https://github.com/066052-ux/AIOS/actions/runs/51791808084), exact tested head commit `c006cc82894e930361a2d6a5e5f6391590f03a9b`. Python 3.11/3.12/3.13 test, wheel-build, clean-install and smoke-test matrix passed; the M049 benchmark job passed all steps. Environment: CPython 3.12.16, SQLite 3.46.1, Linux x86_64 Azure runner, 4 reported CPUs. Artifact `kee-m049-pr-25-51791808084` (ID `17850463664`; ZIP SHA-256 `22649d992993ae681c58f6d9810ac960ef4ea2c09f2c8a4c7c56c0ad0c3525ac`). The downloaded ZIP was independently hashed and matched the GitHub artifact digest.
+
+| Metric | 1,000 events | 10,000 events |
+|---|---:|---:|
+| Append total duration | 5.043 s | 385.236 s |
+| Append p50 | 3.850 ms | 32.989 ms |
+| Append p95 | 12.790 ms | 78.466 ms |
+| Throughput | 198.298 events/s | 25.958 events/s |
+| SQLite integrity_check | 0.000918 s | 0.009747 s |
+| Isolated hash-chain traversal | 0.005065 s | 0.052599 s |
+| Production verify_chain | 0.005684 s | 0.060654 s |
+| Database size | 434,176 bytes | 4,296,704 bytes |
+
+Both workloads verified the expected event count and chain head. The benchmark-local hash traversal is diagnostic only; production `verify_chain()` remains the authoritative runtime API. These numbers are one hosted-runner observation and should not be interpreted as a controlled comparison against earlier runs.
+
+### Backup/restore and tampering results
+
+The raw `runtime-audit-backup-restore.json` was inspected. All seven cases reported `acceptance_passed: true`:
+- Valid backup/restore round trip: 2 source events and 2 restored events; chain heads matched.
+- Restore rejected after tampering with each of: `event_json`, `previous_sha256`, `event_sha256`, `idempotency_key`, and `hash_version`.
+- For all five rejected restores, the pre-existing target event count and verified chain head were unchanged.
+- Backup creation was refused for a corrupt source.
+
+Artifact integrity: downloaded ZIP SHA-256 exactly matched the GitHub artifact digest above. The probe does not test interruption during online backup/restore, SQLite page-level corruption, power loss, or physical storage failure.
+
+### Bounded contention and crash results
+
+- Multi-process contention: 2/4/8 workers, 350/350 writes succeeded; no worker errors or abnormal exits; fresh-process chains valid at 50/100/200 events. Each worker wrote only 25 events, so this is a smoke test, not the larger stress acceptance workload.
+- Synchronized process-crash boundaries: before append, 0 expected/observed events; after append returned, 1 expected/observed event. Both passed SQLite integrity_check and production `verify_chain()`.
+- Transaction-internal SQL boundaries: before INSERT and after INSERT/before COMMIT both retained exactly the committed seed event; SQLite integrity was `ok`, and production chain verification was valid. The uncommitted row did not survive SIGKILL.
+
+These process-kill probes do not simulate power loss, kernel crash, filesystem failure or physical storage failure. No production append optimization or integrity-policy reduction was introduced. The 100k benchmark, larger contention workload, backup/restore interruption and independent external trust anchor remain outstanding.
