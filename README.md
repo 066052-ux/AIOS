@@ -161,3 +161,8 @@ This is a local SQLite adapter, not a configured PostgreSQL/Supabase connection.
 ## M034 — Knowledge Evolution Run Evaluation
 
 `evaluate_discovery_run(discovery_report, ...)` evaluates M032 discovery outputs together with optional M033 labeled retrieval metrics and specialist-stage reports. It separates missing, failed and qualified stages; reports trace completeness, explicit conflicts, research gaps and run-level fingerprints. Optional append to the M026/M027 SQLite hash-chained ledger requires explicit store, run ID and timestamp. It does not produce a composite intelligence score, rerun stages, resolve conflicts or promote knowledge. See [M034 specification](docs/m034-run-evaluation.md).
+
+
+## M035 — Deterministic Next-Task Planner
+
+`plan_next_tasks(evaluation_report, discovery_report, ...)` converts explicit M034 failures, missing reports, retrieval gaps, provenance issues, evidence conflicts and M032 research gaps into deterministic, fingerprinted proposed tasks. Every task is marked `proposed` and `not_executed`; no tool execution, knowledge mutation or automatic conflict resolution occurs. See [M035 specification](docs/m035-task-planner.md).
