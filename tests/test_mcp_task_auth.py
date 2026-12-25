@@ -98,6 +98,39 @@ def test_authorization_callback_exception_fails_closed(monkeypatch):
     assert store.calls == []
 
 
+@pytest.mark.parametrize("authorization_result", [False, None, 1, "true"])
+def test_malformed_authorization_result_fails_closed(monkeypatch, authorization_result):
+    registered = _registered_tools(monkeypatch)
+    store = Store()
+
+    create_mcp_server(
+        task_store=store,
+        resolve_task_principal=lambda: "alice",
+        authorize_task_read=lambda principal_id, task_id: authorization_result,
+    )
+    with pytest.raises(PermissionError, match="authorization denied"):
+        registered["kee_get_task"]("task-1")
+    assert store.calls == []
+
+
+def test_principal_resolver_exception_fails_closed(monkeypatch):
+    registered = _registered_tools(monkeypatch)
+    store = Store()
+
+    def broken_resolver():
+        raise RuntimeError("sensitive identity provider detail")
+
+    create_mcp_server(
+        task_store=store,
+        resolve_task_principal=broken_resolver,
+        authorize_task_read=lambda principal_id, task_id: True,
+    )
+    with pytest.raises(PermissionError, match="authorization denied") as error:
+        registered["kee_get_task"]("task-1")
+    assert "sensitive identity provider detail" not in str(error.value)
+    assert store.calls == []
+
+
 def test_cross_principal_task_read_is_denied(monkeypatch):
     registered = _registered_tools(monkeypatch)
     store = Store()
