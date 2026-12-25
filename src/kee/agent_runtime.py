@@ -54,6 +54,37 @@ class AuthorizationPolicy(Protocol):
                   capability: Capability, task: dict[str, Any]) -> bool: ...
 
 
+class TaskLifecycleApprovalStore:
+    """Read approved evidence from the trusted append-only task lifecycle store."""
+
+    def __init__(self, task_store: Any):
+        if not callable(getattr(task_store, "get_task", None)):
+            raise TypeError("task_store must expose get_task")
+        self.task_store = task_store
+
+    def get_approval(self, task_id: str) -> dict[str, Any] | None:
+        item = self.task_store.get_task(task_id)
+        if item is None:
+            return None
+        for event in reversed(item.get("events", [])):
+            if event.get("event_type") != "approved":
+                continue
+            payload = event.get("payload", {})
+            if payload.get("approved") is not True:
+                return None
+            return {
+                "task_id": task_id,
+                "approved": True,
+                "approver": payload.get("approver"),
+                "approved_at": payload.get("approved_at", event.get("occurred_at")),
+                "expires_at": payload.get("expires_at"),
+                "policy_version": payload.get("policy_version"),
+                "idempotency_key": payload.get("idempotency_key"),
+                "task_sha256": payload.get("task_sha256"),
+            }
+        return None
+
+
 class ToolRegistry:
     """Explicit allowlist; rejects duplicate names and non-async handlers."""
 
@@ -329,6 +360,7 @@ class AgentRuntime:
 
 __all__ = [
     "AgentRuntime", "ApprovalStore", "AuthorizationPolicy", "Capability",
+    "TaskLifecycleApprovalStore",
     "MAX_RUNTIME_REQUEST_BYTES", "RuntimeDenied", "SQLiteRuntimeAuditStore",
     "ToolDefinition", "ToolRegistry",
 ]
