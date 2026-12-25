@@ -1,6 +1,6 @@
 """Knowledge Evolution Engine minimal runtime."""
 
-__version__ = "0.36.0"
+__version__ = "0.37.0"
 
 from .core import KEEEngine, KEERequest, KEEError, TaskType
 from .knowledge_contract import validate_record, normalize_record, record_fingerprint
@@ -12,6 +12,7 @@ from .canonical_evaluation import evaluate_canonical_retrieval
 from .discovery_evaluation import evaluate_discovery_run
 from .task_planner import plan_next_tasks
 from .task_executor import execute_approved_tasks, task_fingerprint
+from .workflow import run_knowledge_evolution_workflow
 
 __all__ = [
     "KEEEngine", "KEERequest", "KEEError", "TaskType",
@@ -20,4 +21,5 @@ __all__ = [
     "build_canonical_knowledge_graph", "discover_knowledge",
     "evaluate_canonical_retrieval", "evaluate_discovery_run", "plan_next_tasks",
     "execute_approved_tasks", "task_fingerprint",
+    "run_knowledge_evolution_workflow",
 ]
