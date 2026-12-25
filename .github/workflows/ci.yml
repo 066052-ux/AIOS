@@ -8,6 +8,7 @@ on:
       - feat/kee-m052-https-e2e-v2
   pull_request:
     branches:
+      - feat/kee-m052-https-e2e-v3
       - main
       - feat/kee-m052-protocol-primitives
       - docs/kee-m052-remote-anchor-service-contract
