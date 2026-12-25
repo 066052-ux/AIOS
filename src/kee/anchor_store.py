@@ -14,6 +14,7 @@ import sqlite3
 from contextlib import closing
 from typing import Callable, Mapping
 
+from kee.anchor_keys import ProducerKeyRegistryError, StaticProducerKeyRegistry
 from kee.anchor_protocol import (
     AnchorProtocolError,
     AnchorSignatureError,
@@ -44,7 +45,7 @@ class SQLiteAnchorService:
         self,
         database: str | Path,
         *,
-        producer_keys: Mapping[str, bytes],
+        producer_keys: Mapping[str, bytes] | StaticProducerKeyRegistry,
         anchor_key_id: str,
         anchor_private_key: bytes,
         clock: Callable[[], str] | None = None,
@@ -54,7 +55,11 @@ class SQLiteAnchorService:
         if not isinstance(anchor_private_key, bytes) or len(anchor_private_key) != 32:
             raise ValueError("anchor_private_key must be a 32-byte Ed25519 seed")
         self.database = str(database)
-        self.producer_keys = dict(producer_keys)
+        self.producer_keys = (
+            producer_keys
+            if isinstance(producer_keys, StaticProducerKeyRegistry)
+            else dict(producer_keys)
+        )
         self.anchor_key_id = anchor_key_id
         self._anchor_private_key = anchor_private_key
         self._clock = clock or self._utc_now
@@ -116,7 +121,22 @@ class SQLiteAnchorService:
     ) -> dict[str, object]:
         """Verify, accept and durably sign a checkpoint; retries are idempotent."""
         checkpoint = validate_checkpoint_envelope(envelope)
-        producer_key = self.producer_keys.get(checkpoint["key_id"])
+        now = self._clock()
+        if isinstance(self.producer_keys, StaticProducerKeyRegistry):
+            try:
+                producer_key = self.producer_keys.resolve(
+                    tenant_id=checkpoint["tenant_id"],
+                    producer_id=checkpoint["producer_id"],
+                    key_id=checkpoint["key_id"],
+                    at_time=now,
+                )
+            except ProducerKeyRegistryError as exc:
+                raise AnchorAuthenticationError("producer key is not authorized") from exc
+        else:
+            # Compatibility path for existing local integrations. Production
+            # deployments should inject StaticProducerKeyRegistry (or an
+            # equivalent externally administered resolver) for tenant scoping.
+            producer_key = self.producer_keys.get(checkpoint["key_id"])
         if producer_key is None:
             raise AnchorAuthenticationError("unknown producer key_id")
         try:
@@ -128,7 +148,6 @@ class SQLiteAnchorService:
         tenant_id = checkpoint["tenant_id"]
         stream_id = checkpoint["stream_id"]
         sequence = checkpoint["sequence"]
-        now = self._clock()
 
         with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
