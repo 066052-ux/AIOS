@@ -278,6 +278,7 @@ class TaskLifecycleStore:
         return {"task_id": row["task_id"], "task": task, "task_sha256": row["task_sha256"],
                 "state": row["state"], "version": row["version"],
                 "task_digest_version": row["task_digest_version"],
+                "legacy_task_sha256": row["legacy_task_sha256"],
                 "created_at": row["created_at"], "updated_at": row["updated_at"],
                 "events": [{"event_id": e["event_id"], "from_state": e["from_state"],
                             "to_state": e["to_state"], "event_type": e["event_type"],
@@ -377,11 +378,31 @@ class TaskLifecycleStore:
             return {"status": "chain_valid", "event_count": len(item["events"]),
                     "task_sha256": item["task_sha256"], "digest_version": 2}
         if item["task_digest_version"] != 1 or any(
-            event["digest_version"] != 1 for event in item["events"]
+            event["digest_version"] != 1
+            or event["task_sequence"] is not None
+            or event["previous_event_sha256"] is not None
+            for event in item["events"]
         ):
             return {"status": "integrity_failure", "reason": "unsupported_or_mixed_digest_versions"}
+
+        # Strictly validate the original M038 fingerprint format. This is
+        # intentionally _digest(task), not the new domain-separated V2 hash.
+        try:
+            task = item["task"]
+            if not isinstance(task, dict) or task.get("task_id") != task_id:
+                return {"status": "integrity_failure", "reason": "legacy_task_schema_mismatch"}
+            legacy_fingerprint = _digest(task)
+        except (TypeError, ValueError, UnicodeError, RecursionError):
+            return {"status": "integrity_failure", "reason": "legacy_task_payload_invalid"}
+        if (
+            legacy_fingerprint != item["task_sha256"]
+            or legacy_fingerprint != item["legacy_task_sha256"]
+        ):
+            return {"status": "integrity_failure", "reason": "legacy_task_fingerprint_mismatch"}
+
         previous_state = None
-        for event in item["events"]:
+        submitted_count = 0
+        for index, event in enumerate(item["events"]):
             if event["from_state"] != previous_state:
                 return {"status": "integrity_failure", "event_id": event["event_id"],
                         "reason": "event_state_sequence_mismatch"}
@@ -392,8 +413,31 @@ class TaskLifecycleStore:
             if _digest(raw) != event["event_sha256"]:
                 return {"status": "integrity_failure", "event_id": event["event_id"],
                         "reason": "event_fingerprint_mismatch"}
+            if index == 0:
+                if (
+                    event["from_state"] is not None
+                    or event["to_state"] != "proposed"
+                    or event["event_type"] != "submitted"
+                    or event["payload"].get("task_sha256") != legacy_fingerprint
+                ):
+                    return {"status": "integrity_failure", "event_id": event["event_id"],
+                            "reason": "legacy_submission_binding_mismatch"}
+                submitted_count += 1
+            else:
+                if (
+                    event["to_state"] not in _TRANSITIONS.get(event["from_state"], set())
+                    or event["event_type"] != event["to_state"]
+                ):
+                    return {"status": "integrity_failure", "event_id": event["event_id"],
+                            "reason": "invalid_state_transition"}
             previous_state = event["to_state"]
-        if previous_state != item["state"]:
-            return {"status": "integrity_failure", "reason": "current_state_mismatch"}
-        return {"status": "chain_valid", "event_count": len(item["events"]),
-                "task_sha256": item["task_sha256"]}
+
+        if (
+            submitted_count != 1
+            or not item["events"]
+            or previous_state != item["state"]
+            or len(item["events"]) != item["version"]
+        ):
+            return {"status": "integrity_failure", "reason": "legacy_current_state_or_version_mismatch"}
+        return {"status": "legacy_verified", "event_count": len(item["events"]),
+                "task_sha256": item["task_sha256"], "digest_version": 1}
