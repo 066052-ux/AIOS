@@ -372,16 +372,17 @@ def test_migration_boundary_tampering_fails_closed(tmp_path, tamper):
         elif tamper == "missing":
             db.execute("DELETE FROM kee_task_events WHERE event_id=?", (boundary[0],))
         else:
-            with pytest.raises(sqlite3.IntegrityError):
-                db.execute(
-                    "INSERT INTO kee_task_events "
-                    "(task_id, from_state, to_state, event_type, actor, occurred_at, "
-                    "payload_json, event_sha256, digest_version, task_sequence, previous_event_sha256) "
-                    "SELECT task_id, from_state, to_state, event_type, actor, occurred_at, "
-                    "payload_json, ?, 2, task_sequence, previous_event_sha256 "
-                    "FROM kee_task_events WHERE event_id=?",
-                    ("e" * 64, boundary[0]),
-                )
+            # A second boundary at a fresh sequence bypasses the unique sequence
+            # index; the verifier must reject its illegal lifecycle placement.
+            db.execute(
+                "INSERT INTO kee_task_events "
+                "(task_id, from_state, to_state, event_type, actor, occurred_at, "
+                "payload_json, event_sha256, digest_version, task_sequence, previous_event_sha256) "
+                "SELECT task_id, from_state, to_state, event_type, actor, occurred_at, "
+                "payload_json, ?, 2, task_sequence+10, event_sha256 "
+                "FROM kee_task_events WHERE event_id=?",
+                ("e" * 64, boundary[0]),
+            )
     assert store.verify_event_chain("legacy-1")["status"] == "integrity_failure"
 
 
@@ -413,15 +414,20 @@ def test_reordered_legacy_prefix_events_are_detected_after_migration(tmp_path):
 
 
 def test_mixed_v1_v2_interleaving_is_detected_after_migration(tmp_path):
-    store = _migrated_store(tmp_path, transitions=(("proposed", "approved"),))
+    store = _migrated_store(
+        tmp_path,
+        transitions=(("proposed", "approved"), ("approved", "running")),
+    )
     with sqlite3.connect(store.database) as db:
-        boundary_sequence = db.execute(
-            "SELECT task_sequence FROM kee_task_events WHERE task_id='legacy-1' "
-            "AND digest_version=2"
-        ).fetchone()[0]
+        legacy_ids = [row[0] for row in db.execute(
+            "SELECT event_id FROM kee_task_events WHERE task_id='legacy-1' "
+            "AND digest_version=1 ORDER BY event_id"
+        )]
+        # Flip only the middle legacy event to V2, leaving a V1 event after it.
+        # A distinct sequence avoids the partial unique index masking the verifier.
         db.execute(
-            "UPDATE kee_task_events SET digest_version=2, task_sequence=? "
-            "WHERE task_id='legacy-1' AND digest_version=1",
-            (boundary_sequence + 10,),
+            "UPDATE kee_task_events SET digest_version=2, task_sequence=99 "
+            "WHERE event_id=?",
+            (legacy_ids[1],),
         )
     assert store.verify_event_chain("legacy-1")["status"] == "integrity_failure"
