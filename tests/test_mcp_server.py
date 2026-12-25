@@ -76,9 +76,70 @@ def test_task_read_tool_requires_host_injected_store(monkeypatch):
         def get_task(self, task_id):
             return {"task_id": task_id, "state": "proposed"}
 
-    create_mcp_server(task_store=Store())
+    create_mcp_server(task_store=Store(), authorize_task_read=lambda task_id: True)
     assert "kee_get_task" in registered
     assert registered["kee_get_task"]("t-1") == {"task_id": "t-1", "state": "proposed"}
+
+def _fake_mcp_modules(monkeypatch):
+    registered = {}
+
+    class FakeServer:
+        def __init__(self, name):
+            self.name = name
+
+        def tool(self):
+            def register(fn):
+                registered[fn.__name__] = fn
+                return fn
+            return register
+
+    fake_mcp = ModuleType("mcp")
+    fake_server = ModuleType("mcp.server")
+    fake_server.MCPServer = FakeServer
+    fake_mcp.server = fake_server
+    monkeypatch.setitem(sys.modules, "mcp", fake_mcp)
+    monkeypatch.setitem(sys.modules, "mcp.server", fake_server)
+    return registered
+
+
+def test_task_read_tool_is_not_registered_without_host_authorizer(monkeypatch):
+    registered = _fake_mcp_modules(monkeypatch)
+
+    class Store:
+        def get_task(self, task_id):
+            raise AssertionError("store must not be queried")
+
+    create_mcp_server(task_store=Store())
+    assert "kee_get_task" not in registered
+
+
+def test_task_read_denial_happens_before_store_access(monkeypatch):
+    registered = _fake_mcp_modules(monkeypatch)
+
+    class Store:
+        calls = 0
+        def get_task(self, task_id):
+            self.calls += 1
+            return {"task_id": task_id}
+
+    store = Store()
+    create_mcp_server(task_store=store, authorize_task_read=lambda task_id: False)
+    with pytest.raises(PermissionError, match="authorization denied"):
+        registered["kee_get_task"]("t-1")
+    assert store.calls == 0
+
+
+def test_task_read_response_size_is_bounded(monkeypatch):
+    registered = _fake_mcp_modules(monkeypatch)
+
+    class Store:
+        def get_task(self, task_id):
+            return {"task_id": task_id, "payload": "x" * MAX_REQUEST_BYTES}
+
+    create_mcp_server(task_store=Store(), authorize_task_read=lambda task_id: True)
+    with pytest.raises(MCPInputError, match="exceeds"):
+        registered["kee_get_task"]("t-1")
+
 
 def test_plan_tool_returns_plan_only_without_execution(monkeypatch):
     registered = {}
