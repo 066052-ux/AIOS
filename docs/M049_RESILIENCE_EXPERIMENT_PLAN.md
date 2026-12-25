@@ -1,6 +1,6 @@
 # M049 Resilience and Concurrency Experiment Plan
 
-Status: bounded concurrency smoke executed; broader contention, crash-boundary, and backup/restore stress validation remain outstanding. This document distinguishes completed smoke evidence from unexecuted acceptance experiments.
+Status: bounded concurrency smoke and two synchronized process-crash boundary cases executed successfully in Actions run #438; larger contention, transaction-internal crash, and backup/restore interruption/tampering stress validation remain outstanding. This document distinguishes completed smoke evidence from unexecuted acceptance experiments.
 
 ## Goals
 
@@ -103,3 +103,16 @@ GitHub Actions run [#434](https://github.com/066052-ux/AIOS/actions/runs/5178202
 The repository now includes `benchmarks/benchmark_runtime_audit_crash.py`. It uses pipe acknowledgements to kill a child process with SIGKILL at two explicit points: while blocked before its first append, and after `append()` has returned but before process exit. After each kill it reopens the database and checks both SQLite `integrity_check` and production `verify_chain()` against the expected committed-event count.
 
 The CI workflow now runs this harness and uploads `runtime-audit-crash.json`. Until a successful workflow artifact is inspected, the crash probe remains pending. Importantly, this harness does not kill the process inside the SQLite INSERT/COMMIT transaction and does not prove every power-loss or storage-device failure mode. Transaction-internal failpoints and backup/restore interruption experiments remain outstanding.
+
+
+## Executed evidence: run #438 contention and process-crash boundaries
+
+GitHub Actions [run #438](https://github.com/066052-ux/AIOS/actions/runs/51783125440), exact tested code commit `000f2fea7a1905d3c17cd69d4ce008e874a85a38`, completed successfully across Python 3.11/3.12/3.13 and the M049 benchmark job. Artifact: `kee-m049-pr-25-51783125440` (ID `17847728997`; ZIP SHA-256 `b9bdba7cb2d7b700f05dd55f9de74e8580159d63b065aba27617a132de58d074`).
+
+The contention probe passed all 2/4/8-process smoke configurations: 350 attempted writes, 350 successful appends, no worker errors or abnormal exits, and valid fresh-process chain verification at 50/100/200 events. Each process wrote 25 events; larger stress criteria in section A are not yet met.
+
+The process-crash probe passed both implemented boundaries:
+- Before append was allowed to start: expected 0 events, observed 0; SQLite integrity_check `ok`; production chain valid.
+- After append returned and committed, before child exit: expected 1 event, observed 1; SQLite integrity_check `ok`; production chain valid.
+
+The probe uses synchronized pipe acknowledgements and SIGKILL. It does not interrupt execution inside SQLite INSERT/COMMIT, does not simulate power loss/storage failure, and does not cover backup/restore interruption. Those remain explicit gaps. Raw JSON for all three experiments is retained in the run artifact; the append metrics and environment are documented in `docs/M049_RUNTIME_AUDIT_BENCHMARK.md`.
