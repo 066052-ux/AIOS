@@ -92,13 +92,19 @@ def create_mcp_server(
 ):
     """Create an MCPServer; the official SDK is an optional dependency.
 
-    Task reads are registered only when the trusted embedding host injects
-    both a request-scoped principal resolver and an authorization callback.
-    The resolver must return an authenticated principal for the current HTTP
-    request, or an explicitly configured trusted process principal for a
-    local stdio deployment. It must return None for anonymous requests.
-    Never derive identity from tool arguments, MCP metadata, request IDs,
-    client-controlled headers, or shared mutable "current principal" state.
+    HTTP authentication is enabled only when the host supplies both an SDK
+    TokenVerifier and AuthSettings. The SDK verifies each bearer token and
+    exposes its verified AccessToken in request context. If no explicit host
+    resolver is supplied, task reads use AccessToken.subject as principal.
+    For stdio, the host must inject an explicit trusted process principal;
+    SDK access tokens do not exist on stdio or in-memory transports.
+
+    Task reads are registered only when a task store, principal resolver and
+    authorization callback are all present. Never derive identity from tool
+    arguments, MCP metadata, request IDs, client-controlled headers, or shared
+    mutable "current principal" state. The host remains responsible for
+    selecting a real issuer, validating signatures/introspection, audience,
+    expiry and revocation, and defining authorization policy.
     """
     if (token_verifier is None) != (auth is None):
         raise ValueError("token_verifier and auth must be supplied together")
