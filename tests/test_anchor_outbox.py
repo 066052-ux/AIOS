@@ -218,3 +218,16 @@ def test_anchored_item_is_not_submitted_again(tmp_path):
     )
     assert result["state"] == "anchored"
     assert result["attempts"] == 1
+
+
+
+def test_conflict_state_cannot_be_downgraded_to_pending(tmp_path):
+    outbox = SQLiteAnchorOutbox(tmp_path / "local.db")
+    item = envelope()
+    queued = outbox.enqueue(item, signed(item))
+    digest = queued["checkpoint_sha256"]
+    outbox._update_failure(digest, conflict=True, error="receipt signature rejected")
+    outbox._update_failure(digest, conflict=False, error="late transport error")
+    current = outbox.get(digest)
+    assert current["state"] == "anchor_conflict"
+    assert current["last_error"] == "receipt signature rejected"
