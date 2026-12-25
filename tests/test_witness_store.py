@@ -139,14 +139,23 @@ def test_gap_and_lower_sequence_are_rejected(tmp_path):
                       local_head_sha256="b" * 64, event_count=2,
                       created_at="2026-12-25T12:01:00Z")
     second_result = anchored(anchor, second)
-    witness = make_witness(tmp_path / "witness.db")
-    with pytest.raises(WitnessConflictError, match="sequence gap"):
+    witness_path = tmp_path / "witness.db"
+    witness = make_witness(witness_path)
+    with pytest.raises(WitnessConflictError, match="first witnessed receipt must be sequence 1"):
         submit(witness, second, second_result)
+
     submit(witness, first, first_result)
-    fork = envelope(local_head_sha256="c" * 64)
-    fork_result = anchored(make_anchor(tmp_path / "fork.db"), fork)
-    with pytest.raises(WitnessConflictError, match="different anchor receipt"):
-        submit(witness, fork, fork_result)
+    submit(witness, second, second_result)
+
+    # Simulate loss of an old row while the durable monotonic head remains.
+    # A replay of that now-missing lower sequence must not roll the head back.
+    with sqlite3.connect(witness_path) as db:
+        db.execute(
+            "DELETE FROM kee_witness_records WHERE tenant_id=? AND stream_id=? AND sequence=?",
+            ("tenant-a", "audit-main", 1),
+        )
+    with pytest.raises(WitnessConflictError, match="lower sequence"):
+        submit(witness, first, first_result)
 
 
 def test_signer_failure_does_not_persist_record_or_advance_head(tmp_path):
