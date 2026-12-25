@@ -1,0 +1,45 @@
+name: KEE M049 Runtime Audit Benchmark
+
+on:
+  workflow_dispatch:
+    inputs:
+      include_100k:
+        description: "Include the expensive 100,000-event workload"
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install KEE
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install .
+      - name: Run reproducible audit benchmark
+        env:
+          INCLUDE_100K: ${{ inputs.include_100k }}
+        run: |
+          mkdir -p benchmark-results
+          if [ "$INCLUDE_100K" = "true" ]; then
+            python benchmarks/benchmark_runtime_audit.py --sizes 1000 10000 100000 --output benchmark-results/runtime-audit.json
+          else
+            python benchmarks/benchmark_runtime_audit.py --sizes 1000 10000 --output benchmark-results/runtime-audit.json
+          fi
+      - name: Upload raw benchmark result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kee-m049-runtime-audit-${{ github.run_id }}
+          path: benchmark-results/
+          if-no-files-found: warn
+          retention-days: 90

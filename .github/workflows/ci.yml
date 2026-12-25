@@ -58,6 +58,18 @@ jobs:
         run: |
           mkdir -p benchmark-results
           python benchmarks/benchmark_runtime_audit.py --sizes 1000 10000 --output benchmark-results/runtime-audit.json
+      - name: Run bounded multi-process audit contention probe
+        run: |
+          python benchmarks/benchmark_runtime_audit_concurrency.py --workers 2 4 8 --events-per-worker 25 --timeout-seconds 180 --output benchmark-results/runtime-audit-concurrency.json
+      - name: Run synchronized process-crash boundary probe
+        run: |
+          python benchmarks/benchmark_runtime_audit_crash.py --timeout-seconds 30 --output benchmark-results/runtime-audit-crash.json
+      - name: Run transaction-internal crash boundary probe
+        run: |
+          python benchmarks/benchmark_runtime_audit_transaction_crash.py --timeout-seconds 30 --output benchmark-results/runtime-audit-transaction-crash.json
+      - name: Run backup restore tampering probe
+        run: |
+          python benchmarks/benchmark_runtime_audit_backup_restore.py --output benchmark-results/runtime-audit-backup-restore.json
       - name: Upload raw benchmark result
         if: always()
         uses: actions/upload-artifact@v4
