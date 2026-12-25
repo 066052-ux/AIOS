@@ -131,7 +131,7 @@ def task_event_v2_sha256(event: dict[str, Any]) -> str:
     return sha256(_EVENT_DOMAIN + canonical_json(event)).hexdigest()
 
 
-_LEGACY_TRANSCRIPT_DOMAIN = b"KEE:TASK_LEGACY_TRANSCRIPT:V1\\0"
+_LEGACY_TRANSCRIPT_DOMAIN = b"KEE:TASK_LEGACY_TRANSCRIPT:V1\0"
 
 
 def task_legacy_transcript_sha256(
