@@ -93,7 +93,7 @@ def test_successor_requires_valid_predecessor():
 
 
 def test_invalid_unicode_is_rejected():
-    with pytest.raises(AnchorProtocolError, match="Unicode"):
+    with pytest.raises(AnchorProtocolError, match="canonical UTF-8"):
         canonical_json({"bad": chr(0xD800)})
 
 
