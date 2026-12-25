@@ -30,7 +30,7 @@ Release status: NOT RELEASED
 
 ## Release integrity gates
 
-  [ ] M001–M045 inventory reconciled; duplicate or overlapping capabilities documented.
+  [ ] M001–M047 inventory reconciled; duplicate or overlapping capabilities documented.
   [ ] Public API and schema compatibility reviewed.
   [ ] Fresh install and upgrade-from-supported-version migration fixtures pass.
 - [ ] README, CLI help, installation, configuration, examples and migration docs match actual behavior.
@@ -46,8 +46,8 @@ A passing test suite alone is not sufficient to declare V1.0. No release version
 
 Automated gates above are checked only for the recorded CI commit below; human security, deployment and maintainer approval gates remain open.
 
-- Commit: `862817eba225b1fe85bf666fc289a58dff7c4072`
-- GitHub Actions run: `51773564492`
+- Commit: `e18bfd0094f588a4d14439e05caa772a969c8717`
+- GitHub Actions run: `51774102051`
 - Python 3.11: 289 passed; wheel build/install and smoke checks passed.
 - Python 3.12: 289 passed; wheel build/install and smoke checks passed.
 - Python 3.13: 289 passed; wheel build/install and smoke checks passed.
