@@ -5,17 +5,17 @@ Release status: NOT RELEASED
 
 ## Automated gates
 
-  [ ] Python 3.11 CI passes.
-  [ ] Python 3.12 CI passes.
-  [ ] Python 3.13 CI passes.
-  [ ] Full test suite passes on every matrix version.
-  [ ] PEP 517 wheel builds on every matrix version.
-  [ ] Wheel installs into a fresh virtual environment outside the source tree.
-  [ ] Installed wheel CLI, public API, registry data and optional MCP imports pass.
-  [ ] pip check passes for editable and wheel installs.
-  [ ] MCP SDK v2 in memory client/server handshake passes.
-  [ ] SQLite migration, integrity, backup and restore tests pass.
-  [ ] End to end approval, execution, verification and restart/recovery fixture passes.
+  [x] Python 3.11 CI passes.
+  [x] Python 3.12 CI passes.
+  [x] Python 3.13 CI passes.
+  [x] Full test suite passes on every matrix version.
+  [x] PEP 517 wheel builds on every matrix version.
+  [x] Wheel installs into a fresh virtual environment outside the source tree.
+  [x] Installed wheel CLI, public API, registry data and optional MCP imports pass.
+  [x] pip check passes for editable and wheel installs.
+  [x] MCP SDK v2 in memory client/server handshake passes.
+  [x] SQLite migration, integrity, backup and restore tests pass.
+  [x] End to end approval, execution, verification and restart/recovery fixture passes.
 
 ## Security and operations gates
 
@@ -43,6 +43,8 @@ A passing test suite alone is not sufficient to declare V1.0. No release version
 
 
 ## Latest automated evidence
+
+Automated gates above are checked only for the recorded CI commit below; human security, deployment and maintainer approval gates remain open.
 
 - Commit: `862817eba225b1fe85bf666fc289a58dff7c4072`
 - GitHub Actions run: `51773564492`
