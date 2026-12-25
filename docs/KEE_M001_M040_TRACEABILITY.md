@@ -1,7 +1,8 @@
 # KEE M001–M040 Source / Test / Documentation Traceability
 
 Status: repository inventory and name-level traceability, not a line-by-line code review or proof of behavioral correctness.  
-Audited tree: `security/kee-host-boundary-hardening`, based on the integrated M043 + M041/M042/M044/M045 candidate.
+Audited candidate: `feat/kee-m048-runtime-audit-durability` at baseline `a7f413e42044a2dc7c2b29a15a11636ca1610338`, with subsequent documentation-only updates on the same branch.  
+This inventory maps M001–M040 source/test/spec paths; it does not establish assertion coverage or current runtime correctness.
 
 | Milestone | Primary source | Focused test | Specification |
 |---|---|---|---|
