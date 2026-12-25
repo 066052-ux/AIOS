@@ -345,7 +345,10 @@ class TaskLifecycleStore:
                     if event["to_state"] != "proposed":
                         return {"status": "integrity_failure", "event_id": event["event_id"],
                                 "reason": "invalid_submission_state"}
-                elif event["to_state"] not in _TRANSITIONS.get(event["from_state"], set()):
+                elif (
+                    event["to_state"] not in _TRANSITIONS.get(event["from_state"], set())
+                    or event["event_type"] != event["to_state"]
+                ):
                     return {"status": "integrity_failure", "event_id": event["event_id"],
                             "reason": "invalid_state_transition"}
                 raw = {
@@ -373,6 +376,10 @@ class TaskLifecycleStore:
                 return {"status": "integrity_failure", "reason": "current_state_or_version_mismatch"}
             return {"status": "chain_valid", "event_count": len(item["events"]),
                     "task_sha256": item["task_sha256"], "digest_version": 2}
+        if item["task_digest_version"] != 1 or any(
+            event["digest_version"] != 1 for event in item["events"]
+        ):
+            return {"status": "integrity_failure", "reason": "unsupported_or_mixed_digest_versions"}
         previous_state = None
         for event in item["events"]:
             if event["from_state"] != previous_state:
