@@ -7,6 +7,7 @@ on:
       - feat/kee-m052-durable-producer-registry
       - feat/kee-m052-https-e2e-v2
       - feat/kee-m052-https-e2e-v3
+      - feat/kee-m052-failure-hardening
   pull_request:
     branches:
       - feat/kee-m052-failure-hardening
