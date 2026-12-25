@@ -451,7 +451,10 @@ class TaskLifecycleStore:
         except (StrictJSONError, TypeError, ValueError, KeyError, UnicodeError, RecursionError):
             return {"status": "integrity_failure", "reason": "migrated_transcript_verification_failed"}
     def verify_event_chain(self, task_id: str) -> dict[str, Any]:
-        item = self.get_task(task_id)
+        try:
+            item = self.get_task(task_id)
+        except (StrictJSONError, TypeError, ValueError, UnicodeError, RecursionError):
+            return {"status": "integrity_failure", "reason": "stored_json_invalid"}
         if item is None:
             raise KeyError(task_id)
         if any(event["digest_version"] == 2 for event in item["events"]):
