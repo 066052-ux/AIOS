@@ -1,5 +1,6 @@
 
 import asyncio
+import hashlib
 from datetime import datetime, timedelta, timezone
 import json
 import sqlite3
@@ -326,28 +327,88 @@ def test_lifecycle_approval_adapter_rejects_terminal_task_state(tmp_path):
     assert TaskLifecycleApprovalStore(store).get_approval(task["task_id"]) is None
 
 
+def _create_legacy_runtime_audit_database(database):
+    encoded = json.dumps(
+        {"event": "legacy"}, ensure_ascii=False, sort_keys=True,
+        separators=(",", ":"), allow_nan=False
+    )
+    previous = "0" * 64
+    digest = hashlib.sha256((previous + encoded).encode("utf-8")).hexdigest()
+    with sqlite3.connect(database) as db:
+        db.execute("""CREATE TABLE kee_runtime_audit (
+            event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            event_json TEXT NOT NULL,
+            previous_sha256 TEXT NOT NULL,
+            event_sha256 TEXT NOT NULL UNIQUE,
+            idempotency_key TEXT UNIQUE
+        )""")
+        db.execute(
+            "INSERT INTO kee_runtime_audit(event_json, previous_sha256, event_sha256, idempotency_key) "
+            "VALUES (?, ?, ?, ?)", (encoded, previous, digest, "legacy-key")
+        )
+
+
 def test_runtime_audit_migration_preserves_legacy_events(tmp_path):
     database = tmp_path / "legacy-audit.sqlite"
-    store = SQLiteRuntimeAuditStore(database)
-    store.append({"event": "legacy"})
-    with sqlite3.connect(database) as db:
-        db.execute("DROP TABLE kee_runtime_audit_schema_migrations")
+    _create_legacy_runtime_audit_database(database)
     reopened = SQLiteRuntimeAuditStore(database)
     assert reopened.verify_chain()["valid"] is True
     assert reopened.verify_chain()["events_checked"] == 1
     with sqlite3.connect(database) as db:
         versions = db.execute(
-            "SELECT version FROM kee_runtime_audit_schema_migrations"
+            "SELECT version FROM kee_runtime_audit_schema_migrations ORDER BY version"
         ).fetchall()
-    assert versions == [(1,)]
+        legacy_hash_version = db.execute(
+            "SELECT hash_version FROM kee_runtime_audit WHERE event_id=1"
+        ).fetchone()[0]
+    assert versions == [(1,), (2,)]
+    assert legacy_hash_version == 1
+    reopened.append({"event": "new"}, idempotency_key="new-key")
+    with sqlite3.connect(database) as db:
+        new_hash_version = db.execute(
+            "SELECT hash_version FROM kee_runtime_audit WHERE event_id=2"
+        ).fetchone()[0]
+    assert new_hash_version == 2
 
+
+def test_runtime_audit_hash_chain_covers_idempotency_key(tmp_path):
+    database = tmp_path / "audit-key-integrity.sqlite"
+    store = SQLiteRuntimeAuditStore(database)
+    store.append({"event": "started"}, idempotency_key="protected-key")
+    assert store.verify_chain()["valid"] is True
+    with sqlite3.connect(database) as db:
+        db.execute(
+            "UPDATE kee_runtime_audit SET idempotency_key='tampered-key' WHERE event_id=1"
+        )
+    result = store.verify_chain()
+    assert result["valid"] is False
+    assert result["reason"] == "event_hash_mismatch"
+
+
+def test_runtime_audit_restore_migrates_legacy_backup(tmp_path):
+    legacy_path = tmp_path / "legacy-backup.sqlite"
+    _create_legacy_runtime_audit_database(legacy_path)
+    target = SQLiteRuntimeAuditStore(tmp_path / "target.sqlite")
+    target.append({"event": "old-target"})
+    result = target.restore_from(legacy_path)
+    assert result["events"] == 1
+    assert target.verify_chain()["valid"] is True
+    with sqlite3.connect(target.database) as db:
+        versions = db.execute(
+            "SELECT version FROM kee_runtime_audit_schema_migrations ORDER BY version"
+        ).fetchall()
+        hash_version = db.execute(
+            "SELECT hash_version FROM kee_runtime_audit WHERE event_id=1"
+        ).fetchone()[0]
+    assert versions == [(1,), (2,)]
+    assert hash_version == 1
 
 def test_runtime_audit_rejects_future_schema_version(tmp_path):
     database = tmp_path / "future-audit.sqlite"
     store = SQLiteRuntimeAuditStore(database)
     with sqlite3.connect(database) as db:
         db.execute(
-            "UPDATE kee_runtime_audit_schema_migrations SET version=2 WHERE version=1"
+            "UPDATE kee_runtime_audit_schema_migrations SET version=3 WHERE version=2"
         )
     with pytest.raises(RuntimeError, match="newer than supported"):
         SQLiteRuntimeAuditStore(database)
