@@ -324,3 +324,104 @@ def test_actual_m038_schema_upgrades_and_migrates_without_rewriting_history(tmp_
     assert migrated["status"] == "migrated"
     assert raw_legacy_row(store) == original
     assert store.verify_event_chain("legacy-1")["status"] == "migrated_chain_valid"
+
+
+def _migrated_store(tmp_path, *, transitions=()):
+    store = TaskLifecycleStore(tmp_path / "adversarial.db")
+    seed_legacy(store)
+    for index, (old, new) in enumerate(transitions, start=1):
+        store.transition_task(
+            "legacy-1", expected_state=old, new_state=new,
+            actor=f"actor-{index}", occurred_at=f"t{index}", expected_version=index,
+        )
+    store.migrate_legacy_task_to_v2(
+        "legacy-1", actor="migration", occurred_at="migration-time"
+    )
+    return store
+
+
+@pytest.mark.parametrize("tamper", ["state", "version"])
+def test_migrated_task_row_state_and_version_tampering_fails_closed(tmp_path, tamper):
+    store = _migrated_store(tmp_path, transitions=(("proposed", "approved"),))
+    with sqlite3.connect(store.database) as db:
+        if tamper == "state":
+            db.execute("UPDATE kee_tasks SET state='rejected' WHERE task_id='legacy-1'")
+        else:
+            db.execute("UPDATE kee_tasks SET version=version+1 WHERE task_id='legacy-1'")
+    assert store.verify_event_chain("legacy-1")["status"] == "integrity_failure"
+
+
+@pytest.mark.parametrize("tamper", ["payload", "digest", "missing", "duplicate"])
+def test_migration_boundary_tampering_fails_closed(tmp_path, tamper):
+    store = _migrated_store(tmp_path)
+    with sqlite3.connect(store.database) as db:
+        boundary = db.execute(
+            "SELECT event_id, event_sha256, payload_json FROM kee_task_events "
+            "WHERE task_id='legacy-1' AND digest_version=2"
+        ).fetchone()
+        if tamper == "payload":
+            db.execute(
+                "UPDATE kee_task_events SET payload_json=? WHERE event_id=?",
+                ('{"legacy_event_count":999}', boundary[0]),
+            )
+        elif tamper == "digest":
+            db.execute(
+                "UPDATE kee_task_events SET event_sha256=? WHERE event_id=?",
+                ("f" * 64, boundary[0]),
+            )
+        elif tamper == "missing":
+            db.execute("DELETE FROM kee_task_events WHERE event_id=?", (boundary[0],))
+        else:
+            with pytest.raises(sqlite3.IntegrityError):
+                db.execute(
+                    "INSERT INTO kee_task_events "
+                    "(task_id, from_state, to_state, event_type, actor, occurred_at, "
+                    "payload_json, event_sha256, digest_version, task_sequence, previous_event_sha256) "
+                    "SELECT task_id, from_state, to_state, event_type, actor, occurred_at, "
+                    "payload_json, ?, 2, task_sequence, previous_event_sha256 "
+                    "FROM kee_task_events WHERE event_id=?",
+                    ("e" * 64, boundary[0]),
+                )
+    assert store.verify_event_chain("legacy-1")["status"] == "integrity_failure"
+
+
+def test_deleted_legacy_prefix_event_is_detected_after_migration(tmp_path):
+    store = _migrated_store(tmp_path, transitions=(("proposed", "approved"),))
+    with sqlite3.connect(store.database) as db:
+        legacy_id = db.execute(
+            "SELECT event_id FROM kee_task_events WHERE task_id='legacy-1' "
+            "AND digest_version=1 ORDER BY event_id LIMIT 1"
+        ).fetchone()[0]
+        db.execute("DELETE FROM kee_task_events WHERE event_id=?", (legacy_id,))
+    assert store.verify_event_chain("legacy-1")["status"] == "integrity_failure"
+
+
+def test_reordered_legacy_prefix_events_are_detected_after_migration(tmp_path):
+    store = _migrated_store(
+        tmp_path,
+        transitions=(("proposed", "approved"), ("approved", "running")),
+    )
+    with sqlite3.connect(store.database) as db:
+        ids = [row[0] for row in db.execute(
+            "SELECT event_id FROM kee_task_events WHERE task_id='legacy-1' "
+            "AND digest_version=1 ORDER BY event_id"
+        )]
+        db.execute("UPDATE kee_task_events SET event_id=-1 WHERE event_id=?", (ids[0],))
+        db.execute("UPDATE kee_task_events SET event_id=? WHERE event_id=?", (ids[0], ids[1]))
+        db.execute("UPDATE kee_task_events SET event_id=? WHERE event_id=-1", (ids[1],))
+    assert store.verify_event_chain("legacy-1")["status"] == "integrity_failure"
+
+
+def test_mixed_v1_v2_interleaving_is_detected_after_migration(tmp_path):
+    store = _migrated_store(tmp_path, transitions=(("proposed", "approved"),))
+    with sqlite3.connect(store.database) as db:
+        boundary_sequence = db.execute(
+            "SELECT task_sequence FROM kee_task_events WHERE task_id='legacy-1' "
+            "AND digest_version=2"
+        ).fetchone()[0]
+        db.execute(
+            "UPDATE kee_task_events SET digest_version=2, task_sequence=? "
+            "WHERE task_id='legacy-1' AND digest_version=1",
+            (boundary_sequence + 10,),
+        )
+    assert store.verify_event_chain("legacy-1")["status"] == "integrity_failure"
