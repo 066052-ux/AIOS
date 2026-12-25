@@ -116,3 +116,15 @@ The process-crash probe passed both implemented boundaries:
 - After append returned and committed, before child exit: expected 1 event, observed 1; SQLite integrity_check `ok`; production chain valid.
 
 The probe uses synchronized pipe acknowledgements and SIGKILL. It does not interrupt execution inside SQLite INSERT/COMMIT, does not simulate power loss/storage failure, and does not cover backup/restore interruption. Those remain explicit gaps. Raw JSON for all three experiments is retained in the run artifact; the append metrics and environment are documented in `docs/M049_RUNTIME_AUDIT_BENCHMARK.md`.
+
+
+## Repeat validation: GitHub Actions run #440
+
+Run [#440](https://github.com/066052-ux/AIOS/actions/runs/51788765784), exact head `00df7ccfd7c63032895d7acaed465cdc35864ba2`, completed all Python 3.11/3.12/3.13 CI jobs and the M049 benchmark job successfully. Artifact `kee-m049-pr-25-51788765784`, ID `17850496037`, ZIP SHA-256 `1e9eab87a5cb0fdf673ba27e265dbdfcba15fd1ebcec5992c14d9676ba50ab53`.
+
+- Bounded contention: 2/4/8 processes, 350/350 writes successful, no worker errors or abnormal exits; fresh-process verification valid for 50/100/200 events.
+- Process crash boundaries: before append, 0 expected/observed; after append returned, 1 expected/observed. Both passed SQLite integrity_check and production verify_chain.
+- This run repeats only the existing smoke scenarios. It does not satisfy larger concurrency targets, transaction-internal interruption, backup/restore interruption/tampering, or power-loss/storage-failure testing.
+- Append benchmarks completed for 1k/10k only. 100k remains unexecuted.
+
+Detailed measurements are in `docs/M049_RUNTIME_AUDIT_BENCHMARK.md`. No production append path or integrity policy was changed.
