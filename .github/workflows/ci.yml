@@ -64,6 +64,9 @@ jobs:
       - name: Run synchronized process-crash boundary probe
         run: |
           python benchmarks/benchmark_runtime_audit_crash.py --timeout-seconds 30 --output benchmark-results/runtime-audit-crash.json
+      - name: Run transaction-internal crash boundary probe
+        run: |
+          python benchmarks/benchmark_runtime_audit_transaction_crash.py --timeout-seconds 30 --output benchmark-results/runtime-audit-transaction-crash.json
       - name: Upload raw benchmark result
         if: always()
         uses: actions/upload-artifact@v4
