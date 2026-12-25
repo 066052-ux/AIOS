@@ -176,3 +176,8 @@ This is a local SQLite adapter, not a configured PostgreSQL/Supabase connection.
 ## M037 — Unified plan-only workflow
 
 `run_knowledge_evolution_workflow(query, records, ...)` connects M032 discovery, M034 run evaluation and M035 task planning, then emits fingerprinted, approval-gated host execution plans. It is strictly plan-only: it never invokes M036, handlers, external tools, network calls or database writes. Every plan remains proposed and requires host-side permission checks, approval, verification and rollback design. See `docs/m037-unified-workflow.md`.
+
+
+## M038 — Persistent task lifecycle
+
+`TaskLifecycleStore` provides SQLite task persistence, append-only SHA-256 event records, explicit compare-and-set state transitions, idempotent submission and interrupted-task recovery. Recovery marks running tasks `interrupted`; it never automatically resumes external side effects. See `docs/m038-task-lifecycle.md`.
