@@ -324,3 +324,81 @@ def test_lifecycle_approval_adapter_rejects_terminal_task_state(tmp_path):
         actor="reviewer", occurred_at="2026-12-25T00:02:00Z",
     )
     assert TaskLifecycleApprovalStore(store).get_approval(task["task_id"]) is None
+
+
+def test_runtime_audit_migration_preserves_legacy_events(tmp_path):
+    database = tmp_path / "legacy-audit.sqlite"
+    store = SQLiteRuntimeAuditStore(database)
+    store.append({"event": "legacy"})
+    with sqlite3.connect(database) as db:
+        db.execute("DROP TABLE kee_runtime_audit_schema_migrations")
+    reopened = SQLiteRuntimeAuditStore(database)
+    assert reopened.verify_chain()["valid"] is True
+    assert reopened.verify_chain()["events_checked"] == 1
+    with sqlite3.connect(database) as db:
+        versions = db.execute(
+            "SELECT version FROM kee_runtime_audit_schema_migrations"
+        ).fetchall()
+    assert versions == [(1,)]
+
+
+def test_runtime_audit_rejects_future_schema_version(tmp_path):
+    database = tmp_path / "future-audit.sqlite"
+    store = SQLiteRuntimeAuditStore(database)
+    with sqlite3.connect(database) as db:
+        db.execute(
+            "UPDATE kee_runtime_audit_schema_migrations SET version=2 WHERE version=1"
+        )
+    with pytest.raises(RuntimeError, match="newer than supported"):
+        SQLiteRuntimeAuditStore(database)
+
+
+def test_runtime_audit_backup_restore_preserves_chain_and_idempotency(tmp_path):
+    source = SQLiteRuntimeAuditStore(tmp_path / "source-audit.sqlite")
+    source.append({"event": "started"}, idempotency_key="once")
+    source.append({"event": "completed"})
+    backup_path = tmp_path / "backup" / "audit.sqlite"
+    backup_result = source.backup_to(backup_path)
+    assert backup_result["events"] == 2
+
+    target = SQLiteRuntimeAuditStore(tmp_path / "target-audit.sqlite")
+    target.append({"event": "old-target"})
+    restored = target.restore_from(backup_path)
+    assert restored["events"] == 2
+    assert target.verify_chain()["valid"] is True
+    with pytest.raises(RuntimeDenied, match="duplicate"):
+        target.append({"event": "duplicate"}, idempotency_key="once")
+
+
+def test_runtime_audit_backup_restore_reject_same_path(tmp_path):
+    database = tmp_path / "audit.sqlite"
+    store = SQLiteRuntimeAuditStore(database)
+    with pytest.raises(ValueError, match="differ"):
+        store.backup_to(database)
+    with pytest.raises(ValueError, match="differ"):
+        store.restore_from(database)
+
+
+def test_runtime_audit_refuses_to_extend_corrupt_chain(tmp_path):
+    database = tmp_path / "corrupt-audit.sqlite"
+    store = SQLiteRuntimeAuditStore(database)
+    store.append({"event": "first"})
+    with sqlite3.connect(database) as db:
+        db.execute("UPDATE kee_runtime_audit SET event_json='{}' WHERE event_id=1")
+    with pytest.raises(RuntimeDenied, match="corrupt"):
+        store.append({"event": "second"})
+    with pytest.raises(RuntimeDenied, match="corrupt"):
+        store.backup_to(tmp_path / "bad-backup.sqlite")
+
+
+def test_runtime_audit_refuses_corrupt_restore_source(tmp_path):
+    source_path = tmp_path / "corrupt-source.sqlite"
+    source = SQLiteRuntimeAuditStore(source_path)
+    source.append({"event": "one"})
+    with sqlite3.connect(source_path) as db:
+        db.execute("UPDATE kee_runtime_audit SET event_json='{}' WHERE event_id=1")
+    target = SQLiteRuntimeAuditStore(tmp_path / "target.sqlite")
+    target.append({"event": "keep"})
+    with pytest.raises(RuntimeDenied, match="corrupt"):
+        target.restore_from(source_path)
+    assert target.verify_chain()["events_checked"] == 1
