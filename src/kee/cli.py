@@ -21,6 +21,7 @@ from .evidence_quality import assess_evidence_quality
 from .evidence_reconciliation import reconcile_evidence
 from .evidence_calibration import calibrate_source_performance
 from .evidence_fusion import analyze_evidence_fusion
+from .knowledge_monitor import monitor_knowledge_updates
 from .registry import KnowledgeRegistry
 from .validation import validate_formula
 from .orchestrator import run_pipeline
@@ -56,6 +57,7 @@ def main() -> int:
     parser.add_argument("--reconcile-evidence", help="JSON object with previous_records and current_records snapshots")
     parser.add_argument("--calibrate-evidence", help="JSON object with independently adjudicated_records and optional calibration policy")
     parser.add_argument("--fuse-evidence", help="JSON object with explicit claims and evidence intervals")
+    parser.add_argument("--monitor-knowledge", help="JSON object with knowledge records and previous/current evidence snapshots")
     args = parser.parse_args()
     try:
         if args.pipeline is not None:
@@ -176,6 +178,17 @@ def main() -> int:
                 as_of=payload.get("as_of"),
                 freshness_days_by_domain=payload.get("freshness_days_by_domain"),
                 source_priority=payload.get("source_priority"))
+        if args.monitor_knowledge:
+            payload = json.loads(args.monitor_knowledge)
+            if not isinstance(payload, dict):
+                raise ValueError("--monitor-knowledge must be a JSON object")
+            required = ("knowledge_records", "previous_evidence", "current_evidence")
+            if any(key not in payload for key in required):
+                raise ValueError("--monitor-knowledge requires knowledge_records, previous_evidence and current_evidence")
+            output["knowledge_monitor"] = monitor_knowledge_updates(
+                payload["knowledge_records"], payload["previous_evidence"], payload["current_evidence"],
+                as_of=payload.get("as_of"),
+                freshness_days_by_domain=payload.get("freshness_days_by_domain"))
         if args.fuse_evidence:
             payload = json.loads(args.fuse_evidence)
             if not isinstance(payload, dict) or "claims" not in payload or "evidence" not in payload:
