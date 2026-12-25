@@ -74,3 +74,57 @@ The same run executed the new multi-process contention smoke probe with producti
 No worker errors or abnormal exits were recorded. These are small smoke workloads (25 appends per process), not the larger contention acceptance workload. Raw JSON SHA-256: concurrency `e0bd77f72477f80e912e83326597fe1d3594bb01a9810a68a6ab88b779406e64`; append benchmark `23e848be40eccd4a152685e01004a288eb75aa4e4f17473986f41023873c8242`.
 
 The CI run #434 completed successfully across Python 3.11/3.12/3.13 and the M049 benchmark job. The crash-boundary probe has since been added to CI but has not yet produced a result.
+
+
+## Run #438: repeatability, contention and process-crash boundaries
+
+Source: GitHub Actions run [#438](https://github.com/066052-ux/AIOS/actions/runs/51783125440), exact head commit `000f2fea7a1905d3c17cd69d4ce008e874a85a38`, artifact `kee-m049-pr-25-51783125440` (artifact ID `17847728997`; ZIP SHA-256 `b9bdba7cb2d7b700f05dd55f9de74e8580159d63b065aba27617a132de58d074`). Completed 2026-12-25. Environment: CPython 3.12.16, SQLite 3.46.1, Linux x86_64 (Azure runner), 4 reported CPUs. Python 3.11/3.12/3.13 test, wheel-build, clean-install and smoke-test matrix passed; the M049 benchmark job passed.
+
+### Repeatability measurements
+
+| Metric | 1,000 events | 10,000 events |
+|---|---:|---:|
+| Append total duration | 4.503 s | 374.664 s |
+| Append p50 | 4.438 ms | 37.646 ms |
+| Append p95 | 7.529 ms | 71.066 ms |
+| Throughput | 222.059 events/s | 26.691 events/s |
+| SQLite integrity_check | 0.000917 s | 0.010504 s |
+| Isolated hash-chain traversal | 0.006154 s | 0.063231 s |
+| Production verify_chain | 0.006815 s | 0.073254 s |
+| Database size | 434,176 bytes | 4,296,704 bytes |
+
+The run verified all expected events and the chain head at both sizes. This is another hosted-runner observation; do not interpret differences from #430/#434 as a controlled regression or improvement.
+
+### Multi-process contention smoke
+
+The synchronized spawn-based probe used independent processes against one file-backed SQLite database per configuration, retained production integrity/hash verification on every append, used no automatic retries, and verified the chain from a fresh connection afterward.
+
+| Writers | Attempts | Successful | p50 | p95 | Throughput | Chain |
+|---:|---:|---:|---:|---:|---:|---|
+| 2 | 50 | 50 | 1.100 ms | 1.714 ms | 262.204/s | valid, 50 |
+| 4 | 100 | 100 | 1.339 ms | 2.278 ms | 298.796/s | valid, 100 |
+| 8 | 200 | 200 | 1.778 ms | 5.260 ms | 254.309/s | valid, 200 |
+
+All 350 attempted writes succeeded; no worker errors or abnormal exits were recorded. This remains a bounded smoke workload (25 appends per process), not large-scale stress or a guarantee for arbitrary contention.
+
+### Synchronized process-crash boundary probe
+
+The harness used pipe acknowledgements and SIGKILL against a spawned child, then reopened the database and ran SQLite `PRAGMA integrity_check` plus production `verify_chain()`.
+
+| Kill boundary | Expected events | Observed events | SQLite integrity | Chain |
+|---|---:|---:|---|---|
+| Before append is allowed to start | 0 | 0 | ok | valid |
+| After append returned (commit complete), before child exit | 1 | 1 | ok | valid |
+
+Both scenarios passed. This demonstrates recovery at these two explicitly synchronized process boundaries only. It does **not** kill inside SQLite INSERT/COMMIT, simulate power loss or storage failure, or validate transaction-internal crash behavior. No transaction-level failpoint is installed.
+
+### Remaining M049 work
+
+- Execute a 100k baseline on a controlled runner.
+- Expand multi-process contention to materially larger per-worker workloads and stress lock/busy behavior.
+- Add test-only transaction-internal interruption/failpoint coverage without shipping an enabled production failpoint.
+- Exercise backup/restore interruption, source/target tampering, and concurrent-writer quiescence.
+- Evaluate an independently protected external head anchor; a same-database checkpoint is not a security anchor.
+- Compare any optimization against the same environment/workload while preserving full verification.
+
+The raw run #438 artifact contains append, concurrency and crash JSON. Artifact ZIP SHA-256 is recorded above. No production optimization or integrity-policy reduction is introduced.
