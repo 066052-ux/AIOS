@@ -33,7 +33,7 @@ def checkpoint():
 
 
 def make_evidence(tmp_path, witness_id, seed, receipt, envelope):
-    anchor_signature = receipt["signature"]
+    anchor_signature = receipt["signature_hex"]
     store = SQLiteWitnessStore(
         tmp_path / f"{witness_id}.db", witness_id=witness_id,
         signer=Ed25519WitnessSigner(key_id=f"{witness_id}-key", private_key=seed),
