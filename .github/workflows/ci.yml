@@ -24,6 +24,7 @@ on:
       - feat/kee-m052-hosted-signer-adapter
       - docs/kee-m052-witness-contract
       - feat/kee-m052-witness-reference-engine
+      - feat/kee-m052-witness-quorum-verifier
 
 jobs:
   test:
