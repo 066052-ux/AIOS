@@ -12,11 +12,11 @@ import re
 from typing import Any, Mapping
 
 PROTOCOL = "kee.anchor.checkpoint.v1"
-CHECKPOINT_DOMAIN = b"KEE:ANCHOR:CHECKPOINT:V1\\0"
-RECEIPT_DOMAIN = b"KEE:ANCHOR:RECEIPT:V1\\0"
+CHECKPOINT_DOMAIN = b"KEE:ANCHOR:CHECKPOINT:V1\0"
+RECEIPT_DOMAIN = b"KEE:ANCHOR:RECEIPT:V1\0"
 SIGNATURE_ALGORITHM = "Ed25519"
-_DIGEST_RE = re.compile(r"[0-9a-f]{64}\\Z")
-_TIMESTAMP_RE = re.compile(r"\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,6})?Z\\Z")
+_DIGEST_RE = re.compile(r"[0-9a-f]{64}\Z")
+_TIMESTAMP_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z\Z")
 _REQUIRED_ENVELOPE_FIELDS = frozenset({
     "protocol", "tenant_id", "stream_id", "sequence",
     "previous_checkpoint_sha256", "local_head_sha256", "event_count",
