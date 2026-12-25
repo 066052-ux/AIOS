@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import multiprocessing
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 import queue
@@ -9,20 +10,21 @@ import ssl
 
 import pytest
 from cryptography import x509
-from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.x509.oid import NameOID
 
-from kee.anchor_http import HTTPSAnchorSubmitter
+from kee.anchor_http import AnchorTransportError, HTTPSAnchorSubmitter
 from kee.anchor_keys import ProducerKeyRecord
 from kee.anchor_protocol import (
     PROTOCOL,
+    checkpoint_digest,
     sign_checkpoint,
     verify_receipt_signature,
 )
 from kee.anchor_server import AnchorPrincipal, create_anchor_http_server
-from kee.anchor_signer import Ed25519SeedSigner
-from kee.anchor_store import SQLiteAnchorService
+from kee.anchor_signer import CallbackAnchorSigner, Ed25519SeedSigner
+from kee.anchor_store import AnchorConflictError, SQLiteAnchorService
 from kee.producer_registry import SQLiteProducerKeyRegistry
 
 
