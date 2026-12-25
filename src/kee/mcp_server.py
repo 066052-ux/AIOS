@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from dataclasses import asdict
 import json
-from typing import Any
+from typing import Any, Callable
 
 from .api import API_VERSION, execute_request
 from .registry import KnowledgeRegistry
@@ -54,11 +54,13 @@ def create_mcp_server(
     *,
     registry: KnowledgeRegistry | None = None,
     task_store: Any | None = None,
+    authorize_task_read: Callable[[str], bool] | None = None,
 ):
     """Create an MCPServer; the official SDK is an optional dependency.
 
-    task_store is dependency-injected by the trusted host. No database path is
-    accepted from an MCP caller.
+    task_store and authorize_task_read are dependency-injected by the trusted
+    host. Task reads are not exposed unless an explicit host authorization
+    callback is provided. No database path is accepted from an MCP caller.
     """
     try:
         from mcp.server import MCPServer
@@ -98,6 +100,7 @@ def create_mcp_server(
         clean_domains = _validate_domains(domains)
         if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 20:
             raise MCPInputError("limit must be an integer from 1 to 20")
+        _check_size({"query": clean_query, "domains": clean_domains, "limit": limit})
         report = catalog.search_report(clean_query, domains=clean_domains, limit=limit)
         return asdict(report)
 
@@ -120,20 +123,25 @@ def create_mcp_server(
             raise MCPInputError("limit must be an integer from 1 to 20")
         if not isinstance(max_tasks, int) or isinstance(max_tasks, bool) or not 0 <= max_tasks <= 50:
             raise MCPInputError("max_tasks must be an integer from 0 to 50")
-        _check_size({"query": clean_query, "records": records, "domains": clean_domains})
+        _check_size({"query": clean_query, "records": records, "domains": clean_domains,
+                     "limit": limit, "max_tasks": max_tasks})
         return run_knowledge_evolution_workflow(
             clean_query, records, domains=clean_domains, limit=limit, max_tasks=max_tasks
         )
 
-    if task_store is not None:
+    if task_store is not None and callable(authorize_task_read):
         @server.tool()
         def kee_get_task(task_id: str) -> dict[str, Any]:
             """Read a task and its audit events from the host-injected task store."""
             if not isinstance(task_id, str) or not task_id.strip() or len(task_id) > 200:
                 raise MCPInputError("task_id must be a non-empty string of at most 200 characters")
-            item = task_store.get_task(task_id.strip())
+            clean_task_id = task_id.strip()
+            if authorize_task_read(clean_task_id) is not True:
+                raise PermissionError("host authorization denied")
+            item = task_store.get_task(clean_task_id)
             if item is None:
                 return {"status": "not_found", "task_id": task_id.strip()}
+            _check_size(item)
             return item
 
     return server
