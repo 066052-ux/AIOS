@@ -400,6 +400,8 @@ class TaskLifecycleStore:
                 if event["task_sequence"] is not None or event["previous_event_sha256"] is not None:
                     raise ValueError("legacy event has V2 linkage")
                 payload = strict_json_loads(event["payload_json"])
+                if not isinstance(payload, dict):
+                    raise ValueError("legacy event payload must be an object")
                 raw = {"task_id": task_id, "from_state": event["from_state"], "to_state": event["to_state"],
                        "event_type": event["event_type"], "actor": event["actor"], "occurred_at": event["occurred_at"], "payload": payload}
                 if _digest(raw) != event["event_sha256"] or event["from_state"] != previous_state:
