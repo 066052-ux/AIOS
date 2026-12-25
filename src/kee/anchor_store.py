@@ -20,7 +20,6 @@ from kee.anchor_protocol import (
     AnchorSignatureError,
     checkpoint_digest,
     receipt_digest,
-    sign_receipt,
     validate_checkpoint_envelope,
     verify_checkpoint_signature,
 )
