@@ -178,3 +178,15 @@ The raw result reports `acceptance_passed: true` for the valid backup/restore ro
 ### Remaining limits
 
 Run #448 does not test backup/restore interruption, physical SQLite page corruption, power loss, kernel crash, filesystem failure or physical storage failure. The 100k benchmark, larger contention stress, concurrent backup with active writers, and independent external head anchoring remain outstanding. A checkpoint inside the same SQLite file is not an independent trust anchor.
+
+
+## Run #450: repeat validation of contention, crash and backup/restore probes
+
+GitHub Actions [run #450](https://github.com/066052-ux/AIOS/actions/runs/51792821346), exact tested head `37b37995f51c5f045bda07fa0f55ad0228193b47`, completed successfully. Python 3.11/3.12/3.13 test, wheel-build, clean-install and smoke-test jobs passed, as did all M049 benchmark steps. Artifact `kee-m049-pr-25-51792821346` (ID `17851507607`; ZIP SHA-256 `493f89aaa5447e13d484a7085d97f701b2aaa7f55462b332ca766b565b198d67`); downloaded ZIP hash matched the GitHub artifact digest.
+
+- Contention: 2/4/8 processes; 350/350 writes succeeded; no worker errors or abnormal exits; fresh-process chain verification valid at 50/100/200 events. Each process wrote 25 events only; larger stress targets remain unmet.
+- Synchronized process crash: before append expected/observed 0; after append returned expected/observed 1. Both passed SQLite integrity_check and production `verify_chain()`.
+- Transaction-internal SQL boundaries: before INSERT and after INSERT/before COMMIT each retained exactly the committed seed event; SQLite integrity and production chain verification passed.
+- Backup/restore: valid 2-event round trip; tampering of `event_json`, `previous_sha256`, `event_sha256`, `idempotency_key`, and `hash_version` was rejected; every rejected restore left the pre-existing target unchanged; corrupt-source backup was refused.
+
+The process-kill probes do not simulate power loss, kernel crash, filesystem failure or physical storage failure. Backup/restore interruption, concurrent-writer backup semantics, physical page corruption, larger contention stress, and independently protected external anchoring remain outstanding. A same-database checkpoint is not an independent trust anchor.
