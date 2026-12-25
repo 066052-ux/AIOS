@@ -137,3 +137,18 @@ Added `benchmarks/benchmark_runtime_audit_transaction_crash.py` and wired it int
 - Before `COMMIT`, after SQLite has executed the INSERT statement: expected uncommitted row is rolled back and the seeded one-event prefix remains intact.
 
 Each case reopens the database and checks SQLite `PRAGMA integrity_check`, production `verify_chain()`, and exact event count. No production runtime failpoint or production code modification is introduced. This is a test-only SQL-boundary crash simulation; it does not simulate power loss, kernel crash, filesystem failure, or physical storage failure. Results remain pending until a successful Actions run and raw artifact are inspected.
+
+
+## Executed evidence: transaction-boundary crash probe, run #445
+
+GitHub Actions [run #445](https://github.com/066052-ux/AIOS/actions/runs/51789797711), exact tested head `76de4b9a6fe2023211271c657c4a733547ac2e6e`, completed successfully. Python 3.11/3.12/3.13 CI matrix and the M049 benchmark job passed. Artifact `kee-m049-pr-25-51789797711` (ID `17850087524`; ZIP SHA-256 `82f2cb1815275bff104e0dbe8bec714efe65062b5762f384e3643af6cb679cc0`); the downloaded artifact hash matched this digest.
+
+The raw transaction crash result was inspected:
+- Before INSERT: expected 1 committed seed event, observed 1; SQLite integrity_check `ok`; production `verify_chain()` valid.
+- After INSERT statement but before COMMIT: expected 1 committed seed event, observed 1; SQLite integrity_check `ok`; production `verify_chain()` valid.
+
+Both child processes were terminated by SIGKILL at the instrumented SQL statement boundary. The test demonstrates rollback of the uncommitted insert and preservation of the committed prefix under these two simulated process-termination points. It is not a power-loss, kernel-crash, filesystem-failure or physical-storage durability test.
+
+The same run repeated the bounded 2/4/8-process contention smoke: 350/350 writes succeeded, no abnormal process exits, and fresh-process chain verification was valid at 50/100/200 events. This remains a smoke test (25 events per process), not the larger concurrency acceptance workload.
+
+Run #445 also repeated 1k/10k append measurements; detailed values and environment are recorded in `docs/M049_RUNTIME_AUDIT_BENCHMARK.md`. 100k, larger concurrency stress, backup/restore interruption and tampering experiments, and an independently protected external head anchor remain outstanding.
