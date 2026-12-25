@@ -108,7 +108,10 @@ def test_plan_tool_returns_plan_only_without_execution(monkeypatch):
     )
     assert result["execution"]["status"] == "not_executed"
     assert result["execution"]["handler_invocations"] == 0
-    assert result["execution_plans"] == []
+    assert result["execution_plans"]
+    assert all(plan["execution_mode"] == "plan_only" for plan in result["execution_plans"])
+    assert all(plan["status"] == "proposed" for plan in result["execution_plans"])
+    assert all(plan["approval_required"] is True for plan in result["execution_plans"])
 
 @pytest.fixture
 def anyio_backend():
