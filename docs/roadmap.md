@@ -71,7 +71,8 @@
 - [ ] Profile end-to-end latency and cost on a fixed representative workload.
 - [ ] Add optional LLM and external-search provider adapters with explicit provenance contracts.
 - [ ] Optimize only measured bottlenecks.
-- [x] Add Python 3.11/3.12/3.13 CI matrix, wheel build/install and clean-environment smoke tests.\n- [ ] Publish versioned V1.0 release after all manual/security/deployment gates and explicit approval.
+- [x] Add Python 3.11/3.12/3.13 CI matrix, wheel build/install and clean-environment smoke tests.
+- [ ] Publish versioned V1.0 release after all manual/security/deployment gates and explicit approval.
 
 ## Release gates
 A phase is complete only when implementation is runnable, automated tests pass, acceptance criteria pass, limitations are documented, and artifacts are reproducible.
