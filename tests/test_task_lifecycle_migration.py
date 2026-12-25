@@ -146,3 +146,16 @@ def test_migration_rolls_back_task_update_when_boundary_insert_fails(tmp_path, m
     assert row[0] == 1
     assert row[1] == _digest(legacy_task())
     assert count == 0
+
+def test_malformed_persisted_legacy_payload_fails_closed(tmp_path):
+    store = TaskLifecycleStore(tmp_path / "legacy.db")
+    seed_legacy(store)
+    store.migrate_legacy_task_to_v2(
+        "legacy-1", actor="migration", occurred_at="2026-12-25T00:00:00Z"
+    )
+    with sqlite3.connect(store.database) as db:
+        db.execute(
+            "UPDATE kee_task_events SET payload_json=? WHERE task_id=? AND digest_version=1",
+            ("{malformed", "legacy-1"),
+        )
+    assert store.verify_event_chain("legacy-1")["status"] == "integrity_failure"
