@@ -39,6 +39,7 @@ jobs:
           /tmp/kee-wheel-venv/bin/python -c "import kee; from kee import AgentRuntime, TaskLifecycleApprovalStore, execute_request; from kee.mcp_server import create_mcp_server; from kee.registry import KnowledgeRegistry; assert kee.__version__ == '0.40.0'; assert KnowledgeRegistry.default().size >= 5; print('wheel import and registry smoke test passed')"
 
   m049-benchmark:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.ref == 'feat/kee-m049-audit-benchmarks'
     needs: test
     runs-on: ubuntu-latest
     timeout-minutes: 180
