@@ -51,6 +51,7 @@
 - [x] Add evidence-driven knowledge revalidation monitoring with snapshot fingerprints and human-reviewed lifecycle triggers (M024).
 - [x] Add incremental impact propagation through explicit knowledge dependencies, topological review ordering and cycle detection (M025).
 - [x] Add hash-chained inference run records, integrity verification and auditable conclusion/provenance comparison (M026).
+- [x] Add transactional SQLite persistence for inference runs and immutable knowledge/evidence snapshots, with schema versioning and integrity verification (M027).
 
 ## Phase 5 — Integrations and optimization
 - [ ] Expose stable APIs for ChatGPT/Codex/AI Agents.
