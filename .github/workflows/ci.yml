@@ -14,6 +14,7 @@ on:
       - feat/kee-m052-anchor-signer-abstraction
       - feat/kee-m052-durable-producer-registry
       - feat/kee-m052-hosted-signer-adapter
+      - feat/kee-m052-https-e2e
 
 jobs:
   test:
