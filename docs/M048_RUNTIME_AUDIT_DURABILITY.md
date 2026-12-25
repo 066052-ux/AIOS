@@ -1,6 +1,6 @@
 # M048 Runtime Audit Store Durability
 
-Status: implementation candidate; initial Python matrix and wheel checks passed on commit `9e0b6753c704eac0676f50712e6a213560cb8bcd`; workflow action upgrade is undergoing a fresh CI run.
+Status: implementation candidate; latest CI run `51775828610` passed on commit `a7f413e42044a2dc7c2b29a15a11636ca1610338` across Python 3.11, 3.12 and 3.13.
 
 ## Implemented controls
 
@@ -26,4 +26,4 @@ Status: implementation candidate; initial Python matrix and wheel checks passed 
 
 ## Validation
 
-Automated tests cover legacy migration preservation, legacy backup restore, future-version rejection, idempotency-key tampering detection and malformed-key rejection, backup/restore, duplicate idempotency preservation, same-path rejection, corrupt-chain append/backup/restore refusal, cancellation audit, oversized handler output and authorization callback failure. Initial CI run `51774681789` passed on Python 3.11, 3.12 and 3.13 with 299 tests per version; wheel build, clean virtual-environment install, pip check and installed-wheel smoke test also passed. The workflow now uses Node 24-compatible `actions/checkout@v7` and `actions/setup-python@v7`; the follow-up CI run is pending.
+Automated tests cover legacy migration preservation, legacy backup restore, future-version rejection, idempotency-key tampering detection and malformed-key rejection, backup/restore, duplicate idempotency preservation, same-path rejection, corrupt-chain append/backup/restore refusal, cancellation audit, oversized handler output and authorization callback failure. Latest CI run `51775828610` passed on Python 3.11, 3.12 and 3.13 with 305 tests per version. Each matrix job also built the wheel, installed it into a clean virtual environment, passed `pip check`, and passed the installed-wheel import/registry smoke test. Workflow uses Node 24-compatible `actions/checkout@v7` and `actions/setup-python@v7`.
