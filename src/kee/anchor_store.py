@@ -55,6 +55,11 @@ class SQLiteAnchorService:
         if not isinstance(anchor_private_key, bytes) or len(anchor_private_key) != 32:
             raise ValueError("anchor_private_key must be a 32-byte Ed25519 seed")
         self.database = str(database)
+        if self.database == ":memory:":
+            raise ValueError(
+                "SQLiteAnchorService requires a file-backed database; "
+                "separate connections cannot share a plain :memory: database"
+            )
         self.producer_keys = (
             producer_keys
             if isinstance(producer_keys, StaticProducerKeyRegistry)
