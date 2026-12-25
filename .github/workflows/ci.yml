@@ -22,6 +22,7 @@ on:
       - feat/kee-m052-durable-producer-registry
       - feat/kee-m052-hosted-signer-adapter
       - docs/kee-m052-witness-contract
+      - feat/kee-m052-witness-reference-engine
 
 jobs:
   test:
