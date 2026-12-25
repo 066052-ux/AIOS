@@ -88,3 +88,7 @@ Separate observed facts from hypotheses. Do not claim durability beyond the test
 - Do not accept a same-database checkpoint as independent tamper protection.
 - Do not add silent retry loops that obscure failure behavior.
 - Do not describe cancellation of an external handler as proof that its side effect was rolled back.
+
+
+## Implemented bounded probe harness
+The repository now includes `benchmarks/benchmark_runtime_audit_concurrency.py`. The PR benchmark job runs a small 2/4/8-process smoke workload (25 events per process) and uploads its JSON alongside the append benchmark. This is a CI smoke workload, not a substitute for the larger 100/1,000/5,000-event-per-process experiments described above. Results must be inspected before claiming the concurrency acceptance criteria are met.
