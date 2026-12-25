@@ -127,3 +127,16 @@ def test_registry_rejects_key_tuple_that_does_not_match_record():
         StaticProducerKeyRegistry({
             ("tenant-b", "producer-a", "key-1"): record()
         })
+
+
+
+def test_registry_snapshot_cannot_be_mutated_after_construction():
+    source = {("tenant-a", "producer-a", "key-1"): record()}
+    registry = StaticProducerKeyRegistry(source)
+    source.clear()
+    assert registry.resolve(
+        tenant_id="tenant-a", producer_id="producer-a",
+        key_id="key-1", at_time="2026-12-25T00:00:00Z",
+    ) == public(bytes(range(32)))
+    with pytest.raises(TypeError):
+        registry._records[("tenant-b", "producer-a", "key-1")] = record(tenant="tenant-b")
