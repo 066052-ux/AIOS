@@ -54,6 +54,7 @@
 - [x] Add transactional SQLite persistence for inference runs and immutable knowledge/evidence snapshots, with schema versioning and integrity verification (M027).\n- [x] Add a dependency-free canonical knowledge-record contract with deterministic normalization, validation and SHA-256 fingerprints (M028).\n- [x] Connect canonical records to immutable SQLite knowledge snapshots with validation-before-write, duplicate-ID rejection and record-level integrity fingerprints (M029).
 - [x] Adapt canonical records into the existing indexed formula/model retrieval engine, preserving IDs, status, provenance and fingerprints while excluding unsupported or unsafe states (M030).
 - [x] Connect canonical records and explicitly declared relations to the existing auditable knowledge graph, with conflict/path/neighbor queries and conservative status mapping (M031).
+- [x] Add a unified canonical-record discovery entry point combining problem structuring, M030 retrieval, M031 declared graph inspection, conflict/gap reporting and deterministic provenance trace (M032).
 
 ## Phase 5 — Integrations and optimization
 - [ ] Expose stable APIs for ChatGPT/Codex/AI Agents.
