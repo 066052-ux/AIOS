@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -31,7 +32,7 @@ class SQLiteKnowledgeStore:
         return connection
 
     def _initialize(self) -> None:
-        with self._connect() as db:
+        with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
             db.execute("""CREATE TABLE IF NOT EXISTS kee_schema_migrations (
                 version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)""")
@@ -57,7 +58,7 @@ class SQLiteKnowledgeStore:
 
     def append_run(self, **run: Any) -> dict[str, Any]:
         """Append one run under a write lock; duplicate IDs and invalid chain state fail closed."""
-        with self._connect() as db:
+        with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
             rows = db.execute("SELECT entry_json FROM kee_inference_runs ORDER BY sequence").fetchall()
             entries = [json.loads(row["entry_json"]) for row in rows]
@@ -73,7 +74,7 @@ class SQLiteKnowledgeStore:
             return entry
 
     def list_runs(self) -> list[dict[str, Any]]:
-        with self._connect() as db:
+        with closing(self._connect()) as db:
             rows = db.execute("SELECT entry_json FROM kee_inference_runs ORDER BY sequence").fetchall()
         return [json.loads(row["entry_json"]) for row in rows]
 
@@ -95,7 +96,7 @@ class SQLiteKnowledgeStore:
             raise ValueError("recorded_at must be a non-empty string")
         encoded = _canonical(content)
         digest = _hash(content)
-        with self._connect() as db:
+        with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
             db.execute(
                 "INSERT INTO kee_snapshots(snapshot_id, snapshot_type, content_json, content_sha256, recorded_at) VALUES (?, ?, ?, ?, ?)",
@@ -105,7 +106,7 @@ class SQLiteKnowledgeStore:
                 "recorded_at": recorded_at}
 
     def get_snapshot(self, snapshot_id: str) -> dict[str, Any] | None:
-        with self._connect() as db:
+        with closing(self._connect()) as db:
             row = db.execute("SELECT * FROM kee_snapshots WHERE snapshot_id = ?", (snapshot_id,)).fetchone()
         if row is None:
             return None
@@ -116,7 +117,7 @@ class SQLiteKnowledgeStore:
                 "recorded_at": row["recorded_at"]}
 
     def counts(self) -> dict[str, int]:
-        with self._connect() as db:
+        with closing(self._connect()) as db:
             runs = db.execute("SELECT COUNT(*) FROM kee_inference_runs").fetchone()[0]
             snapshots = db.execute("SELECT COUNT(*) FROM kee_snapshots").fetchone()[0]
         return {"inference_runs": runs, "snapshots": snapshots}
