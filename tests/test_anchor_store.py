@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+import sqlite3
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -203,17 +204,18 @@ def test_concurrent_conflicting_genesis_has_exactly_one_winner(tmp_path):
     assert store.get_head("tenant-a", "audit-main")["last_sequence"] == 1
 
 
-def test_signing_failure_rolls_back_head_and_receipt_writes(tmp_path, monkeypatch):
-    import kee.anchor_store as anchor_store
-
-    store = service(tmp_path / "anchor.db")
+def test_receipt_insert_failure_rolls_back_preceding_head_write(tmp_path):
+    path = tmp_path / "anchor.db"
+    store = service(path)
     item = make_envelope()
+    with sqlite3.connect(path) as db:
+        db.execute(
+            """CREATE TRIGGER reject_receipt_insert
+               BEFORE INSERT ON kee_anchor_receipts
+               BEGIN SELECT RAISE(ABORT, 'simulated receipt persistence failure'); END"""
+        )
 
-    def fail_signing(*args, **kwargs):
-        raise RuntimeError("simulated signing failure")
-
-    monkeypatch.setattr(anchor_store, "sign_receipt", fail_signing)
-    with pytest.raises(RuntimeError, match="simulated"):
+    with pytest.raises(sqlite3.IntegrityError, match="simulated receipt persistence failure"):
         store.submit_checkpoint(item, signed(item))
     assert store.get_head("tenant-a", "audit-main") is None
     assert store.get_receipt("tenant-a", "audit-main", 1) is None
