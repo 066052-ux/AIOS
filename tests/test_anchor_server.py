@@ -265,4 +265,36 @@ def test_server_rejects_dot_segments_in_stream_routes():
     with RunningServer() as server:
         status, _ = request(server, "GET", "/v1/streams/%2e%2e/head")
         assert status == 400
-\n
+
+
+def test_server_fails_closed_when_tenant_authorizer_raises():
+    class RaisingAuthorizer:
+        def authorize(self, *_args):
+            raise RuntimeError("policy backend unavailable")
+
+    server = create_anchor_http_server(
+        ("127.0.0.1", 0),
+        store=FakeStore(),
+        authenticator=FakeAuthenticator(),
+        authorizer=RaisingAuthorizer(),
+    )
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    running = type("ServerHandle", (), {"port": server.server_address[1]})()
+    try:
+        status, _ = request(running, "GET", "/v1/streams/audit-main/head")
+        assert status == 403
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=3)
+
+
+def test_server_rejects_encoded_slash_and_backslash_stream_ids():
+    with RunningServer() as server:
+        for path in (
+            "/v1/streams/audit%2fmain/head",
+            "/v1/streams/audit%5cmain/head",
+        ):
+            status, _ = request(server, "GET", path)
+            assert status == 400
