@@ -74,7 +74,51 @@ class TaskLifecycleStore:
                 occurred_at TEXT NOT NULL,
                 payload_json TEXT NOT NULL,
                 event_sha256 TEXT NOT NULL UNIQUE)""")
+            self._apply_m051_schema_migrations(db)
             db.commit()
+
+    @staticmethod
+    def _apply_m051_schema_migrations(db: sqlite3.Connection) -> None:
+        """Apply additive, ordered M051 schema migrations without rewriting history."""
+        db.execute("""CREATE TABLE IF NOT EXISTS kee_schema_migrations (
+            version INTEGER PRIMARY KEY,
+            name TEXT NOT NULL,
+            checksum TEXT NOT NULL,
+            applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )""")
+        migration = {
+            "version": 1,
+            "name": "m051_event_digest_version_and_linkage_columns",
+            "checksum": "sha256:kee-m051-v1-additive-event-columns-2026-12-25",
+        }
+        applied = db.execute(
+            "SELECT name, checksum FROM kee_schema_migrations WHERE version=?",
+            (migration["version"],),
+        ).fetchone()
+        if applied is not None:
+            if applied["name"] != migration["name"] or applied["checksum"] != migration["checksum"]:
+                raise RuntimeError("M051 schema migration ledger checksum mismatch")
+            return
+
+        columns = {row["name"] for row in db.execute("PRAGMA table_info(kee_task_events)")}
+        additions = (
+            ("digest_version", "INTEGER NOT NULL DEFAULT 1"),
+            ("task_sequence", "INTEGER"),
+            ("previous_event_sha256", "TEXT"),
+        )
+        for column, declaration in additions:
+            if column not in columns:
+                db.execute(f"ALTER TABLE kee_task_events ADD COLUMN {column} {declaration}")
+
+        # Legacy rows stay explicitly v1; no historical sequence or predecessor is fabricated.
+        db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS
+            idx_kee_task_events_v2_task_sequence
+            ON kee_task_events(task_id, task_sequence)
+            WHERE digest_version = 2""")
+        db.execute(
+            "INSERT INTO kee_schema_migrations(version, name, checksum) VALUES (?, ?, ?)",
+            (migration["version"], migration["name"], migration["checksum"]),
+        )
 
     def submit_task(self, task: dict[str, Any], *, actor: str, occurred_at: str) -> dict[str, Any]:
         if not isinstance(task, dict) or not isinstance(task.get("task_id"), str) or not task["task_id"].strip():
