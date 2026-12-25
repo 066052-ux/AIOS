@@ -230,6 +230,12 @@ class SQLiteRuntimeAuditStore:
         return {"valid": True, "events_checked": len(rows), "head_sha256": previous_hash}
 
     def append(self, event: dict[str, Any], *, idempotency_key: str | None = None) -> dict[str, Any]:
+        if idempotency_key is not None and (
+            not isinstance(idempotency_key, str)
+            or not idempotency_key.strip()
+            or len(idempotency_key) > 256
+        ):
+            raise ValueError("idempotency_key must be a non-empty string of at most 256 characters")
         encoded = self._canonical(event)
         with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
