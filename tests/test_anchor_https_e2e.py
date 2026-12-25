@@ -237,3 +237,50 @@ def test_https_client_rejects_certificate_hostname_mismatch(tmp_path, tls_materi
             submitter.submit_checkpoint(_envelope(), sign_checkpoint(_envelope(), PRODUCER_SEED))
     finally:
         process.close()
+
+
+def test_concurrent_conflicting_checkpoints_have_one_remote_winner(tmp_path, tls_material):
+    cert, key = tls_material
+    database = tmp_path / "concurrent-anchor.db"
+    process = RunningAnchorProcess(database, cert, key)
+    submitter = _submitter(process.endpoint, cert)
+    candidates = [
+        _envelope(local_head_sha256="b" * 64),
+        _envelope(local_head_sha256="c" * 64),
+    ]
+
+    def submit(item):
+        try:
+            return submitter.submit_checkpoint(item, sign_checkpoint(item, PRODUCER_SEED))
+        except AnchorConflictError:
+            return "conflict"
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes = list(pool.map(submit, candidates))
+        assert sum(item == "conflict" for item in outcomes) == 1
+        accepted = [item for item in outcomes if item != "conflict"]
+        assert len(accepted) == 1
+        assert accepted[0]["status"] == "anchored"
+        winning_envelope = next(
+            item for item in candidates
+            if checkpoint_digest(item) == accepted[0]["receipt"]["checkpoint_sha256"]
+        )
+        assert verify_receipt_signature(
+            accepted[0]["receipt"],
+            winning_envelope,
+            bytes.fromhex(accepted[0]["signature_hex"]),
+            ANCHOR_PUBLIC,
+        )
+    finally:
+        process.close()
+
+    registry = SQLiteProducerKeyRegistry(str(database) + ".producer-keys.db")
+    reopened = SQLiteAnchorService(
+        database,
+        producer_keys=registry,
+        anchor_key_id="anchor-key-1",
+        anchor_signer=Ed25519SeedSigner(key_id="anchor-key-1", private_key=ANCHOR_SEED),
+        clock=lambda: "2026-12-26T00:00:01Z",
+    )
+    assert reopened.get_head("tenant-a", "process-e2e")["last_sequence"] == 1
