@@ -11,6 +11,7 @@ on:
       - docs/kee-m052-threat-model
       - feat/kee-m052-witness-reference-engine
       - feat/kee-m052-witness-quorum-verifier
+      - feat/kee-m052-witness-gossip-runtime
   pull_request:
     branches:
       - feat/kee-m052-failure-hardening
@@ -25,6 +26,7 @@ on:
       - docs/kee-m052-witness-contract
       - feat/kee-m052-witness-reference-engine
       - feat/kee-m052-witness-quorum-verifier
+      - feat/kee-m052-witness-gossip-runtime
 
 jobs:
   test:
