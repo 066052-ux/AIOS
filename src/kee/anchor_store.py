@@ -14,7 +14,7 @@ import sqlite3
 from contextlib import closing
 from typing import Callable, Mapping
 
-from kee.anchor_keys import ProducerKeyRecord, ProducerKeyRegistryError, ProducerKeyResolver, StaticProducerKeyRegistry
+from kee.anchor_keys import ProducerKeyRegistryError, ProducerKeyResolver
 from kee.anchor_protocol import (
     AnchorProtocolError,
     AnchorSignatureError,
@@ -155,8 +155,7 @@ class SQLiteAnchorService:
                 raise AnchorAuthenticationError("producer key is not authorized") from exc
         else:
             # Compatibility path for existing local integrations. Production
-            # deployments should inject StaticProducerKeyRegistry (or an
-            # equivalent externally administered resolver) for tenant scoping.
+            # deployments must inject a tenant-scoped ProducerKeyResolver.
             producer_key = self.producer_keys.get(checkpoint["key_id"])
         if producer_key is None:
             raise AnchorAuthenticationError("unknown producer key_id")
