@@ -3,7 +3,7 @@ from kee.discovery_engine import discover_knowledge
 
 def _record(rid, expression="F = m * a", status="provisional", relations=None):
     return {
-        "id": rid, "type": "formula", "content": {"expression": expression},
+        "id": rid, "type": "formula", "content": {"expression": expression, "keywords": ["Newton", "force", "acceleration"]},
         "status": status,
         "provenance": [{"source_id": "src-" + rid, "claim_or_support": "source record"}],
         "created_at": "2026-12-25T00:00:00Z", "schema_version": "1.0",
