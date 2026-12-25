@@ -284,3 +284,28 @@ def test_concurrent_conflicting_checkpoints_have_one_remote_winner(tmp_path, tls
         clock=lambda: "2026-12-26T00:00:01Z",
     )
     assert reopened.get_head("tenant-a", "process-e2e")["last_sequence"] == 1
+
+
+def test_signer_failure_returns_503_without_advancing_remote_head(tmp_path, tls_material):
+    cert, key = tls_material
+    database = tmp_path / "signer-failure-anchor.db"
+    process = RunningAnchorProcess(database, cert, key, signer_unavailable=True)
+    item = _envelope()
+    try:
+        with pytest.raises(AnchorTransportError, match="503"):
+            _submitter(process.endpoint, cert).submit_checkpoint(
+                item, sign_checkpoint(item, PRODUCER_SEED)
+            )
+    finally:
+        process.close()
+
+    registry = SQLiteProducerKeyRegistry(str(database) + ".producer-keys.db")
+    reopened = SQLiteAnchorService(
+        database,
+        producer_keys=registry,
+        anchor_key_id="anchor-key-1",
+        anchor_signer=Ed25519SeedSigner(key_id="anchor-key-1", private_key=ANCHOR_SEED),
+        clock=lambda: "2026-12-26T00:00:01Z",
+    )
+    assert reopened.get_head("tenant-a", "process-e2e") is None
+    assert reopened.get_receipt("tenant-a", "process-e2e", 1) is None
