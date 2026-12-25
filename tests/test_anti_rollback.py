@@ -21,6 +21,7 @@ from kee.anti_rollback import (
     sign_manifest,
     validate_manifest,
     verify_merkle_inclusion,
+    verify_manifest_entries,
     verify_scope_matches_entries,
     verify_signed_manifest,
 )
@@ -203,3 +204,46 @@ def test_recovery_classification_preserves_equivocation_and_pending_states():
         recovered_entries=[], external_entries=[], manifest_epoch=1,
         verifier_high_water=None, inclusion_proof_valid=False,
     )["classification"] == "external_durability_unproven"
+
+
+
+def test_manifest_verifies_exact_entries_root_scope_and_count():
+    entries = [entry(), entry(stream="stream-b")]
+    item = make_manifest(entries)
+    assert verify_manifest_entries(item, entries)
+    changed = [dict(entries[0], checkpoint_sha256="9" * 64), entries[1]]
+    assert not verify_manifest_entries(item, changed)
+    assert not verify_manifest_entries(item, entries[:1])
+    out_of_scope = [entries[0], entry(tenant="tenant-b", stream="outside")]
+    assert not verify_manifest_entries(item, out_of_scope)
+
+
+def test_recovery_detects_anchor_rollback_even_when_witness_sequence_matches():
+    expected = entry(sequence=4, witness=3, peer=3)
+    restored = dict(expected, anchor_sequence=3, checkpoint_sha256="9" * 64,
+                    anchor_receipt_sha256="8" * 64)
+    result = classify_recovery(
+        recovered_entries=[restored], external_entries=[expected], manifest_epoch=2,
+        verifier_high_water={"epoch": 2, "manifest_sha256": "a" * 64},
+    )
+    assert result["classification"] == "rollback_detected"
+
+
+def test_recovery_detects_peer_observation_rollback():
+    expected = entry(sequence=4, witness=3, peer=5)
+    restored = dict(expected, peer_head_sequence=4, peer_head_sha256="8" * 64)
+    result = classify_recovery(
+        recovered_entries=[restored], external_entries=[expected], manifest_epoch=2,
+        verifier_high_water={"epoch": 2, "manifest_sha256": "a" * 64},
+    )
+    assert result["classification"] == "rollback_detected"
+
+
+def test_recovery_detects_observation_ledger_equivocation():
+    expected = entry(sequence=4, witness=3, peer=3)
+    restored = dict(expected, observation_ledger_sha256="9" * 64)
+    result = classify_recovery(
+        recovered_entries=[restored], external_entries=[expected], manifest_epoch=2,
+        verifier_high_water={"epoch": 2, "manifest_sha256": "a" * 64},
+    )
+    assert result["classification"] == "checkpoint_equivocation"
