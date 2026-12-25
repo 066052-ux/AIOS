@@ -13,7 +13,7 @@ def test_execute_request_returns_versioned_response():
     assert response["api_version"] == API_VERSION
     assert response["request_id"] == "req-001"
     assert response["status"] == "completed"
-    assert response["result"]["task_type"] == "LEARNING"
+    assert response["result"]["task_type"] == "ANSWER"
 
 
 @pytest.mark.parametrize("invalid_envelope", [
