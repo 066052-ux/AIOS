@@ -123,7 +123,6 @@ def verify_witness_quorum(
             record.get("tenant_id") != tenant_id
             or record.get("stream_id") != stream_id
             or record.get("sequence") != sequence
-            or record.get("anchor_receipt_sha256") != anchor_receipt_sha256
         ):
             raise WitnessQuorumError("witness acknowledgement scope or receipt binding mismatch")
         if not isinstance(signature_hex, str) or len(signature_hex) != 128:
@@ -151,6 +150,8 @@ def verify_witness_quorum(
 
     if len(receipt_digests) > 1:
         raise WitnessQuorumConflictError("witnesses disagree on anchor receipt at the same stream position")
+    if receipt_digests and receipt_digests != {anchor_receipt_sha256}:
+        raise WitnessQuorumError("witness acknowledgement does not bind the expected anchor receipt")
     if len(accepted) < policy.threshold:
         raise WitnessQuorumError(
             f"quorum not reached: required {policy.threshold}, verified {len(accepted)}"
