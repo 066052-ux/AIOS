@@ -62,9 +62,9 @@ def monitor_knowledge_updates(
         freshness_days_by_domain=freshness_days_by_domain,
     )
     current_by_id = {x["evidence_id"]: x for x in current_evidence}
-    changed_ids = set(reconciliation["added"]) | set(reconciliation["changed"])
-    removed_ids = set(reconciliation["removed"])
-    stale_ids = {x["evidence_id"] for x in reconciliation["stale"]}
+    changed_ids = set(reconciliation["changes"]["added"]) | set(reconciliation["changes"]["changed"])
+    removed_ids = set(reconciliation["changes"]["removed"])
+    stale_ids = {x["evidence_id"] for x in reconciliation["freshness_reviews"]}
     conflicts = {x["claim_id"]: x for x in reconciliation["conflicts"]}
 
     events = []
