@@ -14,6 +14,7 @@ from .registry import KnowledgeRegistry
 from .workflow import run_knowledge_evolution_workflow
 
 MAX_REQUEST_BYTES = 64 * 1024
+MAX_RESPONSE_BYTES = 64 * 1024
 MAX_QUERY_CHARS = 8_000
 MAX_DOMAINS = 20
 MAX_RECORDS = 100
@@ -23,6 +24,10 @@ class MCPInputError(ValueError):
     """Raised when an MCP request exceeds the adapter's bounded contract."""
 
 
+class MCPResponseError(RuntimeError):
+    """Raised when a tool result exceeds the adapter's response contract."""
+
+
 def _check_size(value: Any) -> None:
     try:
         encoded = json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8")
@@ -30,6 +35,16 @@ def _check_size(value: Any) -> None:
         raise MCPInputError("input must be JSON-compatible") from exc
     if len(encoded) > MAX_REQUEST_BYTES:
         raise MCPInputError(f"request exceeds {MAX_REQUEST_BYTES} bytes")
+
+
+def _check_response_size(value: Any) -> None:
+    """Reject oversized JSON results without truncating provenance or audit data."""
+    try:
+        encoded = json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    except (TypeError, ValueError) as exc:
+        raise MCPResponseError("tool response is not JSON-compatible") from exc
+    if len(encoded) > MAX_RESPONSE_BYTES:
+        raise MCPResponseError(f"tool response exceeds {MAX_RESPONSE_BYTES} bytes")
 
 
 def _validate_query(query: str) -> str:
@@ -85,11 +100,13 @@ def create_mcp_server(
             "retrieval": {"enabled": bool(retrieval), "limit": 5},
         }
         _check_size(payload)
-        return execute_request({
+        result = execute_request({
             "api_version": API_VERSION,
             "request_id": "mcp-local",
             "payload": payload,
         }, registry=catalog)
+        _check_response_size(result)
+        return result
 
     @server.tool()
     def kee_search_knowledge(
@@ -101,8 +118,9 @@ def create_mcp_server(
         if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 20:
             raise MCPInputError("limit must be an integer from 1 to 20")
         _check_size({"query": clean_query, "domains": clean_domains, "limit": limit})
-        report = catalog.search_report(clean_query, domains=clean_domains, limit=limit)
-        return asdict(report)
+        report = asdict(catalog.search_report(clean_query, domains=clean_domains, limit=limit))
+        _check_response_size(report)
+        return report
 
     @server.tool()
     def kee_plan_tasks(
@@ -125,9 +143,11 @@ def create_mcp_server(
             raise MCPInputError("max_tasks must be an integer from 0 to 50")
         _check_size({"query": clean_query, "records": records, "domains": clean_domains,
                      "limit": limit, "max_tasks": max_tasks})
-        return run_knowledge_evolution_workflow(
+        result = run_knowledge_evolution_workflow(
             clean_query, records, domains=clean_domains, limit=limit, max_tasks=max_tasks
         )
+        _check_response_size(result)
+        return result
 
     if task_store is not None and callable(authorize_task_read):
         @server.tool()
@@ -141,7 +161,7 @@ def create_mcp_server(
             item = task_store.get_task(clean_task_id)
             if item is None:
                 return {"status": "not_found", "task_id": task_id.strip()}
-            _check_size(item)
+            _check_response_size(item)
             return item
 
     return server
@@ -153,6 +173,6 @@ def main() -> None:
 
 
 __all__ = [
-    "MCPInputError", "MAX_REQUEST_BYTES", "MAX_QUERY_CHARS",
+    "MCPInputError", "MCPResponseError", "MAX_REQUEST_BYTES", "MAX_RESPONSE_BYTES", "MAX_QUERY_CHARS",
     "create_mcp_server", "main",
 ]
