@@ -166,3 +166,8 @@ This is a local SQLite adapter, not a configured PostgreSQL/Supabase connection.
 ## M035 — Deterministic Next-Task Planner
 
 `plan_next_tasks(evaluation_report, discovery_report, ...)` converts explicit M034 failures, missing reports, retrieval gaps, provenance issues, evidence conflicts and M032 research gaps into deterministic, fingerprinted proposed tasks. Every task is marked `proposed` and `not_executed`; no tool execution, knowledge mutation or automatic conflict resolution occurs. See [M035 specification](docs/m035-task-planner.md).
+
+
+## M036 — Approval-Gated Task Execution
+
+`execute_approved_tasks(tasks, approvals, handlers, ...)` dispatches only unchanged proposed tasks with explicit fingerprint-bound approval and a registered host handler. Missing or mismatched approvals and unregistered actions are blocked; duplicate IDs are rejected, execution limits defer excess tasks, and handler failures are recorded without automatic retry. The module never executes task text or shell commands and does not mutate task or knowledge status. See [M036 specification](docs/m036-task-executor.md).
