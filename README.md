@@ -151,3 +151,8 @@ This is a local SQLite adapter, not a configured PostgreSQL/Supabase connection.
 ## M032 — Unified Knowledge Discovery Engine
 
 `discover_knowledge(query, records, ...)` is the canonical-record end-to-end entry point. It structures the question, reuses M030 canonical formula/model retrieval and M031 explicit knowledge-graph inspection, then returns related declared edges, conflicts, research gaps and a deterministic provenance trace. It is offline, stateless and limited to caller-supplied records; it does not infer relationships, invent evidence, execute expressions or promote knowledge to verified. See [M032 specification](docs/m032-unified-discovery-engine.md).
+
+
+## M033 — Canonical Retrieval Quality Evaluation
+
+`evaluate_canonical_retrieval(records, cases, ...)` measures canonical retrieval against explicit relevance labels using Precision@k, Recall@k, MRR, NDCG@k, hit rate, empty-result rate and per-domain diagnostics. Reports include reproducible SHA-256 fingerprints. It does not infer labels, tune ranking weights or treat scores as probabilities. See [M033 specification](docs/m033-retrieval-quality-evaluation.md).
