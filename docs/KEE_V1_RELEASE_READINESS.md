@@ -5,34 +5,34 @@ Release status: NOT RELEASED
 
 ## Automated gates
 
-- [ ] Python 3.11 CI passes.
-- [ ] Python 3.12 CI passes.
-- [ ] Python 3.13 CI passes.
-- [ ] Full test suite passes on every matrix version.
-- [ ] PEP 517 wheel builds on every matrix version.
-- [ ] Wheel installs into a fresh virtual environment outside the source tree.
-- [ ] Installed-wheel CLI, public API, registry data and optional MCP imports pass.
-- [ ] pip check passes for editable and wheel installs.
-- [ ] MCP SDK v2 in-memory client/server handshake passes.
-- [ ] SQLite migration, integrity, backup and restore tests pass.
-- [ ] End-to-end approval, execution, verification and restart/recovery fixture passes.
+  [ ] Python 3.11 CI passes.
+  [ ] Python 3.12 CI passes.
+  [ ] Python 3.13 CI passes.
+  [ ] Full test suite passes on every matrix version.
+  [ ] PEP 517 wheel builds on every matrix version.
+  [ ] Wheel installs into a fresh virtual environment outside the source tree.
+  [ ] Installed wheel CLI, public API, registry data and optional MCP imports pass.
+  [ ] pip check passes for editable and wheel installs.
+  [ ] MCP SDK v2 in memory client/server handshake passes.
+  [ ] SQLite migration, integrity, backup and restore tests pass.
+  [ ] End to end approval, execution, verification and restart/recovery fixture passes.
 
 ## Security and operations gates
 
-- [ ] Threat model reviewed for MCP and host runtime boundaries.
-- [ ] Host authentication, authorization policy, approval-store protection and credential handling documented.
-- [ ] Default-deny, tool allowlist, immutable approval fingerprint, expiry, policy version and idempotency checks verified.
-- [ ] Audit retention, backup, restore, access control and tamper-detection limitations documented.
-- [ ] External handlers provide explicit timeout/cancellation/compensation guarantees.
-- [ ] No arbitrary code, shell, unrestricted SQL or URL fetch exposed.
-- [ ] No automatic knowledge promotion or task resumption.
-- [ ] Live deployment connectivity is tested separately before claiming ChatGPT/plugin integration.
+  [ ] Threat model reviewed for MCP and host runtime boundaries.
+  [ ] Host authentication, authorization policy, approval store protection and credential handling documented.
+  [ ] Default deny, tool allowlist, immutable approval fingerprint, expiry, policy version and idempotency checks verified.
+  [ ] Audit retention, backup, restore, access control and tamper detection limitations documented.
+  [ ] External handlers provide explicit timeout/cancellation/compensation guarantees.
+  [ ] No arbitrary code, shell, unrestricted SQL or URL fetch exposed.
+  [ ] No automatic knowledge promotion or task resumption.
+  [ ] Live deployment connectivity is tested separately before claiming ChatGPT/plugin integration.
 
 ## Release integrity gates
 
-- [ ] M001–M045 inventory reconciled; duplicate or overlapping capabilities documented.
-- [ ] Public API and schema compatibility reviewed.
-- [ ] Fresh-install and upgrade-from-supported-version migration fixtures pass.
+  [ ] M001–M045 inventory reconciled; duplicate or overlapping capabilities documented.
+  [ ] Public API and schema compatibility reviewed.
+  [ ] Fresh install and upgrade-from-supported-version migration fixtures pass.
 - [ ] README, CLI help, installation, configuration, examples and migration docs match actual behavior.
 - [ ] Performance claims include reproducible baseline, environment, dataset and repetitions.
 - [ ] Final CI evidence and commit SHA recorded.
@@ -40,3 +40,14 @@ Release status: NOT RELEASED
 - [ ] Only after all applicable gates pass: update version, build artifacts, tag and publish V1.0.
 
 A passing test suite alone is not sufficient to declare V1.0. No release version or tag is changed by this checklist.
+
+
+## Latest automated evidence
+
+- Commit: `862817eba225b1fe85bf666fc289a58dff7c4072`
+- GitHub Actions run: `51773564492`
+- Python 3.11: 289 passed; wheel build/install and smoke checks passed.
+- Python 3.12: 289 passed; wheel build/install and smoke checks passed.
+- Python 3.13: 289 passed; wheel build/install and smoke checks passed.
+
+These results do not close the remaining human security review, full M001–M040 traceability, deployment validation or explicit release-approval gates.
