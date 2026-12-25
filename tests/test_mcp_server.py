@@ -79,7 +79,8 @@ def test_task_read_tool_requires_host_injected_store(monkeypatch):
         def get_task(self, task_id):
             return {"task_id": task_id, "state": "proposed"}
 
-    create_mcp_server(task_store=Store(), resolve_task_principal=lambda: "test-host",\n                      authorize_task_read=lambda principal_id, task_id: True)
+    create_mcp_server(task_store=Store(), resolve_task_principal=lambda: "test-host",
+                      authorize_task_read=lambda principal_id, task_id: True)
     assert "kee_get_task" in registered
     assert registered["kee_get_task"]("t-1") == {"task_id": "t-1", "state": "proposed"}
 
@@ -126,7 +127,8 @@ def test_task_read_denial_happens_before_store_access(monkeypatch):
             return {"task_id": task_id}
 
     store = Store()
-    create_mcp_server(task_store=store, resolve_task_principal=lambda: "test-host",\n                      authorize_task_read=lambda principal_id, task_id: False)
+    create_mcp_server(task_store=store, resolve_task_principal=lambda: "test-host",
+                      authorize_task_read=lambda principal_id, task_id: False)
     with pytest.raises(PermissionError, match="authorization denied"):
         registered["kee_get_task"]("t-1")
     assert store.calls == 0
