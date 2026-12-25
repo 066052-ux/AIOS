@@ -32,9 +32,12 @@ class InferenceLedger:
     """In-memory append-only run ledger with a tamper-evident hash chain."""
 
     def __init__(self, entries: list[dict[str, Any]] | None = None):
-        if entries not in (None, []):
-            raise ValueError("Import is intentionally unsupported; initialize an empty ledger and append validated runs.")
-        self._entries: list[dict[str, Any]] = []
+        self._entries: list[dict[str, Any]] = deepcopy(entries or [])
+        report = self.verify_chain()
+        if report["status"] != "chain_valid":
+            raise ValueError(f"invalid imported inference ledger: {report.get('reason', report['status'])}")
+        if len({entry.get("run_id") for entry in self._entries}) != len(self._entries):
+            raise ValueError("imported ledger contains duplicate run IDs")
 
     @property
     def entries(self) -> list[dict[str, Any]]:
