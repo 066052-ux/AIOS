@@ -5,9 +5,10 @@ import json
 
 from kee import (
     AgentRuntime, API_VERSION, Capability, KnowledgeEvolutionScheduler,
-    KnowledgeRegistry, SQLiteRuntimeAuditStore, TaskLifecycleApprovalStore,
+    SQLiteRuntimeAuditStore, TaskLifecycleApprovalStore,
     TaskLifecycleStore, ToolDefinition, ToolRegistry, execute_request,
 )
+from kee.registry import KnowledgeRegistry
 
 
 def _result_digest(value):
