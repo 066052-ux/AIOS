@@ -58,6 +58,9 @@ jobs:
         run: |
           mkdir -p benchmark-results
           python benchmarks/benchmark_runtime_audit.py --sizes 1000 10000 --output benchmark-results/runtime-audit.json
+      - name: Run bounded multi-process audit contention probe
+        run: |
+          python benchmarks/benchmark_runtime_audit_concurrency.py --workers 2 4 8 --events-per-worker 25 --timeout-seconds 180 --output benchmark-results/runtime-audit-concurrency.json
       - name: Upload raw benchmark result
         if: always()
         uses: actions/upload-artifact@v4
