@@ -48,6 +48,8 @@
 - [x] Add evidence snapshot reconciliation, conflict detection and caller-policy freshness review without automatic trusted-knowledge mutation (M021).
 - [x] Add scoped evidence-performance calibration from independently adjudicated outcomes, Wilson uncertainty intervals and minimum-sample safeguards (M022).
 - [x] Add interval-aware evidence aggregation, conflict preservation and leave-one-independence-group-out sensitivity diagnostics (M023).
+- [x] Add evidence-driven knowledge revalidation monitoring with snapshot fingerprints and human-reviewed lifecycle triggers (M024).
+- [x] Add incremental impact propagation through explicit knowledge dependencies, topological review ordering and cycle detection (M025).
 
 ## Phase 5 — Integrations and optimization
 - [ ] Expose stable APIs for ChatGPT/Codex/AI Agents.
