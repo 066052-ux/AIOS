@@ -99,3 +99,8 @@ Use `evidence_calibration` in a pipeline payload or `--calibrate-evidence` in th
 ## M023 — Interval-aware evidence fusion
 
 Use `evidence_fusion` in a pipeline payload or `--fuse-evidence` in the CLI with explicit claims and evidence. The module propagates caller-declared quality, directness and calibration-weight intervals, preserves opposing evidence, aggregates within declared independence groups and reports leave-one-group-out sensitivity. Intervals are not probabilities; results never establish truth or mutate trusted knowledge. See `docs/m023-evidence-fusion.md`.
+
+
+## M024 — Evidence-driven knowledge revalidation
+
+Use `knowledge_monitor` in a pipeline payload or `--monitor-knowledge` in the CLI with explicit knowledge records and previous/current evidence snapshots. The monitor maps changed, missing, stale and conflicting evidence to review events, with deterministic snapshot fingerprints. It never mutates the catalog; M013 remains the approval-gated lifecycle and rollback mechanism. See `docs/m024-knowledge-monitor.md`.
