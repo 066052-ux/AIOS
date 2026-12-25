@@ -279,3 +279,14 @@ def test_anchor_rejects_revoked_producer_key(tmp_path):
     item = make_envelope()
     with pytest.raises(AnchorAuthenticationError, match="not authorized"):
         store.submit_checkpoint(item, signed(item))
+
+
+
+def test_plain_in_memory_anchor_database_is_rejected():
+    with pytest.raises(ValueError, match="file-backed database"):
+        SQLiteAnchorService(
+            ":memory:",
+            producer_keys={"producer-key-1": PRODUCER_PUBLIC},
+            anchor_key_id="anchor-key-1",
+            anchor_private_key=ANCHOR_SEED,
+        )
