@@ -44,6 +44,11 @@ class SQLiteAnchorOutbox:
 
     def __init__(self, database: str | Path):
         self.database = str(database)
+        if self.database == ":memory:":
+            raise ValueError(
+                "SQLiteAnchorOutbox requires a file-backed database; "
+                "separate connections cannot share a plain :memory: database"
+            )
         if self.database != ":memory:":
             Path(self.database).expanduser().resolve().parent.mkdir(
                 parents=True, exist_ok=True
