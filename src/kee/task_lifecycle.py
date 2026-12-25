@@ -315,6 +315,71 @@ class TaskLifecycleStore:
         return {"status": "recovery_scan_completed", "interrupted_count": len(recovered),
                 "tasks": recovered, "execution_resumed": False}
 
+    def migrate_legacy_task_to_v2(self, task_id: str, *, actor: str, occurred_at: str) -> dict[str, Any]:
+        """Atomically bind a verified M038 transcript to a V2 migration boundary."""
+        from kee.task_integrity import task_legacy_transcript_sha256
+        if not isinstance(actor, str) or not actor.strip() or not isinstance(occurred_at, str) or not occurred_at.strip():
+            raise ValueError("actor and occurred_at are required")
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                task_row = db.execute("SELECT * FROM kee_tasks WHERE task_id=?", (task_id,)).fetchone()
+                if task_row is None:
+                    raise KeyError(task_id)
+                rows = db.execute("SELECT * FROM kee_task_events WHERE task_id=? ORDER BY event_id", (task_id,)).fetchall()
+                if task_row["task_digest_version"] == 2:
+                    db.rollback()
+                    verified = self.verify_event_chain(task_id)
+                    if verified.get("status") == "migrated_chain_valid":
+                        return {"task_id": task_id, "status": "already_migrated", "task_sha256": verified["task_sha256"]}
+                    raise ValueError("task is V2 but is not a verified legacy migration")
+                if task_row["task_digest_version"] != 1 or not rows:
+                    raise ValueError("task is not an eligible legacy V1 task")
+                task = strict_json_loads(task_row["task_json"])
+                if not isinstance(task, dict) or task.get("task_id") != task_id:
+                    raise ValueError("legacy task payload schema mismatch")
+                legacy_fp = _digest(task)
+                if legacy_fp != task_row["task_sha256"] or legacy_fp != task_row["legacy_task_sha256"]:
+                    raise ValueError("legacy task fingerprint mismatch")
+                previous_state, submitted, transcript_rows = None, 0, []
+                for index, row in enumerate(rows):
+                    event = dict(row)
+                    if event["digest_version"] != 1 or event["task_sequence"] is not None or event["previous_event_sha256"] is not None:
+                        raise ValueError("legacy event has unsupported digest metadata")
+                    payload = strict_json_loads(event["payload_json"])
+                    if not isinstance(payload, dict):
+                        raise ValueError("legacy event payload must be an object")
+                    raw = {"task_id": task_id, "from_state": event["from_state"], "to_state": event["to_state"],
+                           "event_type": event["event_type"], "actor": event["actor"], "occurred_at": event["occurred_at"], "payload": payload}
+                    if _digest(raw) != event["event_sha256"] or event["from_state"] != previous_state:
+                        raise ValueError("legacy event digest or state sequence mismatch")
+                    if index == 0:
+                        if event["from_state"] is not None or event["to_state"] != "proposed" or event["event_type"] != "submitted" or payload.get("task_sha256") != legacy_fp:
+                            raise ValueError("legacy submission binding mismatch")
+                        submitted += 1
+                    elif event["to_state"] not in _TRANSITIONS.get(event["from_state"], set()) or event["event_type"] != event["to_state"]:
+                        raise ValueError("invalid legacy state transition")
+                    previous_state = event["to_state"]
+                    transcript_rows.append(event)
+                legacy_version = task_row["version"]
+                if submitted != 1 or previous_state != task_row["state"] or len(rows) != legacy_version:
+                    raise ValueError("legacy task state/version does not match transcript")
+                commitment = task_legacy_transcript_sha256(task_id, legacy_fp, transcript_rows)
+                new_fp = task_payload_sha256(task)
+                payload = {"migration_format_version": 1, "task_sha256": new_fp, "task_digest_version": 2,
+                           "legacy_task_sha256": legacy_fp, "legacy_event_count": len(rows),
+                           "legacy_transcript_sha256": commitment, "legacy_state": task_row["state"],
+                           "legacy_version": legacy_version}
+                db.execute("UPDATE kee_tasks SET task_sha256=?, task_digest_version=2, legacy_task_sha256=? WHERE task_id=?",
+                           (new_fp, legacy_fp, task_id))
+                self._append_v2_event(db, task_id, task_row["state"], task_row["state"], "migration_boundary", actor, occurred_at, payload)
+                db.commit()
+                return {"task_id": task_id, "status": "migrated", "legacy_event_count": len(rows),
+                        "legacy_version": legacy_version, "task_sha256": new_fp, "legacy_transcript_sha256": commitment}
+            except Exception:
+                if db.in_transaction:
+                    db.rollback()
+                raise
     def verify_event_chain(self, task_id: str) -> dict[str, Any]:
         item = self.get_task(task_id)
         if item is None:
