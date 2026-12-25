@@ -19,10 +19,12 @@ from kee.anchor_protocol import (
     AnchorProtocolError,
     AnchorSignatureError,
     checkpoint_digest,
+    receipt_digest,
     sign_receipt,
     validate_checkpoint_envelope,
     verify_checkpoint_signature,
 )
+from kee.anchor_signer import AnchorSigner, Ed25519SeedSigner
 
 
 class AnchorConflictError(ValueError):
@@ -37,8 +39,11 @@ class SQLiteAnchorService:
     """Transactional, stream-scoped anchor reference service.
 
     Producer public keys are supplied by the host's trusted key registry.
-    The anchor private seed is passed by the embedding host; this class does
-    not provide KMS/HSM custody, tenant authentication, or network isolation.
+    Receipt signing is delegated to an injected AnchorSigner. The legacy
+    anchor_private_key argument remains for local compatibility only and is
+    wrapped by the explicitly non-production Ed25519SeedSigner adapter.
+    This class does not provide KMS/HSM custody, tenant authentication, or
+    network isolation.
     """
 
     def __init__(
@@ -47,13 +52,26 @@ class SQLiteAnchorService:
         *,
         producer_keys: Mapping[str, bytes] | StaticProducerKeyRegistry,
         anchor_key_id: str,
-        anchor_private_key: bytes,
+        anchor_private_key: bytes | None = None,
+        anchor_signer: AnchorSigner | None = None,
         clock: Callable[[], str] | None = None,
     ) -> None:
         if not isinstance(anchor_key_id, str) or not anchor_key_id.strip():
             raise ValueError("anchor_key_id is required")
-        if not isinstance(anchor_private_key, bytes) or len(anchor_private_key) != 32:
-            raise ValueError("anchor_private_key must be a 32-byte Ed25519 seed")
+        if (anchor_private_key is None) == (anchor_signer is None):
+            raise ValueError("provide exactly one of anchor_signer or anchor_private_key")
+        if anchor_private_key is not None:
+            if not isinstance(anchor_private_key, bytes) or len(anchor_private_key) != 32:
+                raise ValueError("anchor_private_key must be a 32-byte Ed25519 seed")
+            anchor_signer = Ed25519SeedSigner(
+                key_id=anchor_key_id, private_key=anchor_private_key
+            )
+        if (
+            not isinstance(getattr(anchor_signer, "key_id", None), str)
+            or anchor_signer.key_id != anchor_key_id
+            or not callable(getattr(anchor_signer, "sign_digest", None))
+        ):
+            raise ValueError("anchor_signer must expose the configured key_id and sign_digest")
         self.database = str(database)
         if self.database == ":memory:":
             raise ValueError(
@@ -66,7 +84,7 @@ class SQLiteAnchorService:
             else dict(producer_keys)
         )
         self.anchor_key_id = anchor_key_id
-        self._anchor_private_key = anchor_private_key
+        self._anchor_signer = anchor_signer
         self._clock = clock or self._utc_now
         if self.database != ":memory:":
             Path(self.database).expanduser().resolve().parent.mkdir(
@@ -212,7 +230,11 @@ class SQLiteAnchorService:
                 "signature_algorithm": "Ed25519",
                 "anchored_at": now,
             }
-            signature = sign_receipt(receipt, self._anchor_private_key)
+            signature = self._anchor_signer.sign_digest(
+                bytes.fromhex(receipt_digest(receipt))
+            )
+            if not isinstance(signature, bytes) or len(signature) != 64:
+                raise ValueError("anchor signer must return a 64-byte Ed25519 signature")
             receipt_json = json.dumps(
                 receipt, ensure_ascii=False, sort_keys=True,
                 separators=(",", ":"), allow_nan=False,
