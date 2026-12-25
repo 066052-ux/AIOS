@@ -5,7 +5,8 @@ Status: implementation candidate; initial Python matrix and wheel checks passed 
 ## Implemented controls
 
 - Ordered schema migration metadata is added without replacing pre-M048 audit rows.
-- Future schema versions fail closed.
+- Ordered schema migrations add a per-event hash format version; future schema versions fail closed.
+- New hash-format v2 records cryptographically include the idempotency key, preventing silent edits to the idempotency ledger. Legacy v1 rows remain verifiable and are migrated without rewriting their historical hashes.
 - Appends verify SQLite integrity and the complete event hash chain inside the write transaction; a corrupt chain cannot be extended.
 - Backup uses SQLite's online backup API and verifies the source and destination chain.
 - Restore verifies the source before overwriting the target, then verifies the restored database.
@@ -25,4 +26,4 @@ Status: implementation candidate; initial Python matrix and wheel checks passed 
 
 ## Validation
 
-Automated tests cover legacy migration preservation, future-version rejection, backup/restore, duplicate idempotency preservation, same-path rejection, corrupt-chain append/backup/restore refusal, cancellation audit, oversized handler output and authorization callback failure. Initial CI run `51774681789` passed on Python 3.11, 3.12 and 3.13 with 299 tests per version; wheel build, clean virtual-environment install, pip check and installed-wheel smoke test also passed. A new run is required after upgrading checkout/setup-python actions to Node 24-compatible releases.
+Automated tests cover legacy migration preservation, legacy backup restore, future-version rejection, idempotency-key tampering detection, backup/restore, duplicate idempotency preservation, same-path rejection, corrupt-chain append/backup/restore refusal, cancellation audit, oversized handler output and authorization callback failure. Initial CI run `51774681789` passed on Python 3.11, 3.12 and 3.13 with 299 tests per version; wheel build, clean virtual-environment install, pip check and installed-wheel smoke test also passed. The workflow now uses Node 24-compatible `actions/checkout@v7` and `actions/setup-python@v7`; the follow-up CI run is pending.
