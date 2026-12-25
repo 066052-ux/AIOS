@@ -55,7 +55,14 @@ class ProcessAuthorizer:
         }
 
 
-def _serve(database: str, cert_file: str, key_file: str, ready) -> None:
+def _unavailable_signing_callback(_digest: bytes) -> bytes:
+    raise RuntimeError("simulated signer outage")
+
+
+def _serve(
+    database: str, cert_file: str, key_file: str, ready,
+    signer_unavailable: bool = False,
+) -> None:
     registry = SQLiteProducerKeyRegistry(database + ".producer-keys.db")
     registry.register(ProducerKeyRecord(
         tenant_id="tenant-a",
@@ -64,13 +71,19 @@ def _serve(database: str, cert_file: str, key_file: str, ready) -> None:
         public_key=PRODUCER_PUBLIC,
         not_before="2026-01-01T00:00:00Z",
     ))
+    signer = (
+        CallbackAnchorSigner(
+            key_id="anchor-key-1",
+            sign_digest_callback=_unavailable_signing_callback,
+        )
+        if signer_unavailable
+        else Ed25519SeedSigner(key_id="anchor-key-1", private_key=ANCHOR_SEED)
+    )
     store = SQLiteAnchorService(
         database,
         producer_keys=registry,
         anchor_key_id="anchor-key-1",
-        anchor_signer=Ed25519SeedSigner(
-            key_id="anchor-key-1", private_key=ANCHOR_SEED
-        ),
+        anchor_signer=signer,
         clock=lambda: "2026-12-26T00:00:01Z",
     )
     server = create_anchor_http_server(
