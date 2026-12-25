@@ -146,3 +146,8 @@ This is a local SQLite adapter, not a configured PostgreSQL/Supabase connection.
 ## M031 — Canonical knowledge graph adapter
 
 `build_canonical_knowledge_graph(records, ...)` validates M028 records and maps their explicitly declared relations into the existing M008 graph engine. It preserves canonical node IDs, provenance references and record fingerprints, and exposes report, neighbors, path and conflicts queries. Unsupported relations are reported; missing endpoints and unsafe verified equivalence declarations fail closed. No edges are inferred from text or retrieval similarity, and graph paths do not prove causality or truth. See `docs/m031-canonical-graph.md`.
+
+
+## M032 — Unified Knowledge Discovery Engine
+
+`discover_knowledge(query, records, ...)` is the canonical-record end-to-end entry point. It structures the question, reuses M030 canonical formula/model retrieval and M031 explicit knowledge-graph inspection, then returns related declared edges, conflicts, research gaps and a deterministic provenance trace. It is offline, stateless and limited to caller-supplied records; it does not infer relationships, invent evidence, execute expressions or promote knowledge to verified. See [M032 specification](docs/m032-unified-discovery-engine.md).
