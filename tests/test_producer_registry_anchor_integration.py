@@ -47,12 +47,13 @@ def test_anchor_service_uses_durable_registry_and_fails_closed_after_revocation(
         public_key=PRODUCER_PUBLIC,
         not_before="2026-01-01T00:00:00Z",
     ))
+    current_time = ["2026-12-26T00:00:01Z"]
     anchor = SQLiteAnchorService(
         anchor_path,
         producer_keys=registry,
         anchor_key_id="anchor-key-1",
         anchor_private_key=ANCHOR_SEED,
-        clock=lambda: "2026-12-26T00:00:01Z",
+        clock=lambda: current_time[0],
     )
     checkpoint = envelope()
     accepted = anchor.submit_checkpoint(checkpoint, sign_checkpoint(checkpoint, PRODUCER_SEED))
@@ -64,6 +65,7 @@ def test_anchor_service_uses_durable_registry_and_fails_closed_after_revocation(
         key_id="producer-key-1",
         revoked_at="2026-12-26T00:00:02Z",
     )
+    current_time[0] = "2026-12-26T00:00:03Z"
     next_checkpoint = dict(checkpoint)
     next_checkpoint.update(
         sequence=2,
