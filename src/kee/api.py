@@ -8,7 +8,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from .knowledge_repository import KnowledgeRepository
+from .registry import KnowledgeRegistry
 from .orchestrator import run_pipeline
 
 API_VERSION = "1.0"
@@ -22,7 +22,7 @@ class KEEAPIError(ValueError):
 def execute_request(
     request: Mapping[str, Any],
     *,
-    registry: KnowledgeRepository | None = None,
+    registry: KnowledgeRegistry | None = None,
 ) -> dict[str, Any]:
     """Execute one KEE request using the stable versioned envelope.
 
