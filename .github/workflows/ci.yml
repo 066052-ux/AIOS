@@ -4,10 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches:
-      - main
-      - feat/kee-m052-protocol-primitives
-      - docs/kee-m052-remote-anchor-service-contract
+    branches: [main]
 
 jobs:
   test:
