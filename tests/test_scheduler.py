@@ -37,7 +37,7 @@ def test_approval_is_bound_to_exact_task_fingerprint(tmp_path, monkeypatch):
         scheduler.approve_task("task-a", expected_task_sha256="0" * 64,
                                approver="reviewer", approved_at="2026-12-25T00:00:00Z", expires_at="2026-12-26T00:00:00Z", policy_version="policy-v1", idempotency_key="idem-1")
     approved = scheduler.approve_task("task-a", expected_task_sha256=item["task_sha256"],
-                                      approver="reviewer", approved_at="t1")
+                                      approver="reviewer", approved_at="2026-12-25T00:00:00Z", expires_at="2026-12-26T00:00:00Z", policy_version="policy-v1", idempotency_key="idem-1")
     assert approved["state"] == "approved"
     assert scheduler.verify_task("task-a")["status"] == "chain_valid"
 
