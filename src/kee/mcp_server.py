@@ -18,6 +18,7 @@ MAX_RESPONSE_BYTES = 64 * 1024
 MAX_QUERY_CHARS = 8_000
 MAX_DOMAINS = 20
 MAX_RECORDS = 100
+MAX_PRINCIPAL_CHARS = 256
 
 
 class MCPInputError(ValueError):
@@ -69,13 +70,18 @@ def create_mcp_server(
     *,
     registry: KnowledgeRegistry | None = None,
     task_store: Any | None = None,
-    authorize_task_read: Callable[[str], bool] | None = None,
+    resolve_task_principal: Callable[[], str | None] | None = None,
+    authorize_task_read: Callable[[str, str], bool] | None = None,
 ):
     """Create an MCPServer; the official SDK is an optional dependency.
 
-    task_store and authorize_task_read are dependency-injected by the trusted
-    host. Task reads are not exposed unless an explicit host authorization
-    callback is provided. No database path is accepted from an MCP caller.
+    Task reads are registered only when the trusted embedding host injects
+    both a request-scoped principal resolver and an authorization callback.
+    The resolver must return an authenticated principal for the current HTTP
+    request, or an explicitly configured trusted process principal for a
+    local stdio deployment. It must return None for anonymous requests.
+    Never derive identity from tool arguments, MCP metadata, request IDs,
+    client-controlled headers, or shared mutable "current principal" state.
     """
     try:
         from mcp.server import MCPServer
@@ -149,20 +155,41 @@ def create_mcp_server(
         _check_response_size(result)
         return result
 
-    if task_store is not None and callable(authorize_task_read):
+    if (
+        task_store is not None
+        and callable(resolve_task_principal)
+        and callable(authorize_task_read)
+    ):
         @server.tool()
         def kee_get_task(task_id: str) -> dict[str, Any]:
-            """Read a task and its audit events from the host-injected task store."""
+            """Read a task only after request-scoped host identity authorization."""
             if not isinstance(task_id, str) or not task_id.strip() or len(task_id) > 200:
                 raise MCPInputError("task_id must be a non-empty string of at most 200 characters")
             clean_task_id = task_id.strip()
-            if authorize_task_read(clean_task_id) is not True:
-                raise PermissionError("host authorization denied")
+
+            # Both callbacks are trusted host code. Any exception or malformed
+            # principal fails closed, before the task store is queried.
+            try:
+                principal_id = resolve_task_principal()
+                if (
+                    not isinstance(principal_id, str)
+                    or not principal_id.strip()
+                    or len(principal_id) > MAX_PRINCIPAL_CHARS
+                ):
+                    raise PermissionError("host authorization denied")
+                principal_id = principal_id.strip()
+                if authorize_task_read(principal_id, clean_task_id) is not True:
+                    raise PermissionError("host authorization denied")
+            except Exception as exc:
+                raise PermissionError("host authorization denied") from None
+
             item = task_store.get_task(clean_task_id)
             if item is None:
-                return {"status": "not_found", "task_id": task_id.strip()}
-            _check_response_size(item)
-            return item
+                result = {"status": "not_found", "task_id": clean_task_id}
+            else:
+                result = item
+            _check_response_size(result)
+            return result
 
     return server
 
@@ -173,6 +200,6 @@ def main() -> None:
 
 
 __all__ = [
-    "MCPInputError", "MCPResponseError", "MAX_REQUEST_BYTES", "MAX_RESPONSE_BYTES", "MAX_QUERY_CHARS",
-    "create_mcp_server", "main",
+    "MCPInputError", "MCPResponseError", "MAX_REQUEST_BYTES", "MAX_RESPONSE_BYTES",
+    "MAX_QUERY_CHARS", "MAX_PRINCIPAL_CHARS", "create_mcp_server", "main",
 ]
