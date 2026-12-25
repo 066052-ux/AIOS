@@ -13,7 +13,12 @@ import ssl
 from typing import Any
 from urllib.parse import urlsplit
 
-from kee.anchor_protocol import (\n    AnchorProtocolError, canonical_json, strict_json_loads,\n    validate_checkpoint_envelope,\n)
+from kee.anchor_protocol import (
+    AnchorProtocolError,
+    canonical_json,
+    strict_json_loads,
+    validate_checkpoint_envelope,
+)
 from kee.anchor_store import AnchorConflictError
 
 
