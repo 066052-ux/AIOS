@@ -56,6 +56,8 @@
 - [x] Connect canonical records and explicitly declared relations to the existing auditable knowledge graph, with conflict/path/neighbor queries and conservative status mapping (M031).
 - [x] Add a unified canonical-record discovery entry point combining problem structuring, M030 retrieval, M031 declared graph inspection, conflict/gap reporting and deterministic provenance trace (M032).
 
+- [x] Add run-level evolution evaluation across discovery, optional retrieval benchmarks and specialist reports, with missing/failure distinctions and opt-in hash-chained persistence (M034).
+
 ## Phase 5 — Integrations and optimization
 - [ ] Expose stable APIs for ChatGPT/Codex/AI Agents.
 - [ ] Add optional Notion and database adapters.
