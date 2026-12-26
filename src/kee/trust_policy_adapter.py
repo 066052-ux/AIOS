@@ -388,7 +388,11 @@ def verify_accepted_trust_policy_context(
         evidence.get("approver_root_sha256"), "approver_root_sha256"
     )
     current_root = snapshots.get(current_generation)
+    expected_generation = root_candidate.sequence + _positive(
+        root_inputs.get("initial_generation"), "initial_generation"
+    )
     if (current_root is None
+            or current_generation != expected_generation
             or current_generation != snapshots[max(snapshots)].generation
             or current_root.root_sha256 != current_root_sha256):
         raise VerifierRegistryError("accepted trust policy is not bound to the current accepted Approver Root")
