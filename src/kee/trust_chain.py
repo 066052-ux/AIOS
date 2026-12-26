@@ -220,6 +220,7 @@ class VerifiedITAAuthority:
     scope_id: str
     not_before: str
     not_after: str | None
+    root_signer_ids: tuple[str, ...] = ()
 
 
 def verify_ita_authority_authorization(
@@ -299,6 +300,7 @@ def verify_ita_authority_authorization(
         scope_id=value["scope_id"],
         not_before=value["not_before"],
         not_after=value["not_after"],
+        root_signer_ids=tuple(sorted(trust_anchor.keys)),
     )
 
 
