@@ -139,16 +139,6 @@ def ctx(records):
     )
 
 
-def evidence(value, signatures, generation=2, root_sha=None, history=None):
-    return {
-        "protocol": TRUST_POLICY_EVIDENCE_PROTOCOL,
-        "signatures": signatures,
-        "history": history or [],
-        "approver_root_generation": generation,
-        "approver_root_sha256": root_sha or approver_root_digest_from_current,
-    }
-
-
 def test_genesis_policy_is_bound_to_current_accepted_approver_root():
     root, private, pins = root_record()
     value = policy(1, None)
@@ -157,14 +147,7 @@ def test_genesis_policy_is_bound_to_current_accepted_approver_root():
         "protocol": TRUST_POLICY_EVIDENCE_PROTOCOL,
         "signatures": sigs, "history": [],
         "approver_root_generation": 2,
-        "approver_root_sha256": approver_root_digest({
-            name: bytes.fromhex(record["public_key"])
-            for name, record in [
-                (item["approver_id"], item) for item in value.get("unused", [])
-            ]
-        }) if False else __import__("kee.approver_root_rotation", fromlist=["approver_root_digest"]).approver_root_digest({
-            name: public for name, public in root_keys_from_transition(root)
-        }),
+        "approver_root_sha256": approver_root_digest(dict(root_keys_from_transition(root))),
     }
     item = candidate("trust_policy", 1, value, ev, profile=TRUST_POLICY_PROFILE)
     result = verify_trust_policy_candidate(
