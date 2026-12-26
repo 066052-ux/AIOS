@@ -136,6 +136,21 @@ def verified_heads_digest(verified_heads: Sequence[object]) -> str:
     ).hexdigest()
 
 
+def _snapshot_declared_heads_digest(snapshot: bytes) -> str:
+    from kee.unified_verifier_state import VerifierStateHead
+
+    try:
+        envelope = strict_json_loads(snapshot)
+        payload = envelope["payload"]
+        declared = payload["heads"]
+        if not isinstance(declared, list):
+            raise ValueError("snapshot heads must be a list")
+        heads = tuple(VerifierStateHead(**item) for item in declared)
+        return verified_heads_digest(heads)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise SnapshotWitnessError("snapshot declared heads are invalid") from exc
+
+
 def attestation_digest(statement: Mapping[str, object]) -> bytes:
     required = {
         "protocol", "policy_id", "witness_id", "witness_key_id",
@@ -169,13 +184,17 @@ def create_snapshot_attestation(
     key_id = getattr(signer, "key_id", None)
     if not isinstance(key_id, str):
         raise SnapshotWitnessError("signer must expose a key_id")
+    snapshot_hash = snapshot_digest(snapshot)
+    heads_hash = verified_heads_digest(verified_heads)
+    if _snapshot_declared_heads_digest(snapshot) != heads_hash:
+        raise SnapshotWitnessConflict("verified heads do not match snapshot-declared heads")
     statement = {
         "protocol": ATTESTATION_PROTOCOL,
         "policy_id": policy_id,
         "witness_id": witness_id,
         "witness_key_id": key_id,
-        "snapshot_sha256": snapshot_digest(snapshot),
-        "verified_heads_sha256": verified_heads_digest(verified_heads),
+        "snapshot_sha256": snapshot_hash,
+        "verified_heads_sha256": heads_hash,
         "generation": generation,
         "previous_attestation_sha256": previous_attestation_sha256,
         "issued_at": issued_at,
