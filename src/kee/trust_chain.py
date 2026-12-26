@@ -648,6 +648,12 @@ def verify_transparency_policy_for_chain(
     )
 
 
+ARCA_PUBLICATION_EVIDENCE_V2_PROTOCOL = "kee.trust.arca.publication_evidence.v2"
+ARCA_PUBLICATION_EVIDENCE_V2_DOMAIN = b"KEE:TRUST:ARCA:PUBLICATION_EVIDENCE:V2\\0"
+ARCA_RETENTION_ATTESTATION_PROTOCOL = "kee.trust.arca.retention_attestation.v1"
+ARCA_RETENTION_ATTESTATION_SIGNATURE_DOMAIN = b"KEE:TRUST:ARCA:RETENTION_ATTESTATION:SIGNATURE:V1\\0"
+ARCA_RECEIPT_OBJECT_DOMAIN = b"KEE:TRUST:ARCA:RECEIPT_OBJECT:V1\\0"
+
 _ARCA_AUTH_FIELDS = frozenset({
     "protocol", "ita_id", "authority_key_id", "arca_id", "arca_key_id",
     "public_key", "policy_id", "scope_id", "not_before", "not_after",
