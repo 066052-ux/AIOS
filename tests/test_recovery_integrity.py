@@ -34,13 +34,15 @@ def fixture():
     signed=sign_manifest(manifest,Signer())
     return entry,manifest,signed,{ "authority-a":{"authority-key":public} }
 
+DATA=fixture()
+
 def verifier(replica=lambda **kw:True,shard=lambda **kw:True,audit=lambda **kw:True):
-    _,_,_,keys=fixture()
+    _,_,_,keys=DATA
     return RecoveryIntegrityVerifier(trusted_authority_keys=keys,
       verify_replica=replica,verify_shard=shard,verify_audit_chain=audit)
 
 def kwargs():
-    entry,manifest,signed,_=fixture()
+    entry,manifest,signed,_=DATA
     root=manifest["entries_root_sha256"]
     replica={"replica_id":"r1","manifest_sha256":signed["manifest_sha256"],
       "entries_root_sha256":root,"observed_epoch":1}
@@ -114,7 +116,7 @@ def test_non_finite_or_negative_metrics_rejected():
         verifier().verify(**data)
 
 def test_receipt_must_bind_verified_checkpoint():
-    data=kwargs();data["recovery_receipt"]["post_state_digest"]="e"*64
+    data=kwargs();data["recovery_receipt"]["checkpoint_manifest_sha256"]="e"*64
     with pytest.raises(RecoveryIntegrityError,match="not bound"):
         verifier().verify(**data)
 
