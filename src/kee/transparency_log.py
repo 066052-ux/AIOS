@@ -6,6 +6,7 @@ This module verifies externally supplied evidence; it does not operate a log.
 """
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from hashlib import sha256
 from typing import Mapping, Sequence
 
@@ -111,6 +112,8 @@ def verify_consistency_proof(old_size: int, new_size: int, old_root: str,
     _positive(new_size, "new_size", zero=True)
     old_hash = _digest(old_root, "old_root")
     new_hash = _digest(new_root, "new_root")
+    if not isinstance(proof, Sequence) or isinstance(proof, (str, bytes)):
+        raise TransparencyLogError("consistency proof must be a sequence")
     if old_size > new_size:
         raise TransparencyLogConflictError("tree size rollback detected")
     if old_size == 0:
@@ -121,8 +124,6 @@ def verify_consistency_proof(old_size: int, new_size: int, old_root: str,
         if old_hash != new_hash:
             raise TransparencyLogConflictError("same-size tree-head equivocation detected")
         return True
-    if not isinstance(proof, Sequence) or isinstance(proof, (str, bytes)):
-        raise TransparencyLogError("consistency proof must be a sequence")
     nodes = [_digest(item, "consistency proof item") for item in proof]
     if not nodes:
         return False
@@ -173,7 +174,13 @@ def _receipt_payload(receipt: Mapping[str, object]) -> dict[str, object]:
     _identifier(receipt["log_key_id"], "log_key_id")
     issued = receipt["issued_at"]
     if not isinstance(issued, str) or not issued.endswith("Z"):
-        raise TransparencyLogError("issued_at must be a UTC timestamp ending in Z")
+        raise TransparencyLogError("issued_at must be a valid UTC timestamp ending in Z")
+    try:
+        parsed_issued = datetime.fromisoformat(issued[:-1] + "+00:00")
+    except ValueError as exc:
+        raise TransparencyLogError("issued_at must be a valid ISO-8601 UTC timestamp") from exc
+    if parsed_issued.tzinfo is None or parsed_issued.utcoffset() != timezone.utc.utcoffset(parsed_issued):
+        raise TransparencyLogError("issued_at must be a UTC timestamp")
     if receipt["leaf_index"] >= receipt["tree_size"]:
         raise TransparencyLogError("leaf_index must be smaller than tree_size")
     proof = receipt["inclusion_proof"]
@@ -208,6 +215,9 @@ def verify_publication_receipt(
 ) -> Mapping[str, object]:
     """Verify pinned log identity, receipt signature, binding and inclusion proof."""
     payload = _receipt_payload(receipt)
+    _identifier(expected_log_id, "expected_log_id")
+    _digest(expected_manifest_sha256, "expected_manifest_sha256")
+    _positive(expected_epoch, "expected_epoch")
     if payload["log_id"] != expected_log_id:
         raise TransparencyLogError("unexpected transparency log identity")
     if payload["manifest_sha256"] != expected_manifest_sha256:
