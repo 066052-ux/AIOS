@@ -249,6 +249,7 @@ class VerifiedTrustStateBundle:
     scope_id: str
     scope_complete: bool
     scope_tenant_streams: tuple[tuple[str, str], ...] = ()
+    revocations: tuple[tuple[str, str, str, str], ...] = ()
 
 
 def verify_trust_state_bundle(
@@ -329,6 +330,13 @@ def verify_trust_state_bundle(
         scope_tenant_streams=tuple(
             (item["tenant_ref"], item["stream_ref"])
             for item in value["scope"]["tenant_streams"]
+        ),
+        revocations=tuple(
+            (
+                item["object_type"], item["object_id"],
+                item["revoked_at"], item["reason_sha256"],
+            )
+            for item in value["revocations"]
         ),
     )
 
