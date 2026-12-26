@@ -9,7 +9,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from kee.anchor_protocol import canonical_json
 from kee.trust_authority_bundle import TRUST_BUNDLE_PROTOCOL, trust_state_bundle_signing_digest
-from kee.approver_root_rotation import approver_root_digest
+from kee.approver_root_rotation import approver_root_digest\nfrom kee.root_of_roots_rotation import (\n    ROOT_OF_ROOTS_ROTATION_PROTOCOL, root_of_roots_keyset_digest,\n    root_of_roots_signing_digest,\n)
 from kee.anti_rollback import create_manifest, manifest_digest
 from kee.transparency_log import (
     RECEIPT_PROTOCOL,
@@ -29,7 +29,7 @@ from kee.trust_chain import (
     root_of_roots_digest,
     verify_ita_authority_authorization,
     verify_root_anchored_trust_bundle,
-    verify_root_anchored_trust_chain,
+    verify_root_anchored_trust_chain,\n    verify_rotated_root_anchored_trust_chain,
     verify_transparency_policy_for_chain,
     transparency_log_key_registry_digest,
     ARCA_AUTHORIZATION_PROTOCOL,
@@ -703,3 +703,135 @@ def test_arca_publication_evidence_digest_fixed_vector():
     assert arca_publication_evidence_digest(evidence) == (
         "8b537e681a8dd07f557bc9083260879d5141458082787217aa24f87bdb19758d"
     )
+
+
+
+def test_rotated_root_anchor_is_reconstructed_before_ita_authorization():
+    old_a, old_pub_a = key(0x41)
+    old_b, old_pub_b = key(0x42)
+    new_c, new_pub_c = key(0x43)
+    new_d, new_pub_d = key(0x44)
+    genesis_keys = {"root-a": old_pub_a, "root-b": old_pub_b}
+    active_keys = {"root-c": new_pub_c, "root-d": new_pub_d}
+    genesis = RootOfRootsTrustAnchor(
+        root_id="root-prod", generation=1, keys=genesis_keys,
+        threshold=2, minimum_threshold=2,
+        pinned_sha256=root_of_roots_digest(genesis_keys),
+    )
+    transition = {
+        "protocol": ROOT_OF_ROOTS_ROTATION_PROTOCOL,
+        "root_id": "root-prod",
+        "sequence": 1,
+        "previous_transition_sha256": None,
+        "issued_at": "2026-12-26T10:00:00Z",
+        "expires_at": "2027-01-26T00:00:00Z",
+        "old_root_sha256": root_of_roots_keyset_digest(genesis_keys),
+        "new_root_threshold": 2,
+        "new_signers": [
+            {"root_signer_id": name, "public_key": public.hex()}
+            for name, public in sorted(active_keys.items())
+        ],
+    }
+    message = root_of_roots_signing_digest(transition)
+    rotation_signatures = [
+        {"role": "old", "root_signer_id": "root-a", "signature": old_a.sign(message).hex()},
+        {"role": "old", "root_signer_id": "root-b", "signature": old_b.sign(message).hex()},
+        {"role": "new", "root_signer_id": "root-c", "signature": new_c.sign(message).hex()},
+        {"role": "new", "root_signer_id": "root-d", "signature": new_d.sign(message).hex()},
+    ]
+
+    ita_private, ita_public = key(0x51)
+    authorization = {
+        "protocol": ITA_AUTHORIZATION_PROTOCOL,
+        "ita_id": "ita-prod",
+        "authority_key_id": "ita-key-v3",
+        "public_key": ita_public.hex(),
+        "not_before": "2026-01-01T00:00:00Z",
+        "not_after": "2027-01-01T00:00:00Z",
+        "revoked_at": None,
+        "scope_id": "production",
+        "root_generation": 2,
+        "root_sha256": root_of_roots_keyset_digest(active_keys),
+    }
+    auth_digest = ita_authorization_signing_digest(authorization)
+    auth_signatures = [
+        {"root_signer_id": name, "signature": private.sign(auth_digest).hex()}
+        for name, private in (("root-c", new_c), ("root-d", new_d))
+    ]
+
+    approver_a, approver_pub_a = key(0x61)
+    approver_b, approver_pub_b = key(0x62)
+    approver_keys = {"approver-a": approver_pub_a, "approver-b": approver_pub_b}
+    bundle = bundle_for_root(genesis)
+    bundle["root_of_roots_generation"] = 2
+    bundle["root_of_roots_sha256"] = root_of_roots_keyset_digest(active_keys)
+    bundle["approver_root_generation"] = 1
+    bundle["approver_root_sha256"] = approver_root_digest(approver_keys)
+    raw_bundle = canonical_json(bundle)
+    bundle_signature = ita_private.sign(trust_state_bundle_signing_digest(bundle)).hex()
+
+    verified = verify_rotated_root_anchored_trust_chain(
+        raw_bundle, bundle_signature,
+        canonical_json(authorization), canonical_json(auth_signatures),
+        [(canonical_json(transition), canonical_json(rotation_signatures))],
+        [],
+        genesis_trust_anchor=genesis,
+        expected_ita_id="ita-prod",
+        expected_authority_key_id="ita-key-v3",
+        required_scope_id="production",
+        verification_time="2026-12-26T12:00:00Z",
+        initial_approver_keys=approver_keys,
+        initial_approver_root_threshold=2,
+        initial_approver_root_generation=1,
+        minimum_root_threshold=2,
+        minimum_approver_root_threshold=2,
+    )
+    assert verified.root_of_roots.generation == 2
+    assert verified.root_of_roots.root_sha256 == bundle["root_of_roots_sha256"]
+    assert verified.trust_chain.bootstrap.authority.root_generation == 2
+
+
+def test_rotated_root_anchor_rejects_noncanonical_transition_bytes():
+    root_a, pub_a = key(0x41)
+    root_b, pub_b = key(0x42)
+    keys = {"root-a": pub_a, "root-b": pub_b}
+    anchor = RootOfRootsTrustAnchor(
+        root_id="root-prod", generation=1, keys=keys,
+        threshold=2, minimum_threshold=2,
+        pinned_sha256=root_of_roots_digest(keys),
+    )
+    bundle = bundle_for_root(anchor)
+    ita_private, ita_public = key(0x51)
+    authorization = {
+        "protocol": ITA_AUTHORIZATION_PROTOCOL,
+        "ita_id": "ita-prod", "authority_key_id": "ita-key-v3",
+        "public_key": ita_public.hex(),
+        "not_before": "2026-01-01T00:00:00Z", "not_after": "2027-01-01T00:00:00Z",
+        "revoked_at": None, "scope_id": "production",
+        "root_generation": 1, "root_sha256": anchor.pinned_sha256,
+    }
+    auth_digest = ita_authorization_signing_digest(authorization)
+    auth_signatures = [
+        {"root_signer_id": name, "signature": private.sign(auth_digest).hex()}
+        for name, private in (("root-a", root_a), ("root-b", root_b))
+    ]
+    approver_a, approver_pub_a = key(0x61)
+    approver_b, approver_pub_b = key(0x62)
+    approver_keys = {"approver-a": approver_pub_a, "approver-b": approver_pub_b}
+    bundle["approver_root_sha256"] = approver_root_digest(approver_keys)
+    raw_bundle = canonical_json(bundle)
+    bundle_signature = ita_private.sign(trust_state_bundle_signing_digest(bundle)).hex()
+    with pytest.raises(TrustChainError, match="not canonical"):
+        verify_rotated_root_anchored_trust_chain(
+            raw_bundle, bundle_signature,
+            canonical_json(authorization), canonical_json(auth_signatures),
+            [(b'{} ', b'[]')], [],
+            genesis_trust_anchor=anchor,
+            expected_ita_id="ita-prod",
+            expected_authority_key_id="ita-key-v3",
+            required_scope_id="production",
+            verification_time="2026-12-26T12:00:00Z",
+            initial_approver_keys=approver_keys,
+            initial_approver_root_threshold=2,
+            initial_approver_root_generation=1,
+        )
