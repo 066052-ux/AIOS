@@ -110,3 +110,14 @@ def test_no_path_executes_recovery():
     result = run()
     assert result["execution_performed"] is False
     assert result["requires_operator_approval"] is False
+
+
+def test_fresh_peer_ahead_of_external_checkpoint_is_unanchored():
+    result = run(peer_observations=[peer(seq=6, digest="peer-digest-6")])
+    assert result["diagnosis"] == "unanchored_progress"
+    assert result["recommended_action"] == "replay_unanchored_outbox"
+
+
+def test_non_mapping_network_observation_is_rejected():
+    with pytest.raises(ConflictDiagnosisError, match="network_observations"):
+        run(network_observations=[])
