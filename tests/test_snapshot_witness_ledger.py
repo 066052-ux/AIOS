@@ -90,7 +90,7 @@ def make_attestations(snapshot, generation, previous, policy, signers):
     heads = make_heads(generation)
     return [
         create_snapshot_attestation(
-            snapshot, heads, policy_id=policy.policy_id,
+            snapshot, heads, scope_id="prod-cluster-a", policy_id=policy.policy_id,
             witness_id=witness_id, signer=signer,
             generation=generation, previous_attestation_sha256=previous,
             issued_at=NOW,
