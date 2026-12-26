@@ -91,6 +91,7 @@ class TrustChainHighWater:
     retention_attestation_verified: bool
     retention_until: str | None
     updated_at: str
+    previous_state_sha256: str | None = None
 
     @classmethod
     def empty(cls, *, scope_id: str, log_id: str, updated_at: str) -> "TrustChainHighWater":
@@ -108,6 +109,7 @@ class TrustChainHighWater:
             retention_attestation_verified=False,
             retention_until=None,
             updated_at=_timestamp(updated_at, "updated_at"),
+            previous_state_sha256=None,
         )
 
     def state_payload(self) -> dict[str, object]:
@@ -182,6 +184,7 @@ def _validate_state(state: TrustChainHighWater) -> TrustChainHighWater:
         raise TrustChainStateError("retention_until requires a verified retention attestation")
     if state.retention_until is not None:
         _timestamp(state.retention_until, "retention_until")
+    _digest(state.previous_state_sha256, "previous_state_sha256", nullable=True)
     _timestamp(state.updated_at, "updated_at")
     return state
 
@@ -191,6 +194,7 @@ def build_trust_chain_high_water(
     policy: VerifiedRootAnchoredTrustPolicy,
     arca: VerifiedARCAEvidence,
     *,
+    previous_state: TrustChainHighWater,
     verification_time: str,
 ) -> TrustChainHighWater:
     """Create a candidate snapshot only from verified F7E-B result objects."""
@@ -200,7 +204,12 @@ def build_trust_chain_high_water(
         raise TrustChainStateError("verified policy must belong to the supplied trust chain")
     if not isinstance(arca, VerifiedARCAEvidence):
         raise TrustChainStateError("verified ARCA evidence required")
+    previous_state = _validate_state(previous_state)
     bundle = chain.bootstrap.bundle
+    if previous_state.scope_id != bundle.scope_id:
+        raise TrustChainStateError("previous high-water scope does not match verified bundle")
+    if previous_state.log_id != arca.log_id:
+        raise TrustChainStateError("previous high-water log identity does not match verified ARCA evidence")
     if (
         arca.scope_id != bundle.scope_id
         or arca.manifest_sha256 != bundle.arca_manifest_sha256
@@ -230,6 +239,7 @@ def build_trust_chain_high_water(
         retention_attestation_verified=arca.retention_attestation_verified,
         retention_until=arca.retention_until,
         updated_at=_timestamp(verification_time, "verification_time"),
+        previous_state_sha256=previous_state.state_sha256,
     )
     return _validate_state(state)
 
@@ -424,6 +434,8 @@ class SQLiteTrustChainHighWaterStore:
                 return TrustChainHighWaterCommit(current, revision, True)
             if current.state_sha256 != expected:
                 raise TrustChainStateConflictError("trust-chain high-water compare-and-swap conflict")
+            if state.previous_state_sha256 != current.state_sha256:
+                raise TrustChainStateConflictError("candidate was not verified against the current high-water snapshot")
             _validate_monotonic(current, state)
             next_revision = revision + 1
             connection.execute(
