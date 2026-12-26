@@ -1334,6 +1334,233 @@ def _real_epoch_three_fixture(
     return arca_candidate, tree_candidate
 
 
+
+
+def _rfc6962_tree_hash(leaves):
+    from hashlib import sha256
+
+    if not leaves:
+        return sha256(b"").digest()
+    if len(leaves) == 1:
+        return leaves[0]
+    split = 1 << ((len(leaves) - 1).bit_length() - 1)
+    return sha256(
+        b"\x01" + _rfc6962_tree_hash(leaves[:split])
+        + _rfc6962_tree_hash(leaves[split:])
+    ).digest()
+
+
+def _rfc6962_inclusion_path(index, leaves):
+    if not 0 <= index < len(leaves):
+        raise ValueError("leaf index is outside the tree")
+    if len(leaves) == 1:
+        return []
+    split = 1 << ((len(leaves) - 1).bit_length() - 1)
+    if index < split:
+        return (_rfc6962_inclusion_path(index, leaves[:split])
+                + [_rfc6962_tree_hash(leaves[split:])])
+    return (_rfc6962_inclusion_path(index - split, leaves[split:])
+            + [_rfc6962_tree_hash(leaves[:split])])
+
+
+def _rfc6962_consistency_subproof(old_size, leaves, complete):
+    size = len(leaves)
+    if old_size == size:
+        return [] if complete else [_rfc6962_tree_hash(leaves)]
+    split = 1 << ((size - 1).bit_length() - 1)
+    if old_size <= split:
+        return (_rfc6962_consistency_subproof(
+                    old_size, leaves[:split], complete
+                ) + [_rfc6962_tree_hash(leaves[split:])])
+    return (_rfc6962_consistency_subproof(
+                old_size - split, leaves[split:], False
+            ) + [_rfc6962_tree_hash(leaves[:split])])
+
+
+def _real_epoch_next_fixture(
+    previous_arca, previous_tree, accepted_arca, *, bad_consistency=False
+):
+    """Build a signed next epoch and its RFC 6962 proofs from accepted history."""
+    from hashlib import sha256
+
+    from kee.anchor_protocol import strict_json_loads
+    from kee.anti_rollback import create_manifest, manifest_digest
+    from kee.transparency_log import (
+        RECEIPT_PROTOCOL, log_leaf_hash, publication_receipt_digest,
+    )
+    from kee.transparency_tree_head_adapter import (
+        TREE_HEAD_EVIDENCE_PROTOCOL, TREE_HEAD_PROFILE, TREE_HEAD_PROTOCOL,
+        tree_head_receipt_digest,
+    )
+    from kee.trust_authority_bundle import (
+        trust_state_bundle_digest, trust_state_bundle_signing_digest,
+    )
+    from kee.trust_chain import (
+        ARCA_PUBLICATION_EVIDENCE_PROTOCOL, arca_publication_evidence_digest,
+    )
+
+    previous_object = strict_json_loads(previous_arca.canonical_object)
+    previous_evidence = strict_json_loads(previous_arca.canonical_evidence)
+    previous_manifest = previous_evidence["signed_manifest"]["manifest"]
+    previous_bundle = previous_evidence["trust_bundle"]
+    epoch = previous_object["epoch"] + 1
+    minute = epoch * 2 - 2
+    created_at = f"2026-12-27T00:{minute:02d}:00Z"
+    issued_at = f"2026-12-27T00:{minute:02d}:30Z"
+    verification_time = f"2026-12-27T00:{minute + 1:02d}:00Z"
+
+    log_private = _crypto_key(0x01)[0]
+    arca_private = _crypto_key(0x72)[0]
+    ita_private = _crypto_key(0x53)[0]
+
+    manifest = create_manifest(
+        checkpoint_authority_id="arca-prod",
+        authority_key_id="arca-key-v1",
+        epoch=epoch,
+        previous_manifest_sha256=previous_object["manifest_sha256"],
+        created_at=created_at,
+        policy_id="policy-prod",
+        scope=previous_manifest["scope"],
+        entries=previous_evidence["snapshot_entries"],
+        witness_membership_digest=previous_manifest["witness_membership_digest"],
+        verifier_set_digest=previous_manifest["verifier_set_digest"],
+        software_protocol_versions=previous_manifest["software_protocol_versions"],
+    )
+    manifest_sha = manifest_digest(manifest)
+    signed_manifest = {
+        "manifest": manifest,
+        "signature_hex": arca_private.sign(bytes.fromhex(manifest_sha)).hex(),
+        "manifest_sha256": manifest_sha,
+    }
+
+    leaves = []
+    for accepted in accepted_arca:
+        accepted_object = strict_json_loads(accepted.canonical_object)
+        leaves.append(log_leaf_hash({
+            "protocol": RECEIPT_PROTOCOL,
+            "log_id": "log-prod",
+            "manifest_sha256": accepted_object["manifest_sha256"],
+            "epoch": accepted_object["epoch"],
+        }))
+    leaves.append(log_leaf_hash({
+        "protocol": RECEIPT_PROTOCOL,
+        "log_id": "log-prod",
+        "manifest_sha256": manifest_sha,
+        "epoch": epoch,
+    }))
+    tree_size = len(leaves)
+    tree_root = _rfc6962_tree_hash(leaves).hex()
+    inclusion = _rfc6962_inclusion_path(tree_size - 1, leaves)
+    consistency = _rfc6962_consistency_subproof(
+        tree_size - 1, leaves, True
+    )
+    if bad_consistency:
+        consistency = [b"\x00" * 32]
+
+    receipt = {
+        "protocol": RECEIPT_PROTOCOL,
+        "log_id": "log-prod",
+        "manifest_sha256": manifest_sha,
+        "epoch": epoch,
+        "leaf_index": tree_size - 1,
+        "tree_size": tree_size,
+        "tree_root_sha256": tree_root,
+        "issued_at": issued_at,
+        "log_key_id": "log-key-1",
+        "inclusion_proof": [item.hex() for item in inclusion],
+        "signature": "00" * 64,
+    }
+    receipt["signature"] = log_private.sign(
+        publication_receipt_digest(receipt)
+    ).hex()
+    publication = {
+        "protocol": ARCA_PUBLICATION_EVIDENCE_PROTOCOL,
+        "receipt": receipt,
+        "consistency_proof": [item.hex() for item in consistency],
+    }
+    publication_sha = arca_publication_evidence_digest(publication)
+
+    bundle = dict(previous_bundle)
+    bundle.update({
+        "generation": epoch,
+        "previous_bundle_sha256": trust_state_bundle_digest(previous_bundle),
+        "arca_epoch": epoch,
+        "arca_manifest_sha256": manifest_sha,
+        "arca_publication_evidence_sha256": publication_sha,
+        "issued_at": created_at,
+        "audit_change_sha256": f"{0x79 + epoch - 3:02x}" * 32,
+    })
+    bundle_signature = ita_private.sign(
+        trust_state_bundle_signing_digest(bundle)
+    ).hex()
+
+    tree_candidate = VerifierStateCandidate(
+        domain="transparency_tree_head",
+        subject_id="log-prod",
+        sequence=epoch,
+        predecessor_sha256=previous_tree.object_sha256,
+        scope="production",
+        canonical_object=canonical_json({
+            "protocol": TREE_HEAD_PROTOCOL,
+            "log_id": "log-prod",
+            "sequence": epoch,
+            "previous_tree_head_sha256": previous_tree.object_sha256,
+            "tree_size": tree_size,
+            "tree_root_sha256": tree_root,
+            "log_key_id": "log-key-1",
+            "manifest_epoch": epoch,
+            "manifest_sha256": manifest_sha,
+            "receipt_sha256": tree_head_receipt_digest(receipt),
+            "policy_id": "policy-prod",
+            "policy_sha256": previous_object["policy_sha256"],
+            "scope": "production",
+        }),
+        canonical_evidence=canonical_json({
+            "protocol": TREE_HEAD_EVIDENCE_PROTOCOL,
+            "receipt": receipt,
+            "consistency_proof": [item.hex() for item in consistency],
+        }),
+        verification_profile=TREE_HEAD_PROFILE,
+    )
+    arca_object = {
+        "protocol": ARCA_EPOCH_PROTOCOL,
+        "arca_id": "arca-prod",
+        "epoch": epoch,
+        "previous_manifest_sha256": previous_object["manifest_sha256"],
+        "manifest_sha256": manifest_sha,
+        "publication_evidence_sha256": publication_sha,
+        "bundle_generation": epoch,
+        "bundle_sha256": trust_state_bundle_digest(bundle),
+        "policy_id": "policy-prod",
+        "policy_sequence": 1,
+        "policy_sha256": previous_object["policy_sha256"],
+        "scope_id": "production",
+        "log_id": "log-prod",
+        "log_key_id": "log-key-1",
+        "tree_size": tree_size,
+        "tree_root_sha256": tree_root,
+        "tree_head_object_sha256": tree_candidate.object_sha256,
+    }
+    arca_evidence = dict(previous_evidence)
+    arca_evidence.update({
+        "trust_bundle": bundle,
+        "trust_bundle_signature": bundle_signature,
+        "signed_manifest": signed_manifest,
+        "publication_evidence": publication,
+    })
+    arca_candidate = VerifierStateCandidate(
+        domain="arca_epoch",
+        subject_id="arca-prod",
+        sequence=epoch,
+        predecessor_sha256=previous_arca.object_sha256,
+        scope="production",
+        canonical_object=canonical_json(arca_object),
+        canonical_evidence=canonical_json(arca_evidence),
+        verification_profile=ARCA_EPOCH_PROFILE,
+    )
+    return arca_candidate, tree_candidate, verification_time
+
+
 def _accept_real_epoch_two_state(
     store, genesis_arca, genesis_tree, epoch2_arca, epoch2_tree,
     validation_context, trust_inputs,
@@ -1421,3 +1648,107 @@ def test_epoch_three_invalid_rfc6962_consistency_proof_preserves_epoch_two(tmp_p
     assert store.get("transparency_tree_head", "log-prod") == prior_tree
     assert len(store.history("arca_epoch", "arca-prod")) == 2
     assert len(store.history("transparency_tree_head", "log-prod")) == 2
+
+
+def test_real_signed_epochs_four_and_five_extend_chain_and_survive_restart(tmp_path):
+    from kee.unified_verifier_state import UnifiedVerifierStateStore
+
+    genesis_arca, validation_context, trust_inputs, genesis_tree = _real_genesis_fixture()
+    epoch2_arca, epoch2_tree = _real_epoch_two_fixture(
+        genesis_arca, genesis_tree, trust_inputs
+    )
+    epoch3_arca, epoch3_tree = _real_epoch_three_fixture(
+        genesis_arca, genesis_tree, epoch2_arca, epoch2_tree
+    )
+    path = tmp_path / "epochs-four-five.db"
+    store = UnifiedVerifierStateStore(path)
+    _accept_real_epoch_two_state(
+        store, genesis_arca, genesis_tree, epoch2_arca, epoch2_tree,
+        validation_context, trust_inputs,
+    )
+    store.accept_batch(
+        [epoch3_arca, epoch3_tree],
+        validators=_real_epoch_validators(
+            trust_inputs, verification_time="2026-12-27T00:05:00Z"
+        ),
+        verification_time="2026-12-27T00:05:00Z",
+    )
+
+    epoch4_arca, epoch4_tree, epoch4_time = _real_epoch_next_fixture(
+        epoch3_arca, epoch3_tree,
+        [genesis_arca, epoch2_arca, epoch3_arca],
+    )
+    store.accept_batch(
+        [epoch4_arca, epoch4_tree],
+        validators=_real_epoch_validators(trust_inputs, verification_time=epoch4_time),
+        verification_time=epoch4_time,
+    )
+    epoch5_arca, epoch5_tree, epoch5_time = _real_epoch_next_fixture(
+        epoch4_arca, epoch4_tree,
+        [genesis_arca, epoch2_arca, epoch3_arca, epoch4_arca],
+    )
+    store.accept_batch(
+        [epoch5_arca, epoch5_tree],
+        validators=_real_epoch_validators(trust_inputs, verification_time=epoch5_time),
+        verification_time=epoch5_time,
+    )
+
+    arca_head = store.get("arca_epoch", "arca-prod")
+    tree_head = store.get("transparency_tree_head", "log-prod")
+    assert arca_head.sequence == 5
+    assert arca_head.object_sha256 == epoch5_arca.object_sha256
+    assert tree_head.sequence == 5
+    assert tree_head.object_sha256 == epoch5_tree.object_sha256
+    assert len(store.history("arca_epoch", "arca-prod")) == 5
+    assert len(store.history("transparency_tree_head", "log-prod")) == 5
+
+    restarted = UnifiedVerifierStateStore(path)
+    assert restarted.get("arca_epoch", "arca-prod") == arca_head
+    assert restarted.get("transparency_tree_head", "log-prod") == tree_head
+    assert len(restarted.history("arca_epoch", "arca-prod")) == 5
+    assert len(restarted.history("transparency_tree_head", "log-prod")) == 5
+
+
+def test_epoch_four_invalid_consistency_proof_preserves_epoch_three(tmp_path):
+    from kee.unified_verifier_state import UnifiedVerifierStateStore
+
+    genesis_arca, validation_context, trust_inputs, genesis_tree = _real_genesis_fixture()
+    epoch2_arca, epoch2_tree = _real_epoch_two_fixture(
+        genesis_arca, genesis_tree, trust_inputs
+    )
+    epoch3_arca, epoch3_tree = _real_epoch_three_fixture(
+        genesis_arca, genesis_tree, epoch2_arca, epoch2_tree
+    )
+    epoch4_arca, epoch4_tree, verification_time = _real_epoch_next_fixture(
+        epoch3_arca, epoch3_tree,
+        [genesis_arca, epoch2_arca, epoch3_arca],
+        bad_consistency=True,
+    )
+    store = UnifiedVerifierStateStore(tmp_path / "invalid-epoch-four.db")
+    _accept_real_epoch_two_state(
+        store, genesis_arca, genesis_tree, epoch2_arca, epoch2_tree,
+        validation_context, trust_inputs,
+    )
+    store.accept_batch(
+        [epoch3_arca, epoch3_tree],
+        validators=_real_epoch_validators(
+            trust_inputs, verification_time="2026-12-27T00:05:00Z"
+        ),
+        verification_time="2026-12-27T00:05:00Z",
+    )
+    prior_arca = store.get("arca_epoch", "arca-prod")
+    prior_tree = store.get("transparency_tree_head", "log-prod")
+
+    with pytest.raises(VerifierRegistryError, match="consistency proof"):
+        store.accept_batch(
+            [epoch4_arca, epoch4_tree],
+            validators=_real_epoch_validators(
+                trust_inputs, verification_time=verification_time
+            ),
+            verification_time=verification_time,
+        )
+
+    assert store.get("arca_epoch", "arca-prod") == prior_arca
+    assert store.get("transparency_tree_head", "log-prod") == prior_tree
+    assert len(store.history("arca_epoch", "arca-prod")) == 3
+    assert len(store.history("transparency_tree_head", "log-prod")) == 3
