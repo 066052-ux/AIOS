@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from hashlib import sha256
+import re
 from typing import Mapping
 
 from cryptography.exceptions import InvalidSignature
@@ -84,8 +85,8 @@ def _digest(value: object, field: str, *, nullable: bool = False) -> str | None:
 
 def _timestamp(value: object, field: str) -> datetime:
     if (not isinstance(value, str)
-            or not __import__("re").fullmatch(
-                r"\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{6})?Z", value
+             or not re.fullmatch(
+                r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{6})?Z", value
             )):
         raise TrustBundleError(f"{field} must be canonical UTC seconds or six-digit fractional seconds")
     try:
@@ -94,13 +95,6 @@ def _timestamp(value: object, field: str) -> datetime:
         raise TrustBundleError(f"{field} must be a valid ISO-8601 UTC timestamp") from exc
     if parsed.tzinfo is None or parsed.utcoffset() != timezone.utc.utcoffset(parsed):
         raise TrustBundleError(f"{field} must be UTC")
-    # Require the exact supported representation: seconds and optional 1-6 digit fraction.
-    rendered = parsed.isoformat(timespec="microseconds" if parsed.microsecond else "seconds")
-    expected = rendered.replace("+00:00", "Z")
-    if value != expected and not (
-        parsed.microsecond and value == parsed.strftime("%Y-%m-%dT%H:%M:%S.%fZ").rstrip("0").replace(".Z", "Z")
-    ):
-        raise TrustBundleError(f"{field} is not in canonical UTC timestamp form")
     return parsed
 
 
