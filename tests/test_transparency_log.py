@@ -225,3 +225,65 @@ def test_receipt_signature_tampering_and_unknown_fields_fail_closed():
             expected_log_id="log-prod", expected_manifest_sha256="c" * 64,
             expected_epoch=7,
         )
+
+
+def test_consistency_proofs_exhaustive_prefix_pairs_through_64_leaves():
+    """Exercise every old/new prefix pair, including odd and power-of-two sizes."""
+    leaves = [
+        sha256(f"property-leaf-{index}".encode()).digest()
+        for index in range(64)
+    ]
+    roots = [_tree_hash(leaves[:size]).hex() for size in range(1, 65)]
+    for new_size in range(2, 65):
+        for old_size in range(1, new_size):
+            proof = _consistency_proof(old_size, leaves[:new_size])
+            assert verify_consistency_proof(
+                old_size,
+                new_size,
+                roots[old_size - 1],
+                roots[new_size - 1],
+                [item.hex() for item in proof],
+            ), (old_size, new_size, len(proof))
+
+
+def test_consistency_proof_rejects_each_mutated_node_across_tree_shapes():
+    leaves = [
+        sha256(f"mutation-leaf-{index}".encode()).digest()
+        for index in range(17)
+    ]
+    cases = [(1, 2), (1, 3), (2, 3), (3, 5), (4, 8), (5, 9), (7, 16), (8, 17)]
+    for old_size, new_size in cases:
+        proof = _consistency_proof(old_size, leaves[:new_size])
+        old_root = _tree_hash(leaves[:old_size]).hex()
+        new_root = _tree_hash(leaves[:new_size]).hex()
+        assert proof, (old_size, new_size)
+        for index, original in enumerate(proof):
+            mutated = bytearray(original)
+            mutated[index % len(mutated)] ^= 0x01
+            tampered = list(proof)
+            tampered[index] = bytes(mutated)
+            assert not verify_consistency_proof(
+                old_size, new_size, old_root, new_root,
+                [item.hex() for item in tampered],
+            ), (old_size, new_size, index)
+
+
+def test_consistency_proof_rejects_truncated_and_excess_paths():
+    leaves = [
+        sha256(f"path-shape-leaf-{index}".encode()).digest()
+        for index in range(9)
+    ]
+    for old_size, new_size in [(1, 9), (3, 8), (5, 9), (7, 9)]:
+        proof = _consistency_proof(old_size, leaves[:new_size])
+        old_root = _tree_hash(leaves[:old_size]).hex()
+        new_root = _tree_hash(leaves[:new_size]).hex()
+        if len(proof) > 1:
+            assert not verify_consistency_proof(
+                old_size, new_size, old_root, new_root,
+                [item.hex() for item in proof[:-1]],
+            )
+        with pytest.raises(TransparencyLogError):
+            verify_consistency_proof(
+                old_size, new_size, old_root, new_root,
+                [item.hex() for item in proof] + ["ff" * 32],
+            )
