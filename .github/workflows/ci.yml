@@ -17,6 +17,7 @@ on:
       - feat/kee-m052-conflict-diagnosis-policy
       - feat/kee-m052-conflict-diagnosis-policy-v2
       - feat/kee-m052-recovery-authorization
+      - feat/kee-m052-recovery-execution-runtime
   pull_request:
     branches:
       - feat/kee-m052-independent-anti-rollback-runtime
@@ -35,6 +36,7 @@ on:
       - feat/kee-m052-witness-gossip-runtime
       - feat/kee-m052-recovery-evidence-verifier
       - feat/kee-m052-conflict-diagnosis-policy-v2
+      - feat/kee-m052-recovery-authorization
 
 jobs:
   test:
