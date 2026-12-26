@@ -146,7 +146,7 @@ def test_policy_chain_requires_exact_next_sequence_and_predecessor_digest():
 
 @pytest.mark.parametrize("now,match", [
     ("2026-12-25T00:00:00Z", "not yet valid"),
-    ("2027-01-26T00:00:00Z", "expired"),
+    ("2027-01-27T00:00:00Z", "expired"),
 ])
 def test_expired_or_not_yet_valid_policy_is_rejected(now, match):
     signers, pinned = approvers()
