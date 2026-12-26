@@ -39,6 +39,8 @@ ROOT_OF_ROOTS_DOMAIN = b"KEE:TRUST:ROOT_OF_ROOTS:V1\0"
 ITA_AUTHORIZATION_DOMAIN = b"KEE:TRUST:ITA:AUTHORIZATION:V1\0"
 ITA_AUTHORIZATION_SIGNATURE_DOMAIN = b"KEE:TRUST:ITA:AUTHORIZATION:SIGNATURE:V1\0"
 
+LOG_KEY_REGISTRY_DOMAIN = b"KEE:TRUST:LOG_KEY_REGISTRY:V1\\0"
+
 _AUTH_FIELDS = frozenset({
     "protocol", "ita_id", "authority_key_id", "public_key",
     "not_before", "not_after", "revoked_at", "scope_id",
