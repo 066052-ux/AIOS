@@ -21,7 +21,9 @@ STATE_DOMAINS = frozenset({
     "trust_policy", "arca_epoch", "transparency_tree_head",
 })
 _OBJECT_DOMAIN = b"KEE:M052:F7E:C:VERIFIER_STATE_OBJECT:V1\0"
-_EVIDENCE_DOMAIN = b"KEE:M052:F7E:C:VERIFIER_STATE_EVIDENCE:V1\0"\n_SNAPSHOT_DOMAIN = b"KEE:M052:F7E:C:VERIFIER_STATE_SNAPSHOT:V1\0"\n_SNAPSHOT_FORMAT = "kee.m052.f7e.c.verifier-state-snapshot.v1"
+_EVIDENCE_DOMAIN = b"KEE:M052:F7E:C:VERIFIER_STATE_EVIDENCE:V1\\0"
+_SNAPSHOT_DOMAIN = b"KEE:M052:F7E:C:VERIFIER_STATE_SNAPSHOT:V1\\0"
+_SNAPSHOT_FORMAT = "kee.m052.f7e.c.verifier-state-snapshot.v1"
 
 
 class UnifiedVerifierStateError(ValueError):
