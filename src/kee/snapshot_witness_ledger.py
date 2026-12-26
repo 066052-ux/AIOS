@@ -54,7 +54,7 @@ def _certificate_digest(certificate: Mapping[str, object]) -> str:
     unsigned = dict(certificate)
     supplied = unsigned.pop("quorum_sha256", None)
     calculated = sha256(
-        b"KEE:M052:F7E:C:SNAPSHOT:WITNESS:QUORUM:V1\0"
+        b"KEE:M052:F7E:C:SNAPSHOT:WITNESS:QUORUM:V2\0"
         + canonical_json(unsigned)
     ).hexdigest()
     if supplied != calculated:
@@ -113,6 +113,8 @@ class SQLiteSnapshotWitnessLedger:
                     raise ValueError("non-canonical certificate JSON")
                 if not isinstance(certificate, dict):
                     raise ValueError("certificate must be an object")
+                if certificate.get("scope_id") != scope_id:
+                    raise ValueError("certificate scope does not match ledger scope")
                 if certificate.get("generation") != generation:
                     raise ValueError("certificate generation does not match ledger")
                 if certificate.get("previous_attestation_sha256") != predecessor:
@@ -149,6 +151,7 @@ class SQLiteSnapshotWitnessLedger:
                 attestations, policy=policy,
                 expected_snapshot_sha256=expected_snapshot_sha256,
                 expected_verified_heads_sha256=expected_verified_heads_sha256,
+                expected_scope_id=scope,
             )
         except SnapshotWitnessError as exc:
             raise SnapshotWitnessLedgerError("witness quorum verification failed") from exc
