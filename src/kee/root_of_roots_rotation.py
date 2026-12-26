@@ -250,6 +250,7 @@ class VerifiedRootOfRootsChain:
     root_threshold: int
     signer_keys: tuple[tuple[str, bytes], ...]
     transition_sha256s: tuple[str, ...]
+    signer_ids: tuple[str, ...] = ()
 
 
 def verify_root_of_roots_chain(
@@ -282,6 +283,7 @@ def verify_root_of_roots_chain(
     previous_digest = None
     historical_material = set(current_keys.values())
     digests: list[str] = []
+    historical_signer_ids = set(current_keys)
     for index, (transition, signatures) in enumerate(transition_records, start=1):
         try:
             verified = verify_root_of_roots_transition(
@@ -297,6 +299,8 @@ def verify_root_of_roots_chain(
         except (RootOfRootsRotationError, TypeError, ValueError) as exc:
             raise RootOfRootsRotationError(f"Root-of-Roots transition {index} rejected: {exc}") from exc
         new_keys = dict(verified.new_signer_keys)
+        historical_signer_ids.update(verified.old_signer_ids)
+        historical_signer_ids.update(verified.new_signer_ids)
         if set(new_keys.values()) & historical_material:
             raise RootOfRootsRotationError("Root-of-Roots rotation reuses historical key material")
         historical_material.update(new_keys.values())
@@ -315,6 +319,7 @@ def verify_root_of_roots_chain(
         root_id=root_id, generation=generation, root_sha256=current_digest,
         root_threshold=current_threshold, signer_keys=tuple(sorted(current_keys.items())),
         transition_sha256s=tuple(digests),
+        signer_ids=tuple(sorted(historical_signer_ids)),
     )
 
 
