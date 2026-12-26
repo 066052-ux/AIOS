@@ -117,7 +117,7 @@ def test_ita_authorization_rejects_duplicate_signers_and_wrong_scope():
 @pytest.mark.parametrize(
     ("changes", "message"),
     [
-        ({"not_before": "2027-01-01T00:00:00Z"}, "not yet valid"),
+        ({"not_before": "2026-12-27T00:00:00Z"}, "not yet valid"),
         ({"not_after": "2026-12-26T12:00:00Z"}, "expired"),
         ({"revoked_at": "2026-12-26T11:59:59Z"}, "revoked"),
     ],
