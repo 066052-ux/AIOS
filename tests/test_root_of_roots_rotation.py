@@ -194,3 +194,25 @@ def test_root_of_roots_rejects_expired_and_threshold_downgrade():
             expected_root_sha256=root_of_roots_keyset_digest(new_public),
             verification_time="2026-12-26T12:00:00Z", minimum_threshold=2,
         )
+
+
+def test_root_of_roots_chain_revalidates_historical_transition_at_acceptance_time():
+    old_private, old_public, new_private, new_public = roots()
+    historical = transition(old_public, new_public)
+    historical["expires_at"] = "2026-12-26T11:00:00Z"
+    historical_signatures = signatures(historical, old_private, new_private)
+
+    verified = verify_root_of_roots_chain(
+        [(historical, historical_signatures)],
+        root_id="kee-global-root",
+        initial_signer_keys=old_public,
+        initial_root_threshold=2,
+        initial_generation=1,
+        expected_generation=2,
+        expected_root_sha256=root_of_roots_keyset_digest(new_public),
+        verification_time="2026-12-26T12:00:00Z",
+        minimum_threshold=2,
+        transition_verification_times=("2026-12-26T10:30:00Z",),
+    )
+    assert verified.generation == 2
+    assert verified.root_sha256 == root_of_roots_keyset_digest(new_public)
