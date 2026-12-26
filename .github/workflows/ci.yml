@@ -18,6 +18,8 @@ on:
       - feat/kee-m052-conflict-diagnosis-policy-v2
       - feat/kee-m052-recovery-authorization
       - feat/kee-m052-recovery-execution-runtime
+      - feat/kee-m052-recovery-execution-runtime
+      - feat/kee-m052-recovery-integrity-dr
   pull_request:
     branches:
       - feat/kee-m052-independent-anti-rollback-runtime
