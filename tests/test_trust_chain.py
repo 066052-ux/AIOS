@@ -406,6 +406,7 @@ def _root_anchored_chain_with_policy(policy, registry_digest):
 def test_policy_verification_uses_reconstructed_approver_root_and_bundle_digest():
     policy = _policy_for_chain()
     registry_digest = transparency_log_key_registry_digest(policy)
+    assert registry_digest == "8aa2fa600f784241738ff36f6d31d7b83bb187096f4eeff580e88818e3e846ad"
     chain, signatures = _root_anchored_chain_with_policy(policy, registry_digest)
 
     verified = verify_transparency_policy_for_chain(
