@@ -949,7 +949,7 @@ def verify_rotated_root_anchored_trust_chain(
     bundle_bytes: bytes | str,
     bundle_signature: str,
     authorization: Mapping[str, object] | bytes | str,
-    authorization_signatures: Sequence[Mapping[str, object]],
+    authorization_signatures: Sequence[Mapping[str, object]] | bytes | str,
     root_transition_records: Sequence[tuple[bytes | str, bytes | str]],
     approver_transition_records: Sequence[tuple[bytes | str, bytes | str]],
     *,
@@ -976,6 +976,15 @@ def verify_rotated_root_anchored_trust_chain(
     if not isinstance(genesis_trust_anchor, RootOfRootsTrustAnchor):
         raise TrustChainError("an externally provisioned Root-of-Roots genesis anchor is required")
     bundle = parse_trust_state_bundle(bundle_bytes)
+    if isinstance(authorization_signatures, (bytes, str)):
+        parsed_authorization_signatures = _parse_canonical_rotation_record(
+            authorization_signatures, label="ITA authorization signatures"
+        )
+        if not isinstance(parsed_authorization_signatures, list):
+            raise TrustChainError("ITA authorization signatures must be a canonical JSON array")
+        authorization_signatures = parsed_authorization_signatures
+    elif not isinstance(authorization_signatures, Sequence):
+        raise TrustChainError("ITA authorization signatures must be a sequence")
     min_root = (
         genesis_trust_anchor.minimum_threshold
         if minimum_root_threshold is None else
