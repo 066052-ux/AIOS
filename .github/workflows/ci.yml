@@ -17,7 +17,9 @@ on:
       - feat/kee-m052-signed-trust-policy
       - feat/kee-m052-trust-policy-state-store
       - feat/kee-m052-approver-root-rotation
+      - feat/kee-m052-f7e-a-trust-bundle-primitives
       - feat/kee-m052-approver-root-state-store
+      - feat/kee-m052-f7e-a-trust-bundle-primitives
       - feat/kee-m052-transparency-log-verifier
       - feat/kee-m052-verifier-tree-head-store
       - feat/kee-m052-independent-anti-rollback-runtime
