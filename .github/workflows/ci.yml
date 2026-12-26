@@ -15,6 +15,7 @@ on:
       - feat/kee-m052-independent-anti-rollback-runtime
   pull_request:
     branches:
+      - feat/kee-m052-independent-anti-rollback-runtime
       - feat/kee-m052-failure-hardening
       - feat/kee-m052-https-e2e-v3
       - main
