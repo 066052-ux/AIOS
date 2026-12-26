@@ -19,8 +19,9 @@ digest. The policy digest uses a separate domain.
 ## Approval
 
 - Approver Ed25519 public keys are pinned outside this policy document.
-- A policy is accepted only with the configured number of distinct valid
-  approver signatures.
+- A policy is accepted only with at least the verifier-pinned minimum number
+  of distinct valid approver signatures. The policy cannot lower this external
+  minimum by changing its own `approver_threshold` field.
 - Unknown approvers, duplicate signatures, reused pinned key material,
   malformed signatures, and insufficient threshold fail closed.
 - The approver root set is not self-updated by a policy signed only by its own
