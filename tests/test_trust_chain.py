@@ -10,6 +10,11 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from kee.anchor_protocol import canonical_json
 from kee.trust_authority_bundle import TRUST_BUNDLE_PROTOCOL, trust_state_bundle_signing_digest
 from kee.approver_root_rotation import approver_root_digest
+from kee.transparency_trust_policy import (
+    TRUST_POLICY_PROTOCOL,
+    trust_policy_digest,
+    trust_policy_signing_digest,
+)
 from kee.trust_chain import (
     ITA_AUTHORIZATION_PROTOCOL,
     RootOfRootsTrustAnchor,
@@ -19,6 +24,8 @@ from kee.trust_chain import (
     verify_ita_authority_authorization,
     verify_root_anchored_trust_bundle,
     verify_root_anchored_trust_chain,
+    verify_transparency_policy_for_chain,
+    transparency_log_key_registry_digest,
 )
 
 
@@ -334,4 +341,112 @@ def test_root_anchored_chain_rejects_bundle_self_asserted_approver_root():
             initial_root_threshold=2,
             initial_approver_root_generation=1,
             minimum_approver_root_threshold=2,
+        )
+
+
+def _policy_for_chain():
+    return {
+        "protocol": TRUST_POLICY_PROTOCOL,
+        "policy_id": "policy-prod",
+        "sequence": 1,
+        "previous_policy_sha256": None,
+        "issued_at": "2026-12-26T10:00:00Z",
+        "expires_at": "2027-01-26T10:00:00Z",
+        "approver_threshold": 2,
+        "log_keys": [{
+            "log_id": "log-prod",
+            "key_id": "log-key-v1",
+            "public_key": "11" * 32,
+            "not_before": "2026-01-01T00:00:00Z",
+            "not_after": "2027-01-01T00:00:00Z",
+            "revoked_at": None,
+        }],
+    }
+
+
+def _policy_signatures(policy, approver_a, approver_b):
+    message = trust_policy_signing_digest(policy)
+    return [
+        {"approver_id": "approver-a", "signature": approver_a.sign(message).hex()},
+        {"approver_id": "approver-b", "signature": approver_b.sign(message).hex()},
+    ]
+
+
+def _root_anchored_chain_with_policy(policy, registry_digest):
+    anchor, authorization, root_signatures, _ = fixture()
+    approver_a, approver_pub_a = key(0x61)
+    approver_b, approver_pub_b = key(0x62)
+    pinned_approver_root = {
+        "approver-a": approver_pub_a,
+        "approver-b": approver_pub_b,
+    }
+    bundle = bundle_for_root(anchor)
+    bundle["approver_root_generation"] = 1
+    bundle["approver_root_sha256"] = approver_root_digest(pinned_approver_root)
+    bundle["policy_id"] = policy["policy_id"]
+    bundle["policy_sequence"] = policy["sequence"]
+    bundle["policy_sha256"] = trust_policy_digest(policy)
+    bundle["log_key_registry_sha256"] = registry_digest
+    ita_private = Ed25519PrivateKey.from_private_bytes(bytes([0x51]) * 32)
+    raw_bundle = canonical_json(bundle)
+    bundle_signature = ita_private.sign(trust_state_bundle_signing_digest(bundle)).hex()
+    chain = verify_root_anchored_trust_chain(
+        raw_bundle, bundle_signature, canonical_json(authorization), root_signatures, [],
+        trust_anchor=anchor, expected_ita_id="ita-prod",
+        expected_authority_key_id="ita-key-v3", required_scope_id="production",
+        verification_time="2026-12-26T12:00:00Z",
+        initial_approver_keys=pinned_approver_root,
+        initial_root_threshold=2,
+        initial_approver_root_generation=1,
+        minimum_approver_root_threshold=2,
+    )
+    return chain, _policy_signatures(policy, approver_a, approver_b)
+
+
+def test_policy_verification_uses_reconstructed_approver_root_and_bundle_digest():
+    policy = _policy_for_chain()
+    registry_digest = transparency_log_key_registry_digest(policy)
+    chain, signatures = _root_anchored_chain_with_policy(policy, registry_digest)
+
+    verified = verify_transparency_policy_for_chain(
+        chain, canonical_json(policy), canonical_json(signatures),
+        verification_time="2026-12-26T12:00:00Z",
+        previous_policy_sequence=0,
+        previous_policy_sha256=None,
+        minimum_policy_approver_threshold=2,
+    )
+
+    assert verified.policy.policy_sha256 == trust_policy_digest(policy)
+    assert verified.log_key_registry_sha256 == registry_digest
+    assert verified.policy.log_key_registry.resolve(
+        log_id="log-prod", key_id="log-key-v1",
+        issued_at="2026-12-26T12:00:00Z",
+    ) == bytes.fromhex("11" * 32)
+
+
+def test_policy_verification_rejects_registry_digest_not_bound_by_bundle():
+    policy = _policy_for_chain()
+    chain, signatures = _root_anchored_chain_with_policy(policy, "ff" * 32)
+
+    with pytest.raises(TrustChainError, match="registry digest"):
+        verify_transparency_policy_for_chain(
+            chain, canonical_json(policy), canonical_json(signatures),
+            verification_time="2026-12-26T12:00:00Z",
+            previous_policy_sequence=0,
+            previous_policy_sha256=None,
+            minimum_policy_approver_threshold=2,
+        )
+
+
+def test_policy_verification_rejects_noncanonical_policy_evidence():
+    policy = _policy_for_chain()
+    registry_digest = transparency_log_key_registry_digest(policy)
+    chain, signatures = _root_anchored_chain_with_policy(policy, registry_digest)
+
+    with pytest.raises(TrustChainError, match="not canonical"):
+        verify_transparency_policy_for_chain(
+            chain, canonical_json(policy) + b" ", canonical_json(signatures),
+            verification_time="2026-12-26T12:00:00Z",
+            previous_policy_sequence=0,
+            previous_policy_sha256=None,
         )
