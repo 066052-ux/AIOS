@@ -22,7 +22,7 @@ from kee.trust_chain import (
     TrustChainError,
     verify_ita_authority_authorization,
 )
-from kee.unified_verifier_state import VerifierStateCandidate, VerifierValidationContext
+from kee.unified_verifier_state import VerifierStateCandidate, VerifierStateRecord, VerifierValidationContext
 from kee.verifier_registry import VerifiedDomainState, VerifierRegistryError
 
 ITA_AUTHORIZATION_EVIDENCE_PROTOCOL = "kee.trust.ita.authorization_evidence.v1"
@@ -233,6 +233,87 @@ def verify_ita_authorization_candidate_context(
     )
 
 
+def verify_accepted_ita_authorization_context(
+    record: VerifierStateRecord,
+    context: VerifierValidationContext,
+    trust_inputs: Mapping[str, object],
+    verification_time: str,
+) -> VerifiedITAAuthorizationContext:
+    """Re-verify the current accepted ITA record without requiring a new candidate."""
+    if not isinstance(record, VerifierStateRecord):
+        raise VerifierRegistryError("an accepted ITA state record is required")
+    candidate = record.candidate
+    if candidate.domain != "ita_authorization":
+        raise VerifierRegistryError("accepted ITA record has another state domain")
+    if context.records.get(("ita_authorization", candidate.subject_id)) != record:
+        raise VerifierRegistryError("ITA record is not the current accepted transaction snapshot")
+    if candidate.verification_profile != ITA_AUTHORIZATION_PROFILE:
+        raise VerifierRegistryError("unsupported accepted ITA authorization profile")
+
+    authorization = _parse_canonical(candidate.canonical_object, "accepted ITA authorization")
+    evidence = _parse_canonical(candidate.canonical_evidence, "accepted ITA authorization evidence")
+    if not isinstance(authorization, Mapping):
+        raise VerifierRegistryError("accepted ITA authorization must be an object")
+    if authorization.get("protocol") != ITA_AUTHORIZATION_V2_PROTOCOL:
+        raise VerifierRegistryError("accepted ITA authorization must use protocol v2")
+    if not isinstance(evidence, Mapping) or set(evidence) != _EVIDENCE_FIELDS:
+        raise VerifierRegistryError("accepted ITA evidence has an invalid exact schema")
+    if evidence.get("protocol") != ITA_AUTHORIZATION_EVIDENCE_PROTOCOL:
+        raise VerifierRegistryError("unsupported accepted ITA evidence protocol")
+    signatures = evidence.get("signatures")
+    if not isinstance(signatures, list):
+        raise VerifierRegistryError("accepted ITA signatures must be an array")
+
+    ita_id = trust_inputs.get("ita_id")
+    authority_key_id = trust_inputs.get("authority_key_id")
+    scope_id = trust_inputs.get("scope_id")
+    if not all(isinstance(item, str) and item for item in (ita_id, authority_key_id, scope_id)):
+        raise VerifierRegistryError("out-of-band ITA identity, key identity and scope pins are required")
+    if candidate.subject_id != ita_id or candidate.scope != scope_id:
+        raise VerifierRegistryError("accepted ITA identity or scope does not match verifier pins")
+
+    generation = _positive(authorization.get("authorization_generation"), "authorization_generation")
+    previous = authorization.get("previous_authorization_sha256")
+    if generation != candidate.sequence:
+        raise VerifierRegistryError("accepted ITA sequence does not match signed authorization generation")
+    if previous != candidate.predecessor_sha256:
+        raise VerifierRegistryError("accepted ITA predecessor does not match signed authorization")
+    if generation == 1 and previous is not None:
+        raise VerifierRegistryError("genesis accepted ITA authorization has a predecessor")
+    if generation > 1 and previous is None:
+        raise VerifierRegistryError("non-genesis accepted ITA authorization lacks predecessor digest")
+
+    root_inputs = trust_inputs.get("root_of_roots_trust_inputs")
+    if not isinstance(root_inputs, Mapping):
+        raise VerifierRegistryError("out-of-band Root-of-Roots trust inputs are required")
+    try:
+        anchor = _active_root_anchor(context, root_inputs, verification_time)
+        verified = verify_ita_authority_authorization(
+            candidate.canonical_object,
+            signatures,
+            trust_anchor=anchor,
+            expected_ita_id=ita_id,
+            expected_authority_key_id=authority_key_id,
+            required_scope_id=scope_id,
+            verification_time=verification_time,
+            expected_authorization_generation=generation,
+            expected_previous_authorization_sha256=previous,
+        )
+    except (TrustChainError, VerifierRegistryError) as exc:
+        raise VerifierRegistryError(f"accepted ITA authorization verification failed: {exc}") from exc
+
+    state = VerifiedDomainState(
+        domain=candidate.domain,
+        subject_id=candidate.subject_id,
+        sequence=candidate.sequence,
+        scope=candidate.scope,
+        object_sha256=candidate.object_sha256,
+        evidence_sha256=candidate.evidence_sha256,
+        verification_profile=candidate.verification_profile,
+    )
+    return VerifiedITAAuthorizationContext(state=state, authority=verified, root_anchor=anchor)
+
+
 def verify_ita_authorization_candidate(
     candidate: VerifierStateCandidate,
     context: VerifierValidationContext,
@@ -250,5 +331,6 @@ __all__ = [
     "ITA_AUTHORIZATION_PROFILE",
     "VerifiedITAAuthorizationContext",
     "verify_ita_authorization_candidate_context",
+    "verify_accepted_ita_authorization_context",
     "verify_ita_authorization_candidate",
 ]

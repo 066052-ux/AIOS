@@ -24,6 +24,7 @@ from kee.ita_authorization_adapter import (
     ITA_AUTHORIZATION_PROFILE,
     verify_ita_authorization_candidate,
     verify_ita_authorization_candidate_context,
+    verify_accepted_ita_authorization_context,
 )
 
 
@@ -151,6 +152,42 @@ def test_ita_context_exposes_verified_authority_and_active_root_anchor():
     assert result.root_anchor.generation == 2
     assert result.root_anchor.pinned_sha256 == authorization["root_sha256"]
     assert result.root_anchor.threshold == 2
+
+
+def test_accepted_ita_context_reverifies_current_record_without_new_candidate():
+    candidate, base_context, trust_inputs, authorization, _ = _fixtures()
+    record = VerifierStateRecord(
+        candidate=candidate, accepted_at="2026-12-26T12:00:00Z"
+    )
+    accepted_context = VerifierValidationContext(
+        heads=base_context.heads,
+        batch=(),
+        records={
+            **base_context.records,
+            ("ita_authorization", "ita-prod"): record,
+        },
+    )
+    result = verify_accepted_ita_authorization_context(
+        record, accepted_context, trust_inputs, "2026-12-26T12:30:00Z"
+    )
+    assert result.state.object_sha256 == candidate.object_sha256
+    assert result.authority.ita_id == "ita-prod"
+    assert result.root_anchor.generation == 2
+
+
+def test_accepted_ita_context_rejects_record_not_in_current_snapshot():
+    candidate, context, trust_inputs, _, _ = _fixtures()
+    record = VerifierStateRecord(
+        candidate=candidate, accepted_at="2026-12-26T12:00:00Z"
+    )
+    try:
+        verify_accepted_ita_authorization_context(
+            record, context, trust_inputs, "2026-12-26T12:30:00Z"
+        )
+    except VerifierRegistryError as exc:
+        assert "current accepted transaction snapshot" in str(exc)
+    else:
+        raise AssertionError("unaccepted ITA record was treated as accepted")
 
 
 def test_ita_adapter_rejects_candidate_sequence_not_bound_by_signed_generation():

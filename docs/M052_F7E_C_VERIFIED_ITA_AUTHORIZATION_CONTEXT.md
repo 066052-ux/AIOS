@@ -24,6 +24,15 @@ returns an immutable `VerifiedITAAuthorizationContext` containing:
 The existing `verify_ita_authorization_candidate(...)` callback remains
 backward-compatible and returns only `.state`.
 
+For later ARCA epochs where the ITA authorization is unchanged, the companion
+`verify_accepted_ita_authorization_context(record, context, trust_inputs,
+verification_time)` re-verifies the exact current accepted ITA record. It
+requires that the supplied record is the one present in the transaction's
+current `context.records` snapshot, checks signed generation/predecessor
+binding, reconstructs the active Root-of-Roots anchor, and verifies the ITA
+authorization signature again. It does not accept an arbitrary historical or
+unaccepted record.
+
 ## Security properties
 
 - The ITA authorization must be protocol v2 and bind its generation and
@@ -46,5 +55,4 @@ backward-compatible and returns only `.state`.
 ## Tests
 
 The adapter tests verify the returned authority identity/key, authorization
-digest, active Root-of-Roots identity/generation/digest/threshold, and preserve
-the original callback return contract.
+digest, active Root-of-Roots identity/generation/digest/threshold, the accepted-record snapshot binding, and preserve the original callback return contract.
