@@ -15,6 +15,7 @@ on:
       - feat/kee-m052-verifier-tree-head-store
       - feat/kee-m052-transparency-log-key-lifecycle
       - feat/kee-m052-signed-trust-policy
+      - feat/kee-m052-trust-policy-state-store
       - feat/kee-m052-transparency-log-verifier
       - feat/kee-m052-verifier-tree-head-store
       - feat/kee-m052-independent-anti-rollback-runtime
@@ -37,6 +38,7 @@ on:
       - feat/kee-m052-witness-reference-engine
       - feat/kee-m052-witness-quorum-verifier
       - feat/kee-m052-witness-gossip-runtime
+      - feat/kee-m052-trust-policy-state-store
 
 jobs:
   test:
