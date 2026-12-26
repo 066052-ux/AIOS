@@ -150,7 +150,7 @@ def _prior_bundle(candidate, context):
     old_manifest = _parse(previous.canonical_object, "accepted ARCA Epoch object")
     return (
         _positive(old_bundle.get("generation"), "accepted bundle generation"),
-        old_bundle.get("bundle_sha256"),
+        trust_state_bundle_digest(old_bundle),
         old_manifest.get("manifest_sha256") if isinstance(old_manifest, Mapping) else None,
         prior,
     )
