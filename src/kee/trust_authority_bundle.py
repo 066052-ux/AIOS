@@ -246,6 +246,7 @@ class VerifiedTrustStateBundle:
     expires_at: str
     scope_id: str
     scope_complete: bool
+    scope_tenant_streams: tuple[tuple[str, str], ...] = ()
 
 
 def verify_trust_state_bundle(
@@ -321,6 +322,10 @@ def verify_trust_state_bundle(
         issued_at=value["issued_at"], expires_at=value["expires_at"],
         scope_id=value["scope"]["scope_id"],
         scope_complete=value["scope"]["complete"],
+        scope_tenant_streams=tuple(
+            (item["tenant_ref"], item["stream_ref"])
+            for item in value["scope"]["tenant_streams"]
+        ),
     )
 
 
