@@ -20,7 +20,7 @@ from kee.verifier_snapshot_witness import (
     verify_snapshot_witness_quorum,
 )
 
-LEDGER_DOMAIN = b"KEE:M052:F7E:C:SNAPSHOT:WITNESS:LEDGER:V1\\0"
+LEDGER_DOMAIN = b"KEE:M052:F7E:C:SNAPSHOT:WITNESS:LEDGER:V1\0"
 
 
 class SnapshotWitnessLedgerError(ValueError):
@@ -54,7 +54,7 @@ def _certificate_digest(certificate: Mapping[str, object]) -> str:
     unsigned = dict(certificate)
     supplied = unsigned.pop("quorum_sha256", None)
     calculated = sha256(
-        b"KEE:M052:F7E:C:SNAPSHOT:WITNESS:QUORUM:V1\\0"
+        b"KEE:M052:F7E:C:SNAPSHOT:WITNESS:QUORUM:V1\0"
         + canonical_json(unsigned)
     ).hexdigest()
     if supplied != calculated:
