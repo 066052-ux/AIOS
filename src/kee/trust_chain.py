@@ -823,7 +823,7 @@ class VerifiedARCAEvidence:
     retention_attestation_verified: bool = False
     retention_until: str | None = None
     retention_policy_id: str | None = None
-    bundle_revocation_status: "VerifiedBundleRevocationStatus | None" = None
+    bundle_revocation_status: VerifiedBundleRevocationStatus | None = None
 
 
 @dataclass(frozen=True, slots=True)
