@@ -909,6 +909,7 @@ def _real_epoch_two_fixture(genesis_arca, genesis_tree, trust_inputs, *, bad_con
     """Build a fully signed Epoch 2 over the accepted one-leaf Genesis tree."""
     from hashlib import sha256
 
+    from kee.anchor_protocol import strict_json_loads
     from kee.anti_rollback import create_manifest, manifest_digest
     from kee.arca_epoch_adapter import ARCA_EPOCH_EVIDENCE_PROTOCOL, ARCA_EPOCH_PROFILE
     from kee.transparency_log import (
