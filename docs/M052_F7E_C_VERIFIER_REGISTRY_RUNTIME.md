@@ -30,3 +30,18 @@ The added tests cover exact six-domain registration, duplicate/missing/unknown d
 4. Add cross-domain fixtures and whole-batch rollback tests using real domain verifier primitives.
 
 SQLite remains a local reference adapter, not independent production custody.
+
+
+## Phase 2B — persisted integrity and retry hardening
+
+The transaction coordinator now validates the complete persisted history before accepting a batch:
+- contiguous per-subject sequence beginning at genesis;
+- predecessor digest chain;
+- canonical object/evidence bytes and recomputed domain-separated digests;
+- UTC accepted-at values;
+- exact previous-head snapshots;
+- one-to-one agreement between latest history records and current heads.
+
+Retry handling classifies the whole batch before callbacks. Mixed retry/new batches fail closed before any callback is invoked. An all-retry batch reconstructs one coherent predecessor-head snapshot for every retried member and passes that same immutable snapshot to every callback.
+
+These checks detect accidental or unauthorized database modification relative to the locally stored digests and chain. They do not provide an external trust anchor or protect against an attacker able to rewrite the entire SQLite database and all corresponding records. SQLite remains a local reference adapter.
