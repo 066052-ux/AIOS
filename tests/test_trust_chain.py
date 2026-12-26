@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from hashlib import sha256
+from dataclasses import replace
 
 import pytest
 from cryptography.hazmat.primitives import serialization
@@ -9,6 +10,11 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from kee.anchor_protocol import canonical_json
 from kee.trust_authority_bundle import TRUST_BUNDLE_PROTOCOL, trust_state_bundle_signing_digest
+from kee.trust_chain_state import (
+    SQLiteTrustChainHighWaterStore,
+    TrustChainHighWater,
+    build_trust_chain_high_water,
+)
 from kee.approver_root_rotation import approver_root_digest
 from kee.root_of_roots_rotation import (
     ROOT_OF_ROOTS_ROTATION_PROTOCOL, root_of_roots_keyset_digest,
@@ -1020,3 +1026,54 @@ def test_future_bundle_revocation_is_reported_but_not_yet_applied():
         verification_time="2026-12-26T12:00:00Z",
     )
     assert verified.bundle_revocation_status.future_revocations_matched == 1
+
+
+def test_f7e_c_builder_commits_only_verified_f7e_b_results(tmp_path):
+    fixture_data = _build_arca_evidence_fixture()
+    receipt = fixture_data["evidence"]["receipt"]
+    verified_arca = verify_arca_evidence_for_policy(
+        fixture_data["verified_policy"],
+        canonical_json(fixture_data["arca_authorization"]),
+        fixture_data["arca_auth_signature"],
+        canonical_json(fixture_data["signed_manifest"]),
+        canonical_json(fixture_data["entries"]),
+        canonical_json(fixture_data["evidence"]),
+        expected_log_id="log-prod",
+        verification_time="2026-12-26T12:00:00Z",
+        previous_tree_head={
+            "log_id": "log-prod",
+            "tree_size": 1,
+            "tree_root_sha256": receipt["tree_root_sha256"],
+        },
+    )
+    initial = TrustChainHighWater.empty(
+        scope_id="production",
+        log_id="log-prod",
+        updated_at="2026-12-26T10:00:00Z",
+    )
+    initial = replace(
+        initial,
+        log_tree_size=1,
+        log_tree_root_sha256=receipt["tree_root_sha256"],
+        consistency_verified=True,
+    )
+    candidate = build_trust_chain_high_water(
+        fixture_data["verified_policy"].chain,
+        fixture_data["verified_policy"],
+        verified_arca,
+        previous_state=initial,
+        verification_time="2026-12-26T12:00:00Z",
+    )
+    assert candidate.previous_state_sha256 == initial.state_sha256
+    assert candidate.bundle_generation == 1
+    assert candidate.policy_sequence == 1
+    assert candidate.arca_epoch == 1
+    assert candidate.consistency_verified is True
+
+    store = SQLiteTrustChainHighWaterStore(tmp_path / "integrated-high-water.sqlite")
+    store.initialize(initial)
+    committed = store.commit(
+        candidate, expected_current_sha256=initial.state_sha256
+    )
+    assert committed.state == candidate
+    assert committed.revision == 2
