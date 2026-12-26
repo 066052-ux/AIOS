@@ -19,7 +19,7 @@ from kee.ita_authorization_adapter import (
 )
 from kee.trust_authority_bundle import (
     TrustBundleError,
-    parse_trust_state_bundle,
+    trust_state_bundle_digest,
     verify_trust_state_bundle,
 )
 from kee.trust_chain import (
@@ -36,10 +36,8 @@ from kee.trust_policy_adapter import (
     verify_accepted_trust_policy_context,
     verify_trust_policy_candidate_context,
 )
-from kee.transparency_tree_head_adapter import (
-    TREE_HEAD_FIELDS if False else TREE_HEAD_PROTOCOL,
-    verify_transparency_tree_head_candidate,
-)
+from kee.transparency_tree_head_adapter import verify_transparency_tree_head_candidate
+from kee.transparency_trust_policy import trust_policy_digest
 from kee.unified_verifier_state import VerifierStateCandidate, VerifierValidationContext
 from kee.verifier_registry import VerifiedDomainState, VerifierRegistryError
 
@@ -224,17 +222,19 @@ def _policy_context(candidate, context, trust_inputs, verification_time):
         item = matches[0]
         if item.scope != candidate.scope:
             raise VerifierRegistryError("same-batch Trust Policy scope mismatch")
-        return verify_trust_policy_candidate_context(
+        verified = verify_trust_policy_candidate_context(
             item, context, policy_inputs, verification_time
         )
+        return verified, item
     record = context.records.get(("trust_policy", policy_id))
     if record is None:
         raise VerifierRegistryError("accepted Trust Policy record is required")
     if record.candidate.scope != candidate.scope:
         raise VerifierRegistryError("accepted Trust Policy scope mismatch")
-    return verify_accepted_trust_policy_context(
+    verified = verify_accepted_trust_policy_context(
         record, context, policy_inputs, verification_time
     )
+    return verified, record.candidate
 
 
 def verify_arca_epoch_candidate(
@@ -323,30 +323,16 @@ def verify_arca_epoch_candidate(
             or approver_root.root_sha256 != bundle.approver_root_sha256):
         raise VerifierRegistryError("authenticated bundle Approver Root commitment mismatch")
 
-    policy_context = _policy_context(candidate, context, trust_inputs, verification_time)
+    policy_context, policy_candidate = _policy_context(
+        candidate, context, trust_inputs, verification_time
+    )
     verified_policy = policy_context.verified_policy
-    policy = verified_policy.policy
-    if (policy.policy_id != bundle.policy_id
-            or policy.sequence != bundle.policy_sequence
-            or policy.policy_sha256 != bundle.policy_sha256
-            or transparency_log_key_registry_digest({
-                "protocol": policy.protocol,
-                "policy_id": policy.policy_id,
-                "sequence": policy.sequence,
-                "previous_policy_sha256": policy.previous_policy_sha256,
-                "issued_at": policy.issued_at,
-                "expires_at": policy.expires_at,
-                "approver_threshold": policy.approver_threshold,
-                "log_keys": [
-                    {
-                        "log_id": entry.log_id, "key_id": entry.key_id,
-                        "public_key": entry.public_key.hex(),
-                        "not_before": entry.not_before, "not_after": entry.not_after,
-                        "revoked_at": entry.revoked_at,
-                    }
-                    for entry in policy.log_key_registry.keys
-                ],
-            }) != bundle.log_key_registry_sha256):
+    policy_value = _parse(policy_candidate.canonical_object, "verified Trust Policy")
+    if (not isinstance(policy_value, Mapping)
+            or policy_value.get("policy_id") != bundle.policy_id
+            or policy_value.get("sequence") != bundle.policy_sequence
+            or trust_policy_digest(policy_value) != bundle.policy_sha256
+            or transparency_log_key_registry_digest(policy_value) != bundle.log_key_registry_sha256):
         raise VerifierRegistryError("verified Trust Policy does not match authenticated bundle commitments")
 
     bootstrap = VerifiedTrustChainBootstrap(authority=ita.authority, bundle=bundle)
