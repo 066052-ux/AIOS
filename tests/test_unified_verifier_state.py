@@ -256,3 +256,44 @@ def test_persisted_history_gap_fails_closed(tmp_path):
         store.accept_batch(
             [candidate("ita_authorization")], validators=validators(), verification_time=NOW
         )
+
+
+def test_validation_context_exposes_current_accepted_records(tmp_path):
+    store = UnifiedVerifierStateStore(tmp_path / "state.db")
+    first = candidate("root_of_roots")
+    store.accept_batch([first], validators=validators(), verification_time=NOW)
+    observed = []
+    checks = {domain: (lambda item, context: observed.append(context.records)) for domain in STATE_DOMAINS}
+    store.accept_batch([candidate("ita_authorization")], validators=checks, verification_time=NOW)
+    assert len(observed) == 1
+    record = observed[0][("root_of_roots", "primary")]
+    assert record.candidate == first
+    assert record.accepted_at == NOW
+
+
+def test_retry_context_exposes_previous_accepted_records(tmp_path):
+    store = UnifiedVerifierStateStore(tmp_path / "state.db")
+    first = [candidate(domain) for domain in sorted(STATE_DOMAINS)]
+    store.accept_batch(first, validators=validators(), verification_time=NOW)
+    second = [candidate(item.domain, sequence=2, previous=item.object_sha256, value="two") for item in first]
+    store.accept_batch(second, validators=validators(), verification_time=NOW)
+    seen = []
+    checks = {domain: (lambda item, context: seen.append((context.heads, context.records))) for domain in STATE_DOMAINS}
+    store.accept_batch(second, validators=checks, verification_time="2026-12-26T14:00:00Z")
+    assert len(seen) == 6
+    assert all(heads == seen[0][0] for heads, _records in seen)
+    assert all(records == seen[0][1] for _heads, records in seen)
+    assert {record.candidate.sequence for record in seen[0][1].values()} == {1}
+    assert len(seen[0][1]) == 6
+
+
+def test_genesis_retry_context_has_no_previous_record(tmp_path):
+    store = UnifiedVerifierStateStore(tmp_path / "state.db")
+    item = candidate("root_of_roots")
+    store.accept_batch([item], validators=validators(), verification_time=NOW)
+    seen = []
+    checks = {domain: (lambda candidate, context: seen.append((dict(context.heads), dict(context.records)))) for domain in STATE_DOMAINS}
+    store.accept_batch([item], validators=checks, verification_time="2026-12-26T14:00:00Z")
+    assert len(seen) == 1
+    assert ("root_of_roots", "primary") not in seen[0][0]
+    assert ("root_of_roots", "primary") not in seen[0][1]
