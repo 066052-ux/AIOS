@@ -21,7 +21,9 @@ replace a production orchestration platform.
 1. Drill ID and tenant/stream scope are unique.
 2. A transactional active-stream claim prevents concurrent failovers for the
    same tenant/stream in this local ledger.
-3. Region evidence must exactly cover source and target. Source must be
+3. Region evidence must exactly cover source and target and pass provider
+   authentication plus trusted-time freshness checks (`observed_at_epoch`,
+   `expires_at_epoch`, maximum age, and bounded clock skew). Source must be
    confirmed unavailable; target must be healthy.
 4. Target writer ownership must explicitly identify only the source as the
    current writer. Any split-brain or ambiguous ownership is rejected.
@@ -29,11 +31,21 @@ replace a production orchestration platform.
    the configured quorum. Every submitted replica is verified; one invalid
    submitted replica fails closed.
 6. Actual execution requires two or more distinct non-operator approvals.
-7. The current state is re-read immediately before execution.
-8. Executor calls receive a stable drill-scoped idempotency key.
-9. Executor exceptions, malformed receipts, state-reader outages, and
+7. Actual execution obtains a monotonic fencing token from an injected
+   authority and verifies it both before and immediately before executor call.
+8. Execute mode declares the exact inventory of write-capable targets. The
+   executor must return one scope-bound receipt per target, with no missing,
+   duplicate, or unexpected writer IDs. Each receipt binds tenant, stream,
+   drill, target region, and fencing token.
+9. An injected receipt verifier must authenticate the complete receipt set
+   (for example, signatures against independently managed writer identities).
+   Missing, mismatched, or unauthenticated receipts leave the drill `unknown`
+   and retain the active stream claim.
+10. The current state is re-read immediately before execution.
+11. Executor calls receive a stable drill-scoped idempotency key.
+12. Executor exceptions, malformed receipts, state-reader outages, and
    post-state mismatches do not trigger automatic retries.
-10. RTO/RPO are measured from the executor receipt and compared independently
+13. RTO/RPO are measured from the executor receipt and compared independently
     with configured targets.
 
 ## Persistence and audit
@@ -64,6 +76,16 @@ disaster-recovery procedures.
   operational process.
 
 ## Production boundary
+
+The coordinator now invokes the freshness validator for both region
+observations and requires an injected fencing-token issuer/verifier for
+execution. Simulation validates freshness but does not allocate a token or
+invoke the executor. The executor receives the token and returns a receipt for every configured
+write-capable target. An injected verifier must authenticate those receipts
+and the exact target inventory before the coordinator accepts completion.
+The verifier and writer identities remain deployment trust contracts; the
+reference implementation does not itself provision writer keys or guarantee
+that every production write path is fenced.
 
 This is a deterministic software coordination layer with injected provider
 contracts. Callback success is a trust-provider assertion, not proof of

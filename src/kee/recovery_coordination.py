@@ -14,6 +14,8 @@ import threading
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
+from kee.recovery_fencing import FencingError, validate_fresh_region_evidence
+
 
 class DRCoordinationError(RuntimeError):
     """Fail-closed disaster-recovery coordination rejection."""
@@ -213,6 +215,13 @@ def coordinate_disaster_recovery(
     failover_executor: Callable[..., Mapping[str, object]] | None = None,
     rto_target_seconds: float,
     rpo_target_seconds: float,
+    trusted_now_epoch: int | None = None,
+    region_evidence_max_age_seconds: int | None = None,
+    allowed_clock_skew_seconds: int = 0,
+    fencing_token_issuer: Callable[..., int] | None = None,
+    verify_fencing_token: Callable[..., bool] | None = None,
+    required_writer_targets: Sequence[str] | None = None,
+    verify_writer_fencing_receipts: Callable[..., bool] | None = None,
 ) -> dict[str, object]:
     """Validate region/quorum evidence and either simulate or execute one failover.
 
@@ -234,6 +243,21 @@ def coordinate_disaster_recovery(
         raise DRCoordinationError("approval verifier and state reader are required")
     if mode == "execute" and not callable(failover_executor):
         raise DRCoordinationError("actual execution requires a failover executor")
+    if trusted_now_epoch is None or region_evidence_max_age_seconds is None:
+        raise DRCoordinationError("trusted time and maximum region-evidence age are required")
+    if mode == "execute" and (not callable(fencing_token_issuer) or not callable(verify_fencing_token)):
+        raise DRCoordinationError("actual execution requires fencing-token issuer and verifier")
+    writer_targets: list[str] = []
+    if mode == "execute":
+        if not isinstance(required_writer_targets, Sequence) or isinstance(required_writer_targets, (str, bytes)):
+            raise DRCoordinationError("execute mode requires an exact write-target inventory")
+        if any(not isinstance(x, str) or not x for x in required_writer_targets):
+            raise DRCoordinationError("write-target inventory contains invalid identities")
+        writer_targets = sorted(required_writer_targets)
+        if not writer_targets or len(set(writer_targets)) != len(writer_targets):
+            raise DRCoordinationError("write-target inventory must be non-empty and unique")
+        if not callable(verify_writer_fencing_receipts):
+            raise DRCoordinationError("execute mode requires an authenticated writer-fencing receipt verifier")
     if isinstance(required_replica_quorum, bool) or not isinstance(required_replica_quorum, int) or required_replica_quorum < 1:
         raise DRCoordinationError("required replica quorum must be a positive integer")
 
@@ -242,6 +266,7 @@ def coordinate_disaster_recovery(
         "source_region": source_region, "target_region": target_region,
         "expected_state_digest": expected_state_digest,
         "required_replica_quorum": required_replica_quorum, "mode": mode,
+        "required_writer_targets": writer_targets,
     }
     request_digest = _digest(request)
     if not ledger.claim_once(drill_id=drill_id, tenant_ref=tenant_ref,
@@ -278,6 +303,14 @@ def coordinate_disaster_recovery(
                 raise DRCoordinationPending("region health provider unavailable") from exc
             if accepted is not True:
                 raise DRCoordinationError("region health evidence rejected")
+            try:
+                validate_fresh_region_evidence(
+                    evidence, now_epoch=trusted_now_epoch,
+                    max_age_seconds=region_evidence_max_age_seconds,
+                    allowed_clock_skew_seconds=allowed_clock_skew_seconds,
+                )
+            except FencingError as exc:
+                raise DRCoordinationError(f"region evidence freshness rejected: {exc}") from exc
         if regions[source_region].get("health") != "unavailable":
             raise DRCoordinationError("source region is not confirmed unavailable")
         if regions[target_region].get("health") != "healthy":
@@ -335,8 +368,28 @@ def coordinate_disaster_recovery(
         if approval_ok is not True:
             raise DRCoordinationError("failover approval evidence rejected")
 
+        try:
+            fencing_token = fencing_token_issuer(
+                tenant_ref=tenant_ref, stream_ref=stream_ref, drill_id=drill_id,
+                target_region=target_region,
+            )
+        except Exception as exc:
+            raise DRCoordinationPending("fencing-token authority unavailable; failover not started") from exc
+        if isinstance(fencing_token, bool) or not isinstance(fencing_token, int) or fencing_token <= 0:
+            raise DRCoordinationError("fencing-token authority returned an invalid token")
+        try:
+            token_current = verify_fencing_token(
+                tenant_ref=tenant_ref, stream_ref=stream_ref, token=fencing_token,
+                drill_id=drill_id, target_region=target_region,
+            )
+        except Exception as exc:
+            raise DRCoordinationPending("fencing-token status unavailable; failover not started") from exc
+        if token_current is not True:
+            raise DRCoordinationError("fencing token is stale before failover")
+
         transition("prepared", "start", {"operator_id": operator_id,
-            "approver_ids": sorted(approver_ids), "request_digest": request_digest})
+            "approver_ids": sorted(approver_ids), "request_digest": request_digest,
+            "fencing_token": fencing_token})
         try:
             current_digest = state_reader(tenant_ref=tenant_ref, stream_ref=stream_ref)
         except Exception as exc:
@@ -347,9 +400,21 @@ def coordinate_disaster_recovery(
             raise DRCoordinationError("pre-failover state drift; stream quarantined")
 
         try:
+            token_current = verify_fencing_token(
+                tenant_ref=tenant_ref, stream_ref=stream_ref, token=fencing_token,
+                drill_id=drill_id, target_region=target_region,
+            )
+        except Exception as exc:
+            transition("executing", "unknown", {"reason": "fencing-token status unavailable"})
+            raise DRCoordinationPending("fencing-token status unknown; execution withheld") from exc
+        if token_current is not True:
+            transition("executing", "quarantine", {"reason": "fencing token superseded before executor"})
+            raise DRCoordinationError("fencing token superseded; stream quarantined")
+
+        try:
             result = failover_executor(tenant_ref=tenant_ref, stream_ref=stream_ref,
                 source_region=source_region, target_region=target_region,
-                expected_state_digest=expected_state_digest,
+                expected_state_digest=expected_state_digest, fencing_token=fencing_token,
                 idempotency_key="kee-m052-failover:" + drill_id)
         except Exception as exc:
             transition("executing", "unknown", {"reason": "executor outcome ambiguous"})
@@ -357,6 +422,40 @@ def coordinate_disaster_recovery(
         if not isinstance(result, Mapping) or result.get("status") != "completed":
             transition("executing", "unknown", {"reason": "executor did not confirm completion"})
             raise DRCoordinationPending("failover outcome unknown; manual reconciliation required")
+        writer_receipts = result.get("writer_fencing_receipts")
+        if not isinstance(writer_receipts, Sequence) or isinstance(writer_receipts, (str, bytes)):
+            transition("executing", "unknown", {"reason": "writer fencing receipts missing or malformed"})
+            raise DRCoordinationPending("writer-side fencing receipts unavailable; reconciliation required")
+        receipt_targets: list[str] = []
+        for receipt in writer_receipts:
+            if not isinstance(receipt, Mapping):
+                transition("executing", "unknown", {"reason": "malformed writer fencing receipt"})
+                raise DRCoordinationPending("malformed writer-fencing receipt; reconciliation required")
+            writer_id = receipt.get("writer_id")
+            if (not isinstance(writer_id, str) or not writer_id
+                or receipt.get("tenant_ref") != tenant_ref
+                or receipt.get("stream_ref") != stream_ref
+                or receipt.get("drill_id") != drill_id
+                or receipt.get("target_region") != target_region
+                or receipt.get("fencing_token") != fencing_token):
+                transition("executing", "unknown", {"reason": "writer fencing receipt scope mismatch"})
+                raise DRCoordinationPending("writer-fencing receipt scope/token mismatch; reconciliation required")
+            receipt_targets.append(writer_id)
+        if sorted(receipt_targets) != writer_targets or len(set(receipt_targets)) != len(receipt_targets):
+            transition("executing", "unknown", {"reason": "writer fencing receipt inventory mismatch"})
+            raise DRCoordinationPending("writer-fencing receipt inventory incomplete or duplicated; reconciliation required")
+        try:
+            writer_fencing_verified = verify_writer_fencing_receipts(
+                receipts=writer_receipts, required_writer_targets=writer_targets,
+                tenant_ref=tenant_ref, stream_ref=stream_ref, drill_id=drill_id,
+                target_region=target_region, fencing_token=fencing_token,
+            )
+        except Exception as exc:
+            transition("executing", "unknown", {"reason": "writer receipt authentication unavailable"})
+            raise DRCoordinationPending("writer receipt authentication unavailable; reconciliation required") from exc
+        if writer_fencing_verified is not True:
+            transition("executing", "unknown", {"reason": "writer receipt authentication rejected"})
+            raise DRCoordinationPending("writer fencing could not be independently authenticated; reconciliation required")
         if result.get("pre_state_digest") != expected_state_digest:
             transition("executing", "unknown", {"reason": "executor pre-state mismatch"})
             raise DRCoordinationPending("executor state receipt mismatch; outcome unknown")

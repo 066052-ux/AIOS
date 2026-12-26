@@ -21,9 +21,11 @@ on:
       - feat/kee-m052-recovery-integrity-dr
       - feat/kee-m052-distributed-dr-coordinator
       - feat/kee-m052-dr-fencing-freshness
+      - feat/kee-m052-dr-coordinator-fencing
   pull_request:
     branches:
       - feat/kee-m052-dr-coordinator-fencing
+      - feat/kee-m052-dr-fencing-freshness
       - feat/kee-m052-recovery-execution-runtime
       - feat/kee-m052-independent-anti-rollback-runtime
       - feat/kee-m052-failure-hardening

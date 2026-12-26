@@ -20,15 +20,31 @@ region and reject duplicate claims.
 
 ## Mandatory production composition
 
-The primitives are not silently wired into F7K's existing coordinator.
-A deployment adapter must, before failover:
+F7K coordinator integration:
+- The coordinator calls `validate_fresh_region_evidence` for both source and
+  target region evidence, using caller-supplied trusted time, maximum age, and
+  allowed clock skew. Provider authentication and scope binding remain the
+  caller's responsibility.
+- Execute mode requires injected fencing-token issuer and verifier callbacks.
+  It obtains a token, verifies it before starting, rechecks it immediately
+  before invoking the executor, and passes it as `fencing_token`.
+- Execute mode supplies an exact inventory of all write-capable targets.
+  The executor must return one receipt per target, each bound to tenant,
+  stream, drill, target region, and fencing token. Missing, duplicated,
+  unexpected, or mismatched receipts leave the drill `unknown`.
+- An injected receipt verifier must authenticate the complete receipt set
+  against independently managed writer identities before completion. The
+  verifier's trust configuration remains a deployment responsibility.
+- Simulation performs freshness checks but never allocates a token or runs
+  the executor.
+
+Production adapter requirements:
 1. Authenticate and scope-bind signed region/replica evidence.
-2. Call `validate_fresh_region_evidence` for each relevant observation.
-3. Obtain a fencing token from a linearizable, durable, cross-region authority.
-4. Pass the token to the actual storage/writer fencing mechanism.
-5. Require every write-capable target to reject tokens lower than the highest
+2. Obtain a fencing token from a linearizable, durable, cross-region authority.
+3. Pass the token to the actual storage/writer fencing mechanism.
+4. Require every write-capable target to reject tokens lower than the highest
    token it has independently accepted.
-6. Revalidate the token immediately before and during state-changing actions.
+5. Revalidate the token immediately before and during state-changing actions.
 
 A local SQLite token counter is only a reference/test implementation. It does
 not establish distributed mutual exclusion, consensus, or fencing against a
