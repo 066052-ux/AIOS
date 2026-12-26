@@ -31,6 +31,7 @@ on:
       - feat/kee-m052-f7e-c-unified-state-runtime
       - feat/kee-m052-f7e-c-verifier-registry
       - feat/kee-m052-f7e-c-history-integrity
+      - docs/kee-m052-f7e-c-arca-epoch-adapter-contract
       - feat/kee-m052-f7e-c-approver-root-adapter
       - feat/kee-m052-f7e-c-ita-authorization-adapter
       - feat/kee-m052-f7e-c-verifier-context-records
@@ -43,6 +44,7 @@ on:
       - feat/kee-m052-f7e-c-verified-ita-context
       - feat/kee-m052-f7e-c-accepted-ita-context
       - docs/kee-m052-f7e-c-arca-epoch-adapter-contract
+      - feat/kee-m052-f7e-c-arca-epoch-adapter
       - feat/kee-m052-f7e-c-verifier-context-records
   pull_request:
     branches:
@@ -69,6 +71,7 @@ on:
       - docs/kee-m052-f7e-c-unified-verifier-state-contract
       - feat/kee-m052-f7e-c-verifier-registry
       - feat/kee-m052-f7e-c-history-integrity
+      - docs/kee-m052-f7e-c-arca-epoch-adapter-contract
 
 jobs:
   test:
