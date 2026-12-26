@@ -1488,7 +1488,7 @@ def _real_epoch_next_fixture(
         "arca_manifest_sha256": manifest_sha,
         "arca_publication_evidence_sha256": publication_sha,
         "issued_at": created_at,
-        "audit_change_sha256": f"{0x75 + epoch:02x}" * 32,
+        "audit_change_sha256": f"{0x79 + epoch - 3:02x}" * 32,
     })
     bundle_signature = ita_private.sign(
         trust_state_bundle_signing_digest(bundle)
