@@ -332,6 +332,17 @@ class RootOfRootsStateStore:
                     ) from exc
 
                 new_keys = dict(verified.new_signer_keys)
+                historical_material = set(current_keys.values())
+                history_rows = db.execute(
+                    "SELECT new_root_json FROM root_of_roots_history WHERE root_id=?",
+                    (root_id,),
+                ).fetchall()
+                for (historical_root_json,) in history_rows:
+                    historical_material.update(self._decode_root(historical_root_json).values())
+                if set(new_keys.values()) & historical_material:
+                    raise RootOfRootsStateConflictError(
+                        "Root-of-Roots transition reuses historical key material"
+                    )
                 old_root_json = self._encode_root(current_keys)
                 new_root_json = self._encode_root(new_keys)
                 db.execute(
