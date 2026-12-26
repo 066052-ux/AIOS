@@ -48,6 +48,24 @@ replace a production orchestration platform.
 13. RTO/RPO are measured from the executor receipt and compared independently
     with configured targets.
 
+
+### Writer receipt verifier contract
+
+The required_writer_targets inventory must be resolved from an authoritative,
+versioned control-plane inventory; it must not be accepted as an ad hoc list
+from the failover operator. The injected verifier must authenticate each
+writer identity and signature, bind the receipt to tenant/stream/drill/region/
+fencing token, enforce issuance and expiry policy, reject replayed receipt
+nonces, and apply key rotation/revocation policy. It must also confirm that
+the inventory version is current for the failover operation.
+
+The coordinator's structural checks and a verifier callback returning True
+do not independently establish those properties. The reference
+implementation deliberately leaves signature formats, key custody, inventory
+authority, revocation distribution, and replay storage to the deployment
+adapter. If any of these checks cannot be completed, the operation remains
+unknown and its active stream claim is retained.
+
 ## Persistence and audit
 
 `SQLiteDrillLedger` is a reference implementation. It uses SQLite
