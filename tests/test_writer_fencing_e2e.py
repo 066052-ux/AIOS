@@ -55,7 +55,7 @@ def make_adapter(stores=None, authority=None):
     return adapter, authority
 
 
-def run_drill(adapter, *, mode="execute", executor=None, **overrides):
+def run_drill(adapter, *, mode="execute", executor=None, ledger=None, **overrides):
     regions = [
         {"region_id": "region-a", "health": "unavailable",
          "observed_at_epoch": NOW_EPOCH - 5, "expires_at_epoch": NOW_EPOCH + 60},
@@ -68,7 +68,7 @@ def run_drill(adapter, *, mode="execute", executor=None, **overrides):
         {"replica_id": "replica-b", "region_id": "region-b", "state_digest": DIGEST},
     ]
     kwargs = dict(
-        ledger=SQLiteDrillLedger(sqlite3.connect(":memory:", check_same_thread=False)),
+        ledger=ledger or SQLiteDrillLedger(sqlite3.connect(":memory:", check_same_thread=False)),
         drill_id=DRILL, tenant_ref=TENANT, stream_ref=STREAM,
         source_region="region-a", target_region="region-b",
         expected_state_digest=DIGEST, region_evidence=regions,
@@ -98,15 +98,17 @@ def test_end_to_end_failover_advances_every_writer_and_rejects_old_primary():
     for writer, store in stores.items():
         assert store.advance(tenant_ref=TENANT, stream_ref=STREAM, writer_id=writer,
             fencing_token=1, drill_id="old-drill", accepted_at="before")
-    adapter, authority = make_adapter(stores)
+    authority = FakeTokenAuthority()
+    authority.current = 1
+    adapter, _ = make_adapter(stores, authority)
     result, _ = run_drill(adapter)
     assert result["status"] == "completed"
     assert result["execution_performed"] is True
-    assert authority.current == 1
+    assert authority.current == 2
     for writer, store in stores.items():
-        assert store.highest_token(tenant_ref=TENANT, stream_ref=STREAM, writer_id=writer) == 1
+        assert store.highest_token(tenant_ref=TENANT, stream_ref=STREAM, writer_id=writer) == 2
         assert store.authorize_write(tenant_ref=TENANT, stream_ref=STREAM, writer_id=writer,
-            fencing_token=1, drill_id=DRILL)
+            fencing_token=2, drill_id=DRILL)
         assert not store.authorize_write(tenant_ref=TENANT, stream_ref=STREAM, writer_id=writer,
             fencing_token=1, drill_id="old-drill")
 
@@ -116,8 +118,12 @@ def test_one_writer_cannot_advance_leaves_drill_unknown_and_claimed():
     assert stores["writer-b"].advance(tenant_ref=TENANT, stream_ref=STREAM,
         writer_id="writer-b", fencing_token=99, drill_id="newer-drill", accepted_at="later")
     adapter, _ = make_adapter(stores)
+    ledger = SQLiteDrillLedger(sqlite3.connect(":memory:", check_same_thread=False))
     with pytest.raises(DRCoordinationPending, match="automatic retry prohibited"):
-        run_drill(adapter)
+        run_drill(adapter, ledger=ledger)
+    assert ledger.get_drill(DRILL)["status"] == "unknown"
+    assert not ledger.claim_once(drill_id="retry", tenant_ref=TENANT, stream_ref=STREAM,
+        request_digest="b" * 64, mode="execute", now="later")
     assert stores["writer-a"].highest_token(tenant_ref=TENANT, stream_ref=STREAM,
         writer_id="writer-a") == 1
     assert stores["writer-b"].highest_token(tenant_ref=TENANT, stream_ref=STREAM,
@@ -135,8 +141,10 @@ def test_writer_state_drift_after_execution_invalidates_receipt_and_retains_clai
             accepted_at="later")
         return result
 
+    ledger = SQLiteDrillLedger(sqlite3.connect(":memory:", check_same_thread=False))
     with pytest.raises(DRCoordinationPending, match="could not be independently authenticated"):
-        run_drill(adapter, executor=stale_after_execute)
+        run_drill(adapter, executor=stale_after_execute, ledger=ledger)
+    assert ledger.get_drill(DRILL)["status"] == "unknown"
 
 
 @pytest.mark.parametrize("mutation", ["partial", "duplicate", "scope"])
@@ -162,8 +170,10 @@ def test_bad_receipt_inventory_or_scope_is_unknown(mutation):
         return {**result, "writer_fencing_receipts": receipts}
 
     expected = "inventory incomplete or duplicated" if mutation in {"partial", "duplicate"} else "scope/token mismatch"
+    ledger = SQLiteDrillLedger(sqlite3.connect(":memory:", check_same_thread=False))
     with pytest.raises(DRCoordinationPending, match=expected):
-        run_drill(adapter, executor=malformed)
+        run_drill(adapter, executor=malformed, ledger=ledger)
+    assert ledger.get_drill(DRILL)["status"] == "unknown"
 
 
 def test_writer_store_outage_leaves_ambiguous_execution_unknown():
@@ -172,8 +182,10 @@ def test_writer_store_outage_leaves_ambiguous_execution_unknown():
         raise OSError("local writer store unavailable")
     stores["writer-b"].advance = outage
     adapter, _ = make_adapter(stores)
+    ledger = SQLiteDrillLedger(sqlite3.connect(":memory:", check_same_thread=False))
     with pytest.raises(DRCoordinationPending, match="automatic retry prohibited"):
-        run_drill(adapter)
+        run_drill(adapter, ledger=ledger)
+    assert ledger.get_drill(DRILL)["status"] == "unknown"
 
 
 def test_token_authority_outage_fails_closed_before_executor():
@@ -197,11 +209,16 @@ def test_simulation_does_not_allocate_or_advance_any_writer_token():
 
 def test_old_primary_is_rejected_after_new_token_accepted():
     stores = make_stores()
-    adapter, _ = make_adapter(stores)
+    for writer, store in stores.items():
+        assert store.advance(tenant_ref=TENANT, stream_ref=STREAM, writer_id=writer,
+            fencing_token=1, drill_id="old-primary", accepted_at="before")
+    authority = FakeTokenAuthority()
+    authority.current = 1
+    adapter, _ = make_adapter(stores, authority)
     result, _ = run_drill(adapter)
     assert result["status"] == "completed"
     for writer, store in stores.items():
         assert not store.authorize_write(tenant_ref=TENANT, stream_ref=STREAM,
-            writer_id=writer, fencing_token=0, drill_id="old-primary")
+            writer_id=writer, fencing_token=1, drill_id="old-primary")
         assert store.authorize_write(tenant_ref=TENANT, stream_ref=STREAM,
-            writer_id=writer, fencing_token=1, drill_id=DRILL)
+            writer_id=writer, fencing_token=2, drill_id=DRILL)
