@@ -23,6 +23,7 @@ from kee.ita_authorization_adapter import (
     ITA_AUTHORIZATION_EVIDENCE_PROTOCOL,
     ITA_AUTHORIZATION_PROFILE,
     verify_ita_authorization_candidate,
+    verify_ita_authorization_candidate_context,
 )
 
 
@@ -134,6 +135,22 @@ def test_ita_adapter_verifies_v2_authorization_against_accepted_root_record():
     )
     assert result.domain == "ita_authorization"
     assert result.object_sha256 == candidate.object_sha256
+
+
+def test_ita_context_exposes_verified_authority_and_active_root_anchor():
+    candidate, context, trust_inputs, authorization, _ = _fixtures()
+    result = verify_ita_authorization_candidate_context(
+        candidate, context, trust_inputs, "2026-12-26T12:30:00Z"
+    )
+    assert result.state.object_sha256 == candidate.object_sha256
+    assert result.authority.ita_id == "ita-prod"
+    assert result.authority.authority_key_id == "ita-key-v1"
+    assert result.authority.authorization_sha256
+    assert result.authority.public_key == bytes.fromhex(authorization["public_key"])
+    assert result.root_anchor.root_id == "root-prod"
+    assert result.root_anchor.generation == 2
+    assert result.root_anchor.pinned_sha256 == authorization["root_sha256"]
+    assert result.root_anchor.threshold == 2
 
 
 def test_ita_adapter_rejects_candidate_sequence_not_bound_by_signed_generation():

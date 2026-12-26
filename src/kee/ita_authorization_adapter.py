@@ -6,6 +6,7 @@ and its complete signed history. No independent persistence is performed.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any
 
 from kee.anchor_protocol import AnchorProtocolError, canonical_json, strict_json_loads
@@ -17,6 +18,7 @@ from kee.root_of_roots_rotation import (
 from kee.trust_chain import (
     ITA_AUTHORIZATION_V2_PROTOCOL,
     RootOfRootsTrustAnchor,
+    VerifiedITAAuthority,
     TrustChainError,
     verify_ita_authority_authorization,
 )
@@ -136,7 +138,16 @@ def _active_root_anchor(
     )
 
 
-def verify_ita_authorization_candidate(
+@dataclass(frozen=True, slots=True)
+class VerifiedITAAuthorizationContext:
+    """Authenticated ITA authority and active Root-of-Roots anchor bound to one candidate."""
+
+    state: VerifiedDomainState
+    authority: VerifiedITAAuthority
+    root_anchor: RootOfRootsTrustAnchor
+
+
+def verify_ita_authorization_candidate_context(
     candidate: VerifierStateCandidate,
     context: VerifierValidationContext,
     trust_inputs: Mapping[str, object],
@@ -208,7 +219,7 @@ def verify_ita_authorization_candidate(
     except (TrustChainError, VerifierRegistryError) as exc:
         raise VerifierRegistryError(f"ITA authorization cryptographic verification failed: {exc}") from exc
 
-    return VerifiedDomainState(
+    state = VerifiedDomainState(
         domain=candidate.domain,
         subject_id=candidate.subject_id,
         sequence=candidate.sequence,
@@ -217,10 +228,27 @@ def verify_ita_authorization_candidate(
         evidence_sha256=candidate.evidence_sha256,
         verification_profile=candidate.verification_profile,
     )
+    return VerifiedITAAuthorizationContext(
+        state=state, authority=verified, root_anchor=anchor
+    )
+
+
+def verify_ita_authorization_candidate(
+    candidate: VerifierStateCandidate,
+    context: VerifierValidationContext,
+    trust_inputs: Mapping[str, object],
+    verification_time: str,
+) -> VerifiedDomainState:
+    """Compatibility callback returning only the candidate-bound state result."""
+    return verify_ita_authorization_candidate_context(
+        candidate, context, trust_inputs, verification_time
+    ).state
 
 
 __all__ = [
     "ITA_AUTHORIZATION_EVIDENCE_PROTOCOL",
     "ITA_AUTHORIZATION_PROFILE",
+    "VerifiedITAAuthorizationContext",
+    "verify_ita_authorization_candidate_context",
     "verify_ita_authorization_candidate",
 ]
