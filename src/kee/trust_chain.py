@@ -22,6 +22,12 @@ from kee.approver_root_rotation import (
     approver_root_digest,
     verify_approver_root_transition,
 )
+from kee.transparency_trust_policy import (
+    TransparencyTrustPolicyError,
+    VerifiedTransparencyTrustPolicy,
+    trust_policy_digest,
+    verify_transparency_trust_policy,
+)
 from kee.trust_authority_bundle import (
     VerifiedTrustStateBundle,
     parse_trust_state_bundle,
@@ -533,12 +539,98 @@ def verify_root_anchored_trust_chain(
     )
 
 
+def transparency_log_key_registry_digest(policy: Mapping[str, object]) -> str:
+    """Digest the complete policy-derived log-key registry snapshot.
+
+    The digest is independent of record presentation order and is domain
+    separated from the enclosing trust-policy digest.
+    """
+    trust_policy_digest(policy)  # validates the exact policy envelope
+    records = [dict(item) for item in policy["log_keys"]]
+    records.sort(key=lambda item: (item["log_id"], item["key_id"]))
+    return sha256(LOG_KEY_REGISTRY_DOMAIN + canonical_json(records)).hexdigest()
+
+
+@dataclass(frozen=True, slots=True)
+class VerifiedRootAnchoredTrustPolicy:
+    """Verified trust policy and registry bound to an authenticated bundle."""
+
+    chain: VerifiedRootAnchoredTrustChain
+    policy: VerifiedTransparencyTrustPolicy
+    log_key_registry_sha256: str
+
+
+def verify_transparency_policy_for_chain(
+    chain: VerifiedRootAnchoredTrustChain,
+    policy_bytes: bytes | str,
+    signatures_bytes: bytes | str,
+    *,
+    verification_time: str,
+    previous_policy_sequence: int = 0,
+    previous_policy_sha256: str | None = None,
+    minimum_policy_approver_threshold: int = 1,
+) -> VerifiedRootAnchoredTrustPolicy:
+    """Verify canonical policy bytes using the reconstructed approver root.
+
+    Previous policy high-water and the minimum policy approval threshold are
+    verifier-supplied. The policy's own threshold cannot lower the active
+    approver-root threshold or the caller's configured minimum.
+    """
+    if not isinstance(chain, VerifiedRootAnchoredTrustChain):
+        raise TrustChainError("a verified Root-anchored trust chain is required")
+    policy = _parse_canonical_rotation_record(
+        policy_bytes, label="transparency trust policy"
+    )
+    signatures = _parse_canonical_rotation_record(
+        signatures_bytes, label="transparency trust policy signatures"
+    )
+    if not isinstance(policy, Mapping):
+        raise TrustChainError("transparency trust policy must be a JSON object")
+    if not isinstance(signatures, list):
+        raise TrustChainError("transparency trust policy signatures must be a JSON array")
+
+    required_threshold = max(
+        chain.approver_root.root_threshold,
+        _positive(minimum_policy_approver_threshold, "minimum_policy_approver_threshold"),
+    )
+    try:
+        verified_policy = verify_transparency_trust_policy(
+            policy,
+            signatures,
+            expected_policy_id=chain.bootstrap.bundle.policy_id,
+            pinned_approver_keys=dict(chain.approver_root.approver_keys),
+            required_approver_threshold=required_threshold,
+            previous_sequence=previous_policy_sequence,
+            previous_policy_sha256=previous_policy_sha256,
+            verification_time=verification_time,
+        )
+        registry_digest = transparency_log_key_registry_digest(policy)
+    except TransparencyTrustPolicyError as exc:
+        raise TrustChainError(f"transparency trust policy rejected: {exc}") from exc
+
+    bundle = chain.bootstrap.bundle
+    if verified_policy.sequence != bundle.policy_sequence:
+        raise TrustChainError("trust policy sequence does not match authenticated bundle")
+    if verified_policy.policy_sha256 != bundle.policy_sha256:
+        raise TrustChainError("trust policy digest does not match authenticated bundle")
+    if registry_digest != bundle.log_key_registry_sha256:
+        raise TrustChainError("policy-derived log-key registry digest does not match authenticated bundle")
+
+    return VerifiedRootAnchoredTrustPolicy(
+        chain=chain,
+        policy=verified_policy,
+        log_key_registry_sha256=registry_digest,
+    )
+
+
 __all__ = [
     "ITA_AUTHORIZATION_PROTOCOL", "RootOfRootsTrustAnchor",
     "VerifiedITAAuthority", "VerifiedTrustChainBootstrap", "VerifiedApproverRootChain",
-    "VerifiedRootAnchoredTrustChain", "TrustChainError", "root_of_roots_digest",
+    "VerifiedRootAnchoredTrustChain", "VerifiedRootAnchoredTrustPolicy",
+    "TrustChainError", "root_of_roots_digest",
     "validate_ita_authorization", "ita_authorization_digest",
     "ita_authorization_signing_digest", "parse_ita_authorization",
     "verify_ita_authority_authorization", "verify_root_anchored_trust_bundle",
     "verify_approver_root_chain", "verify_root_anchored_trust_chain",
+    "transparency_log_key_registry_digest", "verify_transparency_policy_for_chain",
 ]
