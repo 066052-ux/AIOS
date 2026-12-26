@@ -22,6 +22,7 @@ on:
       - feat/kee-m052-distributed-dr-coordinator
       - feat/kee-m052-dr-fencing-freshness
       - feat/kee-m052-dr-coordinator-fencing
+      - feat/kee-m052-writer-fence-reference
   pull_request:
     branches:
       - feat/kee-m052-dr-coordinator-fencing
