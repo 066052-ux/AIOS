@@ -309,6 +309,12 @@ class RootOfRootsStateStore:
                         raise RootOfRootsStateConflictError(
                             "same-sequence Root-of-Roots equivocation detected"
                         )
+                    if (previous_digest != stored_transition_digest
+                            or verified.new_root_sha256 != stored_root_digest
+                            or verified.new_root_threshold != current_threshold):
+                        raise RootOfRootsStateError(
+                            "stored Root-of-Roots head does not match its accepted history record"
+                        )
                     db.commit()
                     return verified
 
