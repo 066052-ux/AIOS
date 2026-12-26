@@ -127,6 +127,7 @@ def test_rollback_and_same_position_equivocation_fail_closed(tmp_path):
     rollback = replace(
         candidate, bundle_generation=0, bundle_sha256=None,
         updated_at="2026-12-26T12:00:00Z",
+        previous_state_sha256=candidate.state_sha256,
     )
     with pytest.raises(TrustChainStateConflictError, match="rollback"):
         store.commit(rollback, expected_current_sha256=candidate.state_sha256)
