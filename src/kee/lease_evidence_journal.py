@@ -20,6 +20,7 @@ from kee.fencing_authority import (
     LeaseGrant,
     LeaseValidation,
     validate_lease_grant,
+    validate_lease_handoff,
     validate_lease_validation,
 )
 
@@ -122,12 +123,12 @@ class SQLiteLeaseEvidenceJournal:
         validate_lease_validation(previous_validation, previous_grant)
         validate_lease_grant(successor_grant)
         validate_lease_validation(successor_validation, successor_grant)
-        if previous_validation.is_current:
-            raise LeaseEvidenceJournalError("previous lease is still current")
+        try:
+            validate_lease_handoff(previous_grant, previous_validation, successor_grant)
+        except FencingAuthorityError as exc:
+            raise LeaseEvidenceJournalError("lease handoff evidence is not valid") from exc
         if not successor_validation.is_current:
             raise LeaseEvidenceJournalError("successor lease is not current")
-        if successor_grant.scope != previous_grant.scope:
-            raise LeaseEvidenceJournalError("handoff scope mismatch")
 
         scope = successor_grant.scope
         drill_id = successor_grant.drill_id
@@ -190,6 +191,8 @@ class SQLiteLeaseEvidenceJournal:
         self, *, scope: FencingScope, drill_id: str
     ) -> tuple[LeaseGrant, LeaseValidation, LeaseGrant, LeaseValidation] | None:
         event_id = self.event_id_for(scope, drill_id)
+        if not self.verify_chain():
+            raise LeaseEvidenceJournalError("lease evidence hash chain is invalid")
         with self._lock:
             row = self.connection.execute(
                 """SELECT tenant_ref, stream_ref, fencing_domain, drill_id, payload_json
@@ -206,8 +209,11 @@ class SQLiteLeaseEvidenceJournal:
             previous_validation = _validation_from_payload(payload["previous_validation"], previous)
             successor = _grant_from_payload(payload["successor_grant"])
             successor_validation = _validation_from_payload(payload["successor_validation"], successor)
+            validate_lease_handoff(previous, previous_validation, successor)
             if successor.scope != scope or successor.drill_id != drill_id:
                 raise LeaseEvidenceJournalError("stored successor identity does not match lookup")
+            if not successor_validation.is_current:
+                raise LeaseEvidenceJournalError("stored successor validation is not current")
             return previous, previous_validation, successor, successor_validation
         except (KeyError, TypeError, json.JSONDecodeError) as exc:
             raise LeaseEvidenceJournalError("stored handoff payload is malformed") from exc
