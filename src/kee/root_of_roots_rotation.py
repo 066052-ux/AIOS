@@ -12,9 +12,9 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from kee.anchor_protocol import canonical_json
 
 ROOT_OF_ROOTS_ROTATION_PROTOCOL = "kee.trust.root_of_roots.rotation.v1"
-_ROOT_DOMAIN = b"KEE:TRUST:ROOT_OF_ROOTS:V1\\0"
-_TRANSITION_DOMAIN = b"KEE:TRUST:ROOT_OF_ROOTS:TRANSITION:V1\\0"
-_SIGNATURE_DOMAIN = b"KEE:TRUST:ROOT_OF_ROOTS:SIGNATURE:V1\\0"
+_ROOT_DOMAIN = b"KEE:TRUST:ROOT_OF_ROOTS:V1\0"
+_TRANSITION_DOMAIN = b"KEE:TRUST:ROOT_OF_ROOTS:TRANSITION:V1\0"
+_SIGNATURE_DOMAIN = b"KEE:TRUST:ROOT_OF_ROOTS:SIGNATURE:V1\0"
 _FIELDS = frozenset({
     "protocol", "root_id", "sequence", "previous_transition_sha256",
     "issued_at", "expires_at", "old_root_sha256", "new_root_threshold",
