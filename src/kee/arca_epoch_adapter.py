@@ -313,7 +313,11 @@ def verify_arca_epoch_candidate(
     if (bundle.arca_id != arca_id or bundle.arca_epoch != epoch
             or bundle.arca_manifest_sha256 != item["manifest_sha256"]
             or bundle.arca_publication_evidence_sha256 != item["publication_evidence_sha256"]
-            or bundle.scope_id != candidate.scope):
+            or bundle.scope_id != candidate.scope
+            or item["policy_id"] != bundle.policy_id
+            or item["policy_sequence"] != bundle.policy_sequence
+            or item["policy_sha256"] != bundle.policy_sha256
+            or item["log_id"] != expected_log_id):
         raise VerifierRegistryError("authenticated trust bundle does not bind ARCA candidate")
 
     approver_root = _accepted_approver_root(
@@ -361,7 +365,9 @@ def verify_arca_epoch_candidate(
     tree_object = _parse(tree_candidate.canonical_object, "matching Tree Head object")
     tree_evidence = _parse(tree_candidate.canonical_evidence, "matching Tree Head evidence")
     publication = evidence.get("publication_evidence")
-    if not isinstance(publication, Mapping) or not isinstance(tree_evidence, Mapping):
+    if (not isinstance(tree_object, Mapping)
+            or not isinstance(tree_evidence, Mapping)
+            or not isinstance(publication, Mapping)):
         raise VerifierRegistryError("ARCA and Tree Head publication evidence must be objects")
     if (tree_object.get("log_id") != expected_log_id
             or tree_object.get("log_key_id") != item["log_key_id"]
