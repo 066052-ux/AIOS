@@ -77,6 +77,10 @@ def diagnose_conflicts(
     """Return an auditable diagnosis and proposed action; performs no mutation."""
     if not isinstance(recovery_decision, Mapping):
         raise ConflictDiagnosisError("recovery_decision must be an object")
+    if not isinstance(network_observations, Mapping):
+        raise ConflictDiagnosisError("network_observations must be an object")
+    if not isinstance(key_statuses, Mapping) or not isinstance(outbox_states, Mapping):
+        raise ConflictDiagnosisError("key_statuses and outbox_states must be mappings")
     if recovery_decision.get("protocol") != "kee.anchor.recovery.decision.v1":
         raise ConflictDiagnosisError("F7F recovery decision protocol required")
     if recovery_decision.get("persistent_state_mutated") is not False:
@@ -149,12 +153,17 @@ def diagnose_conflicts(
                                  "peer_id": peer_id,
                                  "reason_code": "peer_head_behind_checkpoint",
                                  "evidence_refs": list(obs.get("evidence_refs", []))})
+            elif peer_seq > ext["peer_head_sequence"]:
+                findings.append({"type": "unanchored_progress", "scope": scope_list,
+                                 "peer_id": peer_id,
+                                 "reason_code": "peer_head_ahead_of_external_checkpoint",
+                                 "evidence_refs": list(obs.get("evidence_refs", []))})
 
     for tenant, streams in key_statuses.items():
         if not isinstance(streams, Mapping):
             raise ConflictDiagnosisError("key_statuses must be nested mappings")
         for stream, status in streams.items():
-            if status not in {"valid", "unknown", "revoked", "expired"}:
+            if not isinstance(status, str) or status not in {"valid", "unknown", "revoked", "expired"}:
                 raise ConflictDiagnosisError("key status must be valid/unknown/revoked/expired")
             if status != "valid":
                 findings.append({"type": "key_" + status, "scope": [tenant, stream],
