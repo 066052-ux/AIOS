@@ -10,12 +10,14 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from kee.anchor_protocol import canonical_json
 from kee.unified_verifier_state import VerifierStateHead
 from kee.verifier_snapshot_witness import (
+    QUORUM_DOMAIN,
     SnapshotWitnessPolicy,
     create_snapshot_attestation,
     snapshot_digest,
     verified_heads_digest,
 )
 from kee.snapshot_witness_ledger import (
+    LEDGER_DOMAIN,
     SnapshotWitnessLedgerConflict,
     SnapshotWitnessLedgerError,
     SQLiteSnapshotWitnessLedger,
@@ -118,7 +120,9 @@ def test_ledger_accepts_monotonic_quorum_chain_and_recovers_history(tmp_path):
         ledger, make_snapshot(2), 2, first["certificate_sha256"], policy, signers
     )
 
-    recovered = SQLiteSnapshotWitnessLedger(tmp_path / "witness.db").get_history("prod-cluster-a")
+    recovered = SQLiteSnapshotWitnessLedger(tmp_path / "witness.db").get_history(
+        "prod-cluster-a", policy=policy
+    )
     assert first["status"] == "accepted"
     assert second["status"] == "accepted"
     assert [item["generation"] for item in recovered] == [1, 2]
@@ -134,7 +138,7 @@ def test_ledger_exact_retry_is_idempotent(tmp_path):
 
     assert first["status"] == "accepted"
     assert retry["status"] == "already_accepted"
-    assert len(ledger.get_history("prod-cluster-a")) == 1
+    assert len(ledger.get_history("prod-cluster-a", policy=policy)) == 1
 
 
 def test_ledger_rejects_same_generation_equivocation(tmp_path):
@@ -156,7 +160,7 @@ def test_ledger_rejects_generation_gap_and_bad_predecessor(tmp_path):
     first = accept(ledger, make_snapshot(1), 1, None, policy, signers)
     with pytest.raises(SnapshotWitnessLedgerConflict, match="predecessor fork"):
         accept(ledger, make_snapshot(2), 2, "f" * 64, policy, signers)
-    assert len(ledger.get_history("prod-cluster-a")) == 1
+    assert len(ledger.get_history("prod-cluster-a", policy=policy)) == 1
 
 
 def test_ledger_detects_persisted_certificate_tampering(tmp_path):
@@ -172,8 +176,43 @@ def test_ledger_detects_persisted_certificate_tampering(tmp_path):
         )
         db.commit()
 
-    with pytest.raises(SnapshotWitnessLedgerError, match="persisted quorum certificate is invalid"):
-        ledger.get_history("prod-cluster-a")
+    with pytest.raises(SnapshotWitnessLedgerError, match="persisted quorum signature verification failed"):
+        ledger.get_history("prod-cluster-a", policy=policy)
+
+
+def test_ledger_rejects_rehashed_certificate_with_invalid_witness_signatures(tmp_path):
+    policy, signers = setup_trust()
+    path = tmp_path / "witness.db"
+    ledger = SQLiteSnapshotWitnessLedger(path)
+    accepted = accept(ledger, make_snapshot(1), 1, None, policy, signers)
+
+    with sqlite3.connect(path) as db:
+        raw = db.execute(
+            "SELECT canonical_certificate FROM snapshot_witness_history WHERE scope_id=?",
+            ("prod-cluster-a",),
+        ).fetchone()[0]
+        certificate = __import__("json").loads(bytes(raw))
+        signature = certificate["attestations"][0]["signature_hex"]
+        certificate["attestations"][0]["signature_hex"] = (
+            ("0" if signature[0] != "0" else "1") + signature[1:]
+        )
+        unsigned = dict(certificate)
+        unsigned.pop("quorum_sha256")
+        certificate["quorum_sha256"] = sha256(
+            QUORUM_DOMAIN + canonical_json(unsigned)
+        ).hexdigest()
+        forged_hash = sha256(
+            LEDGER_DOMAIN + canonical_json(certificate)
+        ).hexdigest()
+        db.execute(
+            "UPDATE snapshot_witness_history SET certificate_sha256=?, canonical_certificate=? "
+            "WHERE scope_id=? AND generation=1",
+            (forged_hash, canonical_json(certificate), "prod-cluster-a"),
+        )
+        db.commit()
+
+    with pytest.raises(SnapshotWitnessLedgerError, match="persisted quorum signature verification failed"):
+        ledger.get_history("prod-cluster-a", policy=policy)
 
 
 def test_ledger_rejects_untrusted_or_insufficient_witness_evidence(tmp_path):
@@ -189,4 +228,4 @@ def test_ledger_rejects_untrusted_or_insufficient_witness_evidence(tmp_path):
             expected_verified_heads_sha256=verified_heads_digest(make_heads(1)),
             accepted_at=NOW,
         )
-    assert ledger.get_history("prod-cluster-a") == ()
+    assert ledger.get_history("prod-cluster-a", policy=policy) == ()
