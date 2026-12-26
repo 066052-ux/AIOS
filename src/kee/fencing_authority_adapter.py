@@ -6,6 +6,8 @@ and does not replace a production coordinator ledger.
 """
 from __future__ import annotations
 
+from kee.lease_evidence_journal import LeaseEvidenceJournalError, SQLiteLeaseEvidenceJournal
+
 from kee.fencing_authority import (
     FencingAuthorityError,
     FencingAuthorityUnavailable,
@@ -43,6 +45,7 @@ class FencingAuthorityCoordinatorAdapter:
         target_region: str,
         fencing_domain: str,
         lease_ttl_seconds: int,
+        evidence_journal: SQLiteLeaseEvidenceJournal | None = None,
     ) -> None:
         if not isinstance(authority, FencingTokenAuthority):
             raise FencingAuthorityAdapterError("a FencingTokenAuthority provider is required")
@@ -72,6 +75,9 @@ class FencingAuthorityCoordinatorAdapter:
         self.target_region = target_region
         self.fencing_domain = fencing_domain
         self.lease_ttl_seconds = lease_ttl_seconds
+        if evidence_journal is not None and not isinstance(evidence_journal, SQLiteLeaseEvidenceJournal):
+            raise FencingAuthorityAdapterError("evidence_journal must be a SQLiteLeaseEvidenceJournal")
+        self.evidence_journal = evidence_journal
         self._successor: LeaseGrant | None = None
 
     @property
@@ -87,6 +93,33 @@ class FencingAuthorityCoordinatorAdapter:
             or stream_ref != previous.scope.stream_ref
             or target_region != self.target_region):
             raise FencingAuthorityAdapterError("coordinator request does not match the previous lease scope")
+
+        if self.evidence_journal is not None:
+            try:
+                stored = self.evidence_journal.load_handoff(
+                    scope=previous.scope, drill_id=drill_id
+                )
+            except Exception as exc:
+                raise FencingAuthorityUnavailable("persisted lease handoff evidence is unavailable or invalid") from exc
+            if stored is not None:
+                stored_previous, _, stored_successor, _ = stored
+                if stored_previous != previous:
+                    raise FencingAuthorityAdapterError("persisted handoff belongs to a different previous lease")
+                try:
+                    old_status = validate_lease_validation(
+                        self.authority.validate_lease(previous), previous
+                    )
+                    new_status = validate_lease_validation(
+                        self.authority.validate_lease(stored_successor), stored_successor
+                    )
+                except Exception as exc:
+                    raise FencingAuthorityUnavailable("authority unavailable while recovering persisted handoff") from exc
+                if old_status.is_current or old_status.reason_code not in {"expired", "revoked", "superseded"}:
+                    raise FencingAuthorityAdapterError("persisted handoff no longer proves prior lease terminal")
+                if not new_status.is_current:
+                    raise FencingAuthorityAdapterError("persisted successor lease is no longer current")
+                self._successor = stored_successor
+                return stored_successor.fencing_token
 
         try:
             previous_status = self.authority.validate_lease(previous)
@@ -126,6 +159,18 @@ class FencingAuthorityCoordinatorAdapter:
             raise FencingAuthorityUnavailable("successor lease validation unavailable; failover withheld") from exc
         if not successor_status.is_current:
             raise FencingAuthorityAdapterError("successor lease is not current")
+        if self.evidence_journal is not None:
+            try:
+                self.evidence_journal.record_handoff(
+                    previous_grant=previous,
+                    previous_validation=previous_status,
+                    successor_grant=successor,
+                    successor_validation=successor_status,
+                )
+            except Exception as exc:
+                raise FencingAuthorityUnavailable(
+                    "successor lease acquired but durable evidence persistence failed; token withheld"
+                ) from exc
         self._successor = successor
         return successor.fencing_token
 
