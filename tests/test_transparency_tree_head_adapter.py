@@ -340,7 +340,7 @@ def test_tree_head_advancement_requires_previous_digest_and_consistency_proof():
 
     second_leaf = leaf("b" * 64, 2)
     first_leaf = leaf("a" * 64, 1)
-    second_root = sha256(b"\\x01" + first_leaf + second_leaf).hexdigest()
+    second_root = sha256(b"\x01" + first_leaf + second_leaf).hexdigest()
     second_receipt = make_receipt(
         log_private, epoch=2, manifest="b" * 64, tree_size=2,
         tree_root=second_root, leaf_index=0, inclusion=[second_leaf.hex()],
