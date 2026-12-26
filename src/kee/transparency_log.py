@@ -15,8 +15,8 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from kee.anchor_protocol import canonical_json
 
 RECEIPT_PROTOCOL = "kee.anchor.transparency.publication_receipt.v1"
-RECEIPT_DOMAIN = b"KEE:ANCHOR:TRANSPARENCY:PUBLICATION_RECEIPT:V1\\0"
-LOG_LEAF_DOMAIN = b"KEE:ANCHOR:TRANSPARENCY:LOG:LEAF:V1\\0"
+RECEIPT_DOMAIN = b"KEE:ANCHOR:TRANSPARENCY:PUBLICATION_RECEIPT:V1\0"
+LOG_LEAF_DOMAIN = b"KEE:ANCHOR:TRANSPARENCY:LOG:LEAF:V1\0"
 _FIELDS = frozenset({
     "protocol", "log_id", "manifest_sha256", "epoch", "leaf_index",
     "tree_size", "tree_root_sha256", "issued_at", "log_key_id",
@@ -64,13 +64,13 @@ def log_leaf_hash(leaf: Mapping[str, object]) -> bytes:
     _identifier(leaf["log_id"], "log_id")
     _digest(leaf["manifest_sha256"], "manifest_sha256")
     _positive(leaf["epoch"], "epoch")
-    return sha256(b"\\x00" + LOG_LEAF_DOMAIN + canonical_json(dict(leaf))).digest()
+    return sha256(b"\x00" + LOG_LEAF_DOMAIN + canonical_json(dict(leaf))).digest()
 
 
 def _node_hash(left: bytes, right: bytes) -> bytes:
     if len(left) != 32 or len(right) != 32:
         raise TransparencyLogError("Merkle node hashes must be 32 bytes")
-    return sha256(b"\\x01" + left + right).digest()
+    return sha256(b"\x01" + left + right).digest()
 
 
 def verify_inclusion_proof(leaf_hash: bytes, leaf_index: int, tree_size: int,
