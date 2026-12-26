@@ -89,6 +89,18 @@ def test_policy_requires_threshold_of_distinct_pinned_approvers():
         )
 
 
+
+def test_policy_cannot_lower_verifier_pinned_minimum_threshold():
+    signers, pinned = approvers()
+    item = policy()
+    item["approver_threshold"] = 1
+    with pytest.raises(TransparencyTrustPolicyError, match="insufficient"):
+        verify_transparency_trust_policy(
+            item, signed(item, signers[:1]), expected_policy_id="prod-transparency-policy",
+            pinned_approver_keys=pinned, required_approver_threshold=2,
+            verification_time="2026-12-26T11:00:00Z",
+        )
+
 def test_unknown_approver_and_tampered_signature_fail_closed():
     signers, pinned = approvers()
     item = policy()
