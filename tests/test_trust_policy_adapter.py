@@ -22,6 +22,7 @@ from kee.trust_policy_adapter import (
     TRUST_POLICY_EVIDENCE_PROTOCOL,
     TRUST_POLICY_PROFILE,
     verify_trust_policy_candidate,
+    verify_trust_policy_candidate_context,
 )
 from kee.unified_verifier_state import (
     VerifierStateCandidate,
@@ -242,4 +243,59 @@ def test_missing_approver_root_and_wrong_scope_fail_closed():
         verify_trust_policy_candidate(
             item, ctx({}), {"policy_id": "policy-prod", "scope": "production",
                             "approver_root": {}}, "2026-12-26T11:00:00Z",
+        )
+
+
+
+def test_verified_policy_context_exposes_only_verified_policy_derived_log_keys():
+    root, private, pins = root_record()
+    value = policy(1, None)
+    signatures = sign_policy(value, private)
+    root_keys = dict(root_keys_from_transition(root))
+    evidence = {
+        "protocol": TRUST_POLICY_EVIDENCE_PROTOCOL,
+        "signatures": signatures,
+        "history": [],
+        "approver_root_generation": 2,
+        "approver_root_sha256": approver_root_digest(root_keys),
+    }
+    item = candidate("trust_policy", 1, value, evidence)
+    verified = verify_trust_policy_candidate_context(
+        item,
+        ctx({("approver_root", "policy-prod"): root}),
+        {
+            "policy_id": "policy-prod",
+            "scope": "production",
+            "minimum_policy_approver_threshold": 2,
+            "approver_root": pins,
+        },
+        "2026-12-26T11:00:00Z",
+    )
+
+    assert verified.state.object_sha256 == item.object_sha256
+    assert verified.state.evidence_sha256 == item.evidence_sha256
+    assert verified.verified_policy.policy_id == "policy-prod"
+    assert verified.verified_policy.sequence == 1
+    assert verified.verified_policy.policy_sha256 == trust_policy_digest(value)
+    assert verified.verified_policy.log_key_registry.resolve(
+        log_id="log-prod",
+        key_id="log-key-1",
+        issued_at="2026-12-26T10:00:00Z",
+    ) == bytes.fromhex("01" * 32)
+
+    bad_signatures = [dict(signatures[0]), dict(signatures[1])]
+    bad_signatures[0]["signature"] = "00" * 64
+    bad_evidence = dict(evidence, signatures=bad_signatures)
+    bad_item = candidate("trust_policy", 1, value, bad_evidence)
+    with pytest.raises(VerifierRegistryError, match="trust policy failed verification"):
+        verify_trust_policy_candidate_context(
+            bad_item,
+            ctx({("approver_root", "policy-prod"): root}),
+            {
+                "policy_id": "policy-prod",
+                "scope": "production",
+                "minimum_policy_approver_threshold": 2,
+                "approver_root": pins,
+            },
+            "2026-12-26T11:00:00Z",
         )
