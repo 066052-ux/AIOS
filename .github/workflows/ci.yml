@@ -48,6 +48,8 @@ on:
       - feat/kee-m052-f7e-c-arca-epoch-atomicity
       - feat/kee-m052-f7e-c-arca-epoch-two
       - feat/kee-m052-f7e-c-arca-epoch-three
+      - feat/kee-m052-f7e-c-rfc6962-property-tests
+      - feat/kee-m052-f7e-c-rfc6962-property-tests
       - feat/kee-m052-f7e-c-arca-epoch-two
       - feat/kee-m052-f7e-c-verifier-context-records
   pull_request:
