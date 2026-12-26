@@ -126,6 +126,30 @@ Fixed v2 evidence-envelope digest vector:
 
 Important boundary: a valid signature authenticates the retention authority's claim; it does not prove that WORM/retention-lock controls are actually enforced or that the authority is administratively independent. Accordingly, `retention_attestation_verified` may be true while `retention_proven` remains false. Independent operational audit and production retention controls remain required.
 
+## 2D. Implemented reference slice: independently signed retention attestation
+
+ARCA publication evidence now supports two explicit envelope versions:
+
+- Evidence v1 contains the signed publication receipt and optional consistency proof. It does not claim retention.
+- Evidence v2 additionally contains a signed retention attestation. The attestation binds the exact manifest digest, full signed receipt object digest, log identity, tree size/root, retention authority/key identity, retention policy identity, issue time and retention-until timestamp.
+- The retention authority public key, expected authority/key/policy identities, trusted verification time and minimum retention horizon are supplied out of band by the verifier.
+- The verifier checks the attestation signature, all receipt/manifest/tree bindings, that the attestation is not future-dated or earlier than the receipt, and that retention-until meets the caller's minimum horizon.
+- The bundle's `arca_publication_evidence_sha256` commitment covers the complete v2 evidence envelope, including the retention attestation.
+
+New protocols:
+- `kee.trust.arca.retention_attestation.v1`
+- `kee.trust.arca.publication_evidence.v2`
+
+Reference entry points:
+- `retention_attestation_signing_digest(...)` creates the domain-separated signing digest.
+- `arca_receipt_object_digest(...)` binds the complete signed receipt object.
+- `verify_arca_evidence_for_policy(...)` accepts v2 evidence only when the retention authority is independently pinned and the minimum retention horizon is supplied.
+
+Fixed v2 evidence-envelope digest vector:
+`80e13a93b6d7c3634938772945429d5c790d05a70b6a3ad3123cd84d8d9eb591`.
+
+Important boundary: a valid signature authenticates the retention authority's claim; it does not prove that WORM/retention-lock controls are actually enforced or that the authority is administratively independent. Accordingly, `retention_attestation_verified` may be true while `retention_proven` remains false. Independent operational audit and production retention controls remain required.
+
 ## 3. Verification stages
 
 Stages execute in this order. A failure terminates verification without producing a verified result.
