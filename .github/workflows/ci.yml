@@ -13,6 +13,7 @@ on:
       - feat/kee-m052-witness-quorum-verifier
       - feat/kee-m052-witness-gossip-runtime
       - feat/kee-m052-independent-anti-rollback-runtime
+      - feat/kee-m052-recovery-evidence-verifier
   pull_request:
     branches:
       - feat/kee-m052-anti-rollback-coordinator
@@ -30,6 +31,7 @@ on:
       - feat/kee-m052-witness-reference-engine
       - feat/kee-m052-witness-quorum-verifier
       - feat/kee-m052-witness-gossip-runtime
+      - feat/kee-m052-recovery-evidence-verifier
 
 jobs:
   test:
