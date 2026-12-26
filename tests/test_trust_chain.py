@@ -10,6 +10,12 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from kee.anchor_protocol import canonical_json
 from kee.trust_authority_bundle import TRUST_BUNDLE_PROTOCOL, trust_state_bundle_signing_digest
 from kee.approver_root_rotation import approver_root_digest
+from kee.anti_rollback import create_manifest, manifest_digest
+from kee.transparency_log import (
+    RECEIPT_PROTOCOL,
+    log_leaf_hash,
+    publication_receipt_digest,
+)
 from kee.transparency_trust_policy import (
     TRUST_POLICY_PROTOCOL,
     trust_policy_digest,
@@ -26,6 +32,11 @@ from kee.trust_chain import (
     verify_root_anchored_trust_chain,
     verify_transparency_policy_for_chain,
     transparency_log_key_registry_digest,
+    ARCA_AUTHORIZATION_PROTOCOL,
+    ARCA_AUTHORIZATION_SIGNATURE_DOMAIN,
+    ARCA_PUBLICATION_EVIDENCE_PROTOCOL,
+    verify_arca_evidence_for_policy,
+    arca_publication_evidence_digest,
 )
 
 
@@ -450,4 +461,234 @@ def test_policy_verification_rejects_noncanonical_policy_evidence():
             verification_time="2026-12-26T12:00:00Z",
             previous_policy_sequence=0,
             previous_policy_sha256=None,
+        )
+
+
+def _build_arca_evidence_fixture():
+    anchor, ita_authorization, root_signatures, _ = fixture()
+    ita_private = Ed25519PrivateKey.from_private_bytes(bytes([0x51]) * 32)
+    approver_a, approver_pub_a = key(0x61)
+    approver_b, approver_pub_b = key(0x62)
+    log_private, log_public = key(0x71)
+    arca_private, arca_public = key(0x72)
+    approver_root = {
+        "approver-a": approver_pub_a,
+        "approver-b": approver_pub_b,
+    }
+    policy = {
+        "protocol": TRUST_POLICY_PROTOCOL,
+        "policy_id": "policy-prod",
+        "sequence": 1,
+        "previous_policy_sha256": None,
+        "issued_at": "2026-12-26T10:00:00Z",
+        "expires_at": "2027-01-26T10:00:00Z",
+        "approver_threshold": 2,
+        "log_keys": [{
+            "log_id": "log-prod",
+            "key_id": "log-key-v1",
+            "public_key": log_public.hex(),
+            "not_before": "2026-01-01T00:00:00Z",
+            "not_after": "2027-01-01T00:00:00Z",
+            "revoked_at": None,
+        }],
+    }
+    policy_signatures = _policy_signatures(policy, approver_a, approver_b)
+    scope = {
+        "scope_id": "production",
+        "complete": True,
+        "tenant_streams": [
+            {"tenant_ref": "tenant-a", "stream_ref": "stream-a"}
+        ],
+    }
+    entries = [{
+        "tenant_ref": "tenant-a",
+        "stream_ref": "stream-a",
+        "anchor_sequence": 1,
+        "witness_sequence": 1,
+        "checkpoint_sha256": "aa" * 32,
+        "anchor_receipt_sha256": "bb" * 32,
+        "witness_record_sha256": "cc" * 32,
+        "peer_head_sequence": 1,
+        "peer_head_sha256": "dd" * 32,
+        "quorum_verified": True,
+        "unresolved_conflict_count": 0,
+        "conflict_set_sha256": None,
+        "observation_generation": 1,
+        "observation_ledger_sha256": "ee" * 32,
+        "last_reconciliation_epoch": 1,
+    }]
+    manifest = create_manifest(
+        checkpoint_authority_id="arca-prod",
+        authority_key_id="arca-key-v1",
+        epoch=1,
+        previous_manifest_sha256=None,
+        created_at="2026-12-26T11:00:00Z",
+        policy_id="policy-prod",
+        scope=scope,
+        entries=entries,
+        witness_membership_digest="f1" * 32,
+        verifier_set_digest="f2" * 32,
+        software_protocol_versions={"kee": "m052-f7d-v1"},
+    )
+    arca_manifest_sha256 = manifest_digest(manifest)
+    signed_manifest = {
+        "manifest": manifest,
+        "signature_hex": arca_private.sign(bytes.fromhex(arca_manifest_sha256)).hex(),
+        "manifest_sha256": arca_manifest_sha256,
+    }
+    leaf = {
+        "protocol": RECEIPT_PROTOCOL,
+        "log_id": "log-prod",
+        "manifest_sha256": arca_manifest_sha256,
+        "epoch": 1,
+    }
+    receipt = {
+        "protocol": RECEIPT_PROTOCOL,
+        "log_id": "log-prod",
+        "manifest_sha256": arca_manifest_sha256,
+        "epoch": 1,
+        "leaf_index": 0,
+        "tree_size": 1,
+        "tree_root_sha256": log_leaf_hash(leaf).hex(),
+        "issued_at": "2026-12-26T11:05:00Z",
+        "log_key_id": "log-key-v1",
+        "inclusion_proof": [],
+        "signature": "00" * 64,
+    }
+    receipt["signature"] = log_private.sign(publication_receipt_digest(receipt)).hex()
+    evidence = {
+        "protocol": ARCA_PUBLICATION_EVIDENCE_PROTOCOL,
+        "receipt": receipt,
+        "consistency_proof": [],
+    }
+    evidence_sha256 = arca_publication_evidence_digest(evidence)
+
+    bundle = bundle_for_root(anchor)
+    bundle["approver_root_generation"] = 1
+    bundle["approver_root_sha256"] = approver_root_digest(approver_root)
+    bundle["policy_id"] = "policy-prod"
+    bundle["policy_sequence"] = 1
+    bundle["policy_sha256"] = trust_policy_digest(policy)
+    bundle["log_key_registry_sha256"] = transparency_log_key_registry_digest(policy)
+    bundle["arca_id"] = "arca-prod"
+    bundle["arca_key_id"] = "arca-key-v1"
+    bundle["arca_epoch"] = 1
+    bundle["arca_manifest_sha256"] = arca_manifest_sha256
+    bundle["arca_publication_evidence_sha256"] = evidence_sha256
+    raw_bundle = canonical_json(bundle)
+    bundle_signature = ita_private.sign(trust_state_bundle_signing_digest(bundle)).hex()
+    chain = verify_root_anchored_trust_chain(
+        raw_bundle, bundle_signature, canonical_json(ita_authorization), root_signatures, [],
+        trust_anchor=anchor, expected_ita_id="ita-prod",
+        expected_authority_key_id="ita-key-v3", required_scope_id="production",
+        verification_time="2026-12-26T12:00:00Z",
+        initial_approver_keys=approver_root,
+        initial_root_threshold=2,
+        initial_approver_root_generation=1,
+        minimum_approver_root_threshold=2,
+    )
+    verified_policy = verify_transparency_policy_for_chain(
+        chain, canonical_json(policy), canonical_json(policy_signatures),
+        verification_time="2026-12-26T12:00:00Z",
+        previous_policy_sequence=0,
+        previous_policy_sha256=None,
+        minimum_policy_approver_threshold=2,
+    )
+    arca_authorization = {
+        "protocol": ARCA_AUTHORIZATION_PROTOCOL,
+        "ita_id": "ita-prod",
+        "authority_key_id": "ita-key-v3",
+        "arca_id": "arca-prod",
+        "arca_key_id": "arca-key-v1",
+        "public_key": arca_public.hex(),
+        "policy_id": "policy-prod",
+        "scope_id": "production",
+        "not_before": "2026-01-01T00:00:00Z",
+        "not_after": "2027-01-01T00:00:00Z",
+        "revoked_at": None,
+    }
+    arca_auth_signature = ita_private.sign(
+        __import__("hashlib").sha256(
+            ARCA_AUTHORIZATION_SIGNATURE_DOMAIN + canonical_json(arca_authorization)
+        ).digest()
+    ).hex()
+    return {
+        "verified_policy": verified_policy,
+        "arca_authorization": arca_authorization,
+        "arca_auth_signature": arca_auth_signature,
+        "signed_manifest": signed_manifest,
+        "entries": entries,
+        "evidence": evidence,
+        "bundle": bundle,
+    }
+
+
+def test_arca_manifest_entries_and_publication_receipt_are_bound_to_policy():
+    fixture_data = _build_arca_evidence_fixture()
+    verified = verify_arca_evidence_for_policy(
+        fixture_data["verified_policy"],
+        canonical_json(fixture_data["arca_authorization"]),
+        fixture_data["arca_auth_signature"],
+        canonical_json(fixture_data["signed_manifest"]),
+        canonical_json(fixture_data["entries"]),
+        canonical_json(fixture_data["evidence"]),
+        expected_log_id="log-prod",
+        verification_time="2026-12-26T12:00:00Z",
+    )
+    assert verified.arca_id == "arca-prod"
+    assert verified.epoch == 1
+    assert verified.manifest_sha256 == fixture_data["bundle"]["arca_manifest_sha256"]
+    assert verified.log_id == "log-prod"
+    assert verified.tree_size == 1
+    assert verified.consistency_verified is False
+    assert verified.retention_proven is False
+    assert verified.entry_count == 1
+
+
+def test_arca_consistency_requires_external_previous_tree_head():
+    fixture_data = _build_arca_evidence_fixture()
+    receipt = fixture_data["evidence"]["receipt"]
+    verified = verify_arca_evidence_for_policy(
+        fixture_data["verified_policy"],
+        canonical_json(fixture_data["arca_authorization"]),
+        fixture_data["arca_auth_signature"],
+        canonical_json(fixture_data["signed_manifest"]),
+        canonical_json(fixture_data["entries"]),
+        canonical_json(fixture_data["evidence"]),
+        expected_log_id="log-prod",
+        verification_time="2026-12-26T12:00:00Z",
+        previous_tree_head={
+            "log_id": "log-prod",
+            "tree_size": 1,
+            "tree_root_sha256": receipt["tree_root_sha256"],
+        },
+    )
+    assert verified.consistency_verified is True
+
+
+def test_arca_verifier_rejects_manifest_scope_substitution_and_evidence_digest_mismatch():
+    fixture_data = _build_arca_evidence_fixture()
+    changed_manifest = dict(fixture_data["signed_manifest"])
+    changed_payload = dict(changed_manifest["manifest"])
+    changed_payload["scope"] = {
+        "scope_id": "production",
+        "complete": False,
+        "tenant_streams": [{"tenant_ref": "tenant-a", "stream_ref": "stream-a"}],
+    }
+    changed_manifest["manifest"] = changed_payload
+    # Re-signing the altered manifest does not bypass the bundle's digest commitment.
+    arca_private = Ed25519PrivateKey.from_private_bytes(bytes([0x72]) * 32)
+    changed_digest = manifest_digest(changed_payload)
+    changed_manifest["manifest_sha256"] = changed_digest
+    changed_manifest["signature_hex"] = arca_private.sign(bytes.fromhex(changed_digest)).hex()
+    with pytest.raises(TrustChainError, match="manifest digest"):
+        verify_arca_evidence_for_policy(
+            fixture_data["verified_policy"],
+            canonical_json(fixture_data["arca_authorization"]),
+            fixture_data["arca_auth_signature"],
+            canonical_json(changed_manifest),
+            canonical_json(fixture_data["entries"]),
+            canonical_json(fixture_data["evidence"]),
+            expected_log_id="log-prod",
+            verification_time="2026-12-26T12:00:00Z",
         )
