@@ -133,7 +133,9 @@ class RecoveryIntegrityVerifier:
             raise RecoveryIntegrityError("independent replica quorum not met")
         accepted_replicas = []
         for replica_id in required:
-            evidence = by_replica[replica_id]
+            evidence = by_replica.get(replica_id)
+            if evidence is None:
+                continue
             if evidence.get("manifest_sha256") != signed_manifest.get("manifest_sha256"):
                 raise RecoveryIntegrityError("replica manifest digest mismatch")
             if evidence.get("entries_root_sha256") != manifest["entries_root_sha256"]:
