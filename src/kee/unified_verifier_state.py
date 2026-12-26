@@ -65,10 +65,18 @@ class VerifierStateCandidate:
 
 
 @dataclass(frozen=True, slots=True)
+class VerifierStateRecord:
+    """Exact accepted canonical object/evidence visible in a transaction snapshot."""
+    candidate: VerifierStateCandidate
+    accepted_at: str
+
+
+@dataclass(frozen=True, slots=True)
 class VerifierValidationContext:
-    """Immutable view of accepted heads visible inside the active transaction."""
+    """Immutable view of accepted state visible inside the active transaction."""
     heads: Mapping[tuple[str, str], VerifierStateHead]
     batch: tuple[VerifierStateCandidate, ...]
+    records: Mapping[tuple[str, str], VerifierStateRecord]
 
 
 VerifierCallback = Callable[[VerifierStateCandidate, VerifierValidationContext], None]
