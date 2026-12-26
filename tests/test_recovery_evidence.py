@@ -91,9 +91,10 @@ def verify(verifier, *, recovered=None, quorum=None, high_water=None):
         manifest_chain=[{"epoch": 1}, {"epoch": 2}, {"epoch": 3}],
         publication_evidence={"receipt": "external-proof"},
         gossip_evidence={"peer_observations": ["signed-peer-head"]},
-        quorum_evidence=quorum or {
-            "tenant/a": {"audit/main": {"quorum_certificate": "verified"}}
-        },
+        quorum_evidence=(
+            {"tenant/a": {"audit/main": {"quorum_certificate": "verified"}}}
+            if quorum is None else quorum
+        ),
         verifier_high_water=high_water,
     )
 
@@ -108,6 +109,8 @@ def test_recovery_verifier_returns_read_only_safe_decision():
 def test_recovered_rollback_is_detected_and_not_authorized():
     recovered = snapshot_entry()
     recovered["anchor_sequence"] = 3
+    recovered["witness_sequence"] = 3
+    recovered["peer_head_sequence"] = 3
     result = verify(make_verifier(), recovered=recovered)
     assert result["classification"] == "rollback_detected"
     assert result["safe_to_restore"] is False
