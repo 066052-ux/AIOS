@@ -189,3 +189,15 @@ def test_quorum_threshold_is_enforced():
             expected_snapshot_sha256=snapshot_digest(snapshot),
             expected_verified_heads_sha256=verified_heads_digest(heads),
         )
+
+
+def test_witness_refuses_heads_not_declared_by_the_snapshot():
+    snapshot = make_snapshot()
+    heads = make_heads()
+    policy, signers = make_policy_and_signers()
+    with pytest.raises(SnapshotWitnessConflict, match="do not match snapshot-declared"):
+        create_snapshot_attestation(
+            snapshot, heads, policy_id=policy.policy_id,
+            witness_id="witness-a", signer=signers["witness-a"],
+            generation=1, previous_attestation_sha256=None, issued_at=NOW,
+        )
