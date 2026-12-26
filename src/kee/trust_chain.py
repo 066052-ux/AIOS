@@ -19,7 +19,6 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from kee.anchor_protocol import canonical_json, strict_json_loads, AnchorProtocolError
 from kee.approver_root_rotation import (
     ApproverRootRotationError,
-    VerifiedApproverRootTransition,
     approver_root_digest,
     verify_approver_root_transition,
 )
@@ -536,8 +535,10 @@ def verify_root_anchored_trust_chain(
 
 __all__ = [
     "ITA_AUTHORIZATION_PROTOCOL", "RootOfRootsTrustAnchor",
-    "VerifiedITAAuthority", "VerifiedTrustChainBootstrap", "VerifiedApproverRootChain",\n    "VerifiedRootAnchoredTrustChain", "TrustChainError", "root_of_roots_digest",
+    "VerifiedITAAuthority", "VerifiedTrustChainBootstrap", "VerifiedApproverRootChain",
+    "VerifiedRootAnchoredTrustChain", "TrustChainError", "root_of_roots_digest",
     "validate_ita_authorization", "ita_authorization_digest",
     "ita_authorization_signing_digest", "parse_ita_authorization",
-    "verify_ita_authority_authorization", "verify_root_anchored_trust_bundle",\n    "verify_approver_root_chain", "verify_root_anchored_trust_chain",
+    "verify_ita_authority_authorization", "verify_root_anchored_trust_bundle",
+    "verify_approver_root_chain", "verify_root_anchored_trust_chain",
 ]
