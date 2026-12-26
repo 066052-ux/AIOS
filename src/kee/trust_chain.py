@@ -653,8 +653,17 @@ _ARCA_AUTH_FIELDS = frozenset({
     "public_key", "policy_id", "scope_id", "not_before", "not_after",
     "revoked_at",
 })
-_ARCA_EVIDENCE_FIELDS = frozenset({
+_ARCA_EVIDENCE_FIELDS_V1 = frozenset({
     "protocol", "receipt", "consistency_proof",
+})
+_ARCA_EVIDENCE_FIELDS_V2 = frozenset({
+    "protocol", "receipt", "consistency_proof", "retention_attestation",
+})
+_RETENTION_ATTESTATION_FIELDS = frozenset({
+    "protocol", "retention_authority_id", "retention_key_id",
+    "manifest_sha256", "receipt_object_sha256", "log_id", "tree_size",
+    "tree_root_sha256", "retention_policy_id", "issued_at",
+    "retention_until", "signature",
 })
 
 
@@ -740,11 +749,28 @@ def verify_arca_authority_authorization(
     )
 
 
+def arca_receipt_object_digest(receipt: Mapping[str, object]) -> str:
+    if not isinstance(receipt, Mapping):
+        raise TrustChainError("publication receipt must be an object")
+    return sha256(ARCA_RECEIPT_OBJECT_DOMAIN + canonical_json(dict(receipt))).hexdigest()
+
+
 def arca_publication_evidence_digest(evidence: Mapping[str, object]) -> str:
-    if not isinstance(evidence, Mapping) or set(evidence) != _ARCA_EVIDENCE_FIELDS:
-        raise TrustChainError("ARCA publication evidence has an invalid exact schema")
+    if not isinstance(evidence, Mapping):
+        raise TrustChainError("ARCA publication evidence must be an object")
     value = dict(evidence)
-    if value["protocol"] != ARCA_PUBLICATION_EVIDENCE_PROTOCOL:
+    protocol = value.get("protocol")
+    if protocol == ARCA_PUBLICATION_EVIDENCE_PROTOCOL:
+        if set(value) != _ARCA_EVIDENCE_FIELDS_V1:
+            raise TrustChainError("ARCA publication evidence v1 has an invalid exact schema")
+        domain = ARCA_PUBLICATION_EVIDENCE_DOMAIN
+    elif protocol == ARCA_PUBLICATION_EVIDENCE_V2_PROTOCOL:
+        if set(value) != _ARCA_EVIDENCE_FIELDS_V2:
+            raise TrustChainError("ARCA publication evidence v2 has an invalid exact schema")
+        if not isinstance(value["retention_attestation"], Mapping):
+            raise TrustChainError("ARCA retention_attestation must be an object")
+        domain = ARCA_PUBLICATION_EVIDENCE_V2_DOMAIN
+    else:
         raise TrustChainError("unsupported ARCA publication evidence protocol")
     if not isinstance(value["receipt"], Mapping):
         raise TrustChainError("ARCA publication evidence receipt must be an object")
@@ -753,7 +779,17 @@ def arca_publication_evidence_digest(evidence: Mapping[str, object]) -> str:
         raise TrustChainError("ARCA consistency_proof must be an array")
     for digest in proof:
         _digest(digest, "consistency proof item")
-    return sha256(ARCA_PUBLICATION_EVIDENCE_DOMAIN + canonical_json(value)).hexdigest()
+    return sha256(domain + canonical_json(value)).hexdigest()
+
+
+@dataclass(frozen=True, slots=True)
+class VerifiedRetentionAttestation:
+    retention_authority_id: str
+    retention_key_id: str
+    retention_policy_id: str
+    issued_at: str
+    retention_until: str
+    attestation_sha256: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -771,6 +807,109 @@ class VerifiedARCAEvidence:
     retention_proven: bool
     scope_id: str
     entry_count: int
+
+
+def retention_attestation_signing_digest(attestation: Mapping[str, object]) -> bytes:
+    if not isinstance(attestation, Mapping) or set(attestation) != _RETENTION_ATTESTATION_FIELDS:
+        raise TrustChainError("retention attestation has an invalid exact schema")
+    value = dict(attestation)
+    if value["protocol"] != ARCA_RETENTION_ATTESTATION_PROTOCOL:
+        raise TrustChainError("unsupported ARCA retention attestation protocol")
+    value.pop("signature")
+    return sha256(
+        ARCA_RETENTION_ATTESTATION_SIGNATURE_DOMAIN + canonical_json(value)
+    ).digest()
+
+
+def _verify_retention_attestation(
+    attestation: Mapping[str, object],
+    *,
+    trusted_retention_keys: Mapping[str, Mapping[str, bytes]],
+    expected_retention_authority_id: str,
+    expected_retention_key_id: str,
+    expected_retention_policy_id: str,
+    manifest_sha256: str,
+    receipt: Mapping[str, object],
+    receipt_payload: Mapping[str, object],
+    verification_time: str,
+    minimum_retention_until: str,
+) -> VerifiedRetentionAttestation:
+    if not isinstance(attestation, Mapping) or set(attestation) != _RETENTION_ATTESTATION_FIELDS:
+        raise TrustChainError("retention attestation has an invalid exact schema")
+    value = dict(attestation)
+    if value["protocol"] != ARCA_RETENTION_ATTESTATION_PROTOCOL:
+        raise TrustChainError("unsupported ARCA retention attestation protocol")
+    for field in ("retention_authority_id", "retention_key_id", "retention_policy_id", "log_id"):
+        _identifier(value[field], field)
+    if value["retention_authority_id"] != _identifier(
+        expected_retention_authority_id, "expected_retention_authority_id"
+    ):
+        raise TrustChainError("unexpected retention authority identity")
+    if value["retention_key_id"] != _identifier(
+        expected_retention_key_id, "expected_retention_key_id"
+    ):
+        raise TrustChainError("unexpected retention authority key identity")
+    if value["retention_policy_id"] != _identifier(
+        expected_retention_policy_id, "expected_retention_policy_id"
+    ):
+        raise TrustChainError("unexpected retention policy identity")
+    if value["manifest_sha256"] != manifest_sha256:
+        raise TrustChainError("retention attestation manifest digest mismatch")
+    _digest(value["manifest_sha256"], "retention attestation manifest_sha256")
+    _digest(value["receipt_object_sha256"], "receipt_object_sha256")
+    _digest(value["tree_root_sha256"], "tree_root_sha256")
+    _positive(value["tree_size"], "retention tree_size")
+    if value["receipt_object_sha256"] != arca_receipt_object_digest(receipt):
+        raise TrustChainError("retention attestation receipt binding mismatch")
+    if value["log_id"] != receipt_payload["log_id"]:
+        raise TrustChainError("retention attestation log identity mismatch")
+    if value["tree_size"] != receipt_payload["tree_size"]:
+        raise TrustChainError("retention attestation tree size mismatch")
+    if value["tree_root_sha256"] != receipt_payload["tree_root_sha256"]:
+        raise TrustChainError("retention attestation tree root mismatch")
+
+    issued = _timestamp(value["issued_at"], "retention issued_at")
+    until = _timestamp(value["retention_until"], "retention_until")
+    now = _timestamp(verification_time, "verification_time")
+    minimum_until = _timestamp(minimum_retention_until, "minimum_retention_until")
+    receipt_issued = _timestamp(receipt_payload["issued_at"], "receipt issued_at")
+    if issued > now:
+        raise TrustChainError("retention attestation is dated in the future")
+    if issued < receipt_issued:
+        raise TrustChainError("retention attestation predates publication receipt")
+    if until <= now or until < minimum_until:
+        raise TrustChainError("retention period does not meet verifier minimum")
+
+    signature = value["signature"]
+    if (not isinstance(signature, str) or len(signature) != 128
+            or any(char not in "0123456789abcdef" for char in signature)):
+        raise TrustChainError("retention attestation signature must be 64-byte lowercase hex")
+    try:
+        public_key = trusted_retention_keys[value["retention_authority_id"]][value["retention_key_id"]]
+    except (KeyError, TypeError) as exc:
+        raise TrustChainError("retention authority key is not pinned") from exc
+    if not isinstance(public_key, bytes) or len(public_key) != 32:
+        raise TrustChainError("pinned retention authority key must be 32-byte Ed25519")
+    try:
+        Ed25519PublicKey.from_public_bytes(public_key).verify(
+            bytes.fromhex(signature), retention_attestation_signing_digest(value)
+        )
+    except (InvalidSignature, ValueError) as exc:
+        raise TrustChainError("retention attestation signature verification failed") from exc
+
+    payload = dict(value)
+    payload.pop("signature")
+    digest = sha256(
+        ARCA_RETENTION_ATTESTATION_SIGNATURE_DOMAIN + canonical_json(payload)
+    ).hexdigest()
+    return VerifiedRetentionAttestation(
+        retention_authority_id=value["retention_authority_id"],
+        retention_key_id=value["retention_key_id"],
+        retention_policy_id=value["retention_policy_id"],
+        issued_at=value["issued_at"],
+        retention_until=value["retention_until"],
+        attestation_sha256=digest,
+    )
 
 
 def verify_arca_evidence_for_policy(
