@@ -8,7 +8,11 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from kee.anchor_signer import Ed25519SeedSigner
-from kee.anti_rollback import SQLitePublicationStore, SQLiteVerifierHighWater
+from kee.anti_rollback import (
+    AntiRollbackAuthenticationError,
+    SQLitePublicationStore,
+    SQLiteVerifierHighWater,
+)
 from kee.anti_rollback_coordinator import (
     AntiRollbackPublicationCoordinator,
     AntiRollbackPublicationPending,
@@ -189,7 +193,7 @@ def test_unverified_quorum_or_unresolved_conflicts_block_publication(tmp_path, s
     store = FakePublicationStore()
     coordinator = make_coordinator(tmp_path, store=store)
 
-    with pytest.raises(Exception):
+    with pytest.raises(AntiRollbackAuthenticationError):
         publish(coordinator, entries=snapshot)
     assert store.items == {}
 
