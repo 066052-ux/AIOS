@@ -945,13 +945,13 @@ def test_arca_v2_rejects_unpinned_retention_key_bad_signature_and_short_horizon(
             minimum_retention_until="2030-01-01T00:00:00Z",
         )
 
+    long_horizon = dict(common, minimum_retention_until="2035-01-01T00:00:00Z")
     with pytest.raises(TrustChainError, match="minimum"):
         verify_arca_evidence_for_policy(
-            **common,
+            **long_horizon,
             trusted_retention_keys={
                 "retention-prod": {"retention-key-v1": fixture_data["retention_public"]}
             },
-            minimum_retention_until="2035-01-01T00:00:00Z",
         )
 
 
