@@ -34,14 +34,14 @@ The snapshot identity is a domain-separated SHA-256 over canonical JSON. Observa
 
 ## Integration
 
-`build_trust_chain_high_water(chain, policy, arca, verification_time=...)` accepts only verified F7E-B result objects and requires bundle-revocation enforcement to have completed.
+`build_trust_chain_high_water(chain, policy, arca, previous_state=..., verification_time=...)` accepts only verified F7E-B result objects, binds the candidate to the exact prior snapshot digest, and requires bundle-revocation enforcement to have completed.
 
 The verifier should:
 1. Read the current high-water snapshot.
 2. Use its root, approver, policy, bundle and ARCA values as the previous-state inputs to the F7E-B verifiers.
 3. Use its log tree head as the external previous tree head for consistency verification.
 4. Verify the complete candidate chain and bundle revocations.
-5. Build the candidate snapshot and commit with the exact `expected_current_sha256` read in step 1.
+5. Build the candidate snapshot with that exact `previous_state` and commit with the same `expected_current_sha256` read in step 1. The store rejects a candidate whose embedded previous-state digest differs from the current row.
 6. On compare-and-swap conflict, re-read state and re-run verification; do not blindly retry the old candidate.
 
 ## Security boundary
