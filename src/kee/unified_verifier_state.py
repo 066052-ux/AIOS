@@ -485,6 +485,165 @@ class UnifiedVerifierStateStore:
                 raise
 
 
+
+    def export_snapshot(self, *, created_at: str) -> bytes:
+        """Export canonical evidence; this package is not a trust anchor."""
+        timestamp = _utc(created_at, "created_at")
+        with closing(sqlite3.connect(self.path)) as db:
+            db.execute("BEGIN")
+            self._validate_persisted_state(db)
+            rows = db.execute(
+                "SELECT domain, subject_id, sequence, object_sha256, evidence_sha256, "
+                "predecessor_sha256, scope, canonical_object, canonical_evidence, "
+                "verification_profile, accepted_at FROM verifier_state_history "
+                "ORDER BY domain, subject_id, sequence"
+            ).fetchall()
+            head_rows = db.execute(
+                "SELECT domain, subject_id, sequence, object_sha256, predecessor_sha256, "
+                "scope, accepted_at, verification_profile FROM verifier_state_heads "
+                "ORDER BY domain, subject_id"
+            ).fetchall()
+            db.commit()
+        records = []
+        for row in rows:
+            (domain, subject_id, sequence, object_hash, evidence_hash, predecessor,
+             scope, object_raw, evidence_raw, profile, accepted_at) = row
+            records.append({
+                "domain": domain, "subject_id": subject_id, "sequence": sequence,
+                "object_sha256": object_hash, "evidence_sha256": evidence_hash,
+                "predecessor_sha256": predecessor, "scope": scope,
+                "canonical_object": strict_json_loads(bytes(object_raw)),
+                "canonical_evidence": strict_json_loads(bytes(evidence_raw)),
+                "verification_profile": profile, "accepted_at": accepted_at,
+            })
+        heads = [{
+            "domain": row[0], "subject_id": row[1], "sequence": row[2],
+            "object_sha256": row[3], "predecessor_sha256": row[4],
+            "scope": row[5], "accepted_at": row[6], "verification_profile": row[7],
+        } for row in head_rows]
+        payload = {
+            "format": _SNAPSHOT_FORMAT, "created_at": timestamp,
+            "records": records, "heads": heads,
+        }
+        return canonical_json({
+            "payload": payload,
+            "snapshot_sha256": sha256(_SNAPSHOT_DOMAIN + canonical_json(payload)).hexdigest(),
+        })
+
+    @staticmethod
+    def verify_snapshot(
+        snapshot: bytes, *, validators: Mapping[str, VerifierCallback],
+    ) -> tuple[VerifierStateHead, ...]:
+        """Replay and cryptographically revalidate a portable state snapshot."""
+        _canonical_json_bytes(snapshot, "snapshot")
+        try:
+            envelope = strict_json_loads(snapshot)
+            if not isinstance(envelope, dict) or set(envelope) != {"payload", "snapshot_sha256"}:
+                raise ValueError("invalid snapshot envelope")
+            payload = envelope["payload"]
+            if not isinstance(payload, dict) or set(payload) != {"format", "created_at", "records", "heads"}:
+                raise ValueError("invalid snapshot payload")
+            if payload["format"] != _SNAPSHOT_FORMAT:
+                raise ValueError("unsupported snapshot format")
+            _utc(payload["created_at"], "snapshot created_at")
+            digest = sha256(_SNAPSHOT_DOMAIN + canonical_json(payload)).hexdigest()
+            if envelope["snapshot_sha256"] != digest:
+                raise ValueError("snapshot digest mismatch")
+            if not isinstance(payload["records"], list) or not isinstance(payload["heads"], list):
+                raise ValueError("snapshot records and heads must be lists")
+            if not isinstance(validators, Mapping):
+                raise ValueError("validators must be a mapping")
+
+            records: list[tuple[VerifierStateCandidate, str]] = []
+            ordering: list[tuple[str, str, int]] = []
+            last: dict[tuple[str, str], VerifierStateHead] = {}
+            next_seq: dict[tuple[str, str], int] = {}
+            for item in payload["records"]:
+                fields = {
+                    "domain", "subject_id", "sequence", "object_sha256", "evidence_sha256",
+                    "predecessor_sha256", "scope", "canonical_object", "canonical_evidence",
+                    "verification_profile", "accepted_at",
+                }
+                if not isinstance(item, dict) or set(item) != fields:
+                    raise ValueError("snapshot record schema mismatch")
+                candidate = VerifierStateCandidate(
+                    domain=item["domain"], subject_id=item["subject_id"], sequence=item["sequence"],
+                    predecessor_sha256=item["predecessor_sha256"], scope=item["scope"],
+                    canonical_object=canonical_json(item["canonical_object"]),
+                    canonical_evidence=canonical_json(item["canonical_evidence"]),
+                    verification_profile=item["verification_profile"],
+                )
+                _candidate_validate(candidate)
+                _utc(item["accepted_at"], "snapshot accepted_at")
+                if item["object_sha256"] != candidate.object_sha256:
+                    raise ValueError("snapshot object digest mismatch")
+                if item["evidence_sha256"] != candidate.evidence_sha256:
+                    raise ValueError("snapshot evidence digest mismatch")
+                key = (candidate.domain, candidate.subject_id)
+                if candidate.sequence != next_seq.get(key, 0) + 1:
+                    raise ValueError("snapshot history sequence is discontinuous")
+                previous = last.get(key)
+                if candidate.predecessor_sha256 != (previous.object_sha256 if previous else None):
+                    raise ValueError("snapshot predecessor chain is inconsistent")
+                ordering.append((candidate.domain, candidate.subject_id, candidate.sequence))
+                records.append((candidate, item["accepted_at"]))
+                last[key] = VerifierStateHead(
+                    candidate.domain, candidate.subject_id, candidate.sequence,
+                    candidate.object_sha256, candidate.predecessor_sha256, candidate.scope,
+                    item["accepted_at"], candidate.verification_profile,
+                )
+                next_seq[key] = candidate.sequence
+            if ordering != sorted(ordering):
+                raise ValueError("snapshot records are not in canonical order")
+
+            replay_heads: dict[tuple[str, str], VerifierStateHead] = {}
+            replay_records: dict[tuple[str, str], VerifierStateRecord] = {}
+            by_sequence: dict[int, list[tuple[VerifierStateCandidate, str]]] = {}
+            for record in records:
+                by_sequence.setdefault(record[0].sequence, []).append(record)
+            for sequence in sorted(by_sequence):
+                generation = by_sequence[sequence]
+                batch = tuple(candidate for candidate, _accepted_at in generation)
+                context = VerifierValidationContext(
+                    heads=MappingProxyType(dict(replay_heads)), batch=batch,
+                    records=MappingProxyType(dict(replay_records)),
+                )
+                for candidate, _accepted_at in generation:
+                    callback = validators.get(candidate.domain)
+                    if not callable(callback):
+                        raise ValueError(f"missing verifier callback for {candidate.domain}")
+                    callback(candidate, context)
+                for candidate, accepted_at in generation:
+                    key = (candidate.domain, candidate.subject_id)
+                    replay_heads[key] = VerifierStateHead(
+                        candidate.domain, candidate.subject_id, candidate.sequence,
+                        candidate.object_sha256, candidate.predecessor_sha256, candidate.scope,
+                        accepted_at, candidate.verification_profile,
+                    )
+                    replay_records[key] = VerifierStateRecord(candidate, accepted_at)
+
+            declared = []
+            for item in payload["heads"]:
+                fields = {
+                    "domain", "subject_id", "sequence", "object_sha256", "predecessor_sha256",
+                    "scope", "accepted_at", "verification_profile",
+                }
+                if not isinstance(item, dict) or set(item) != fields:
+                    raise ValueError("snapshot head schema mismatch")
+                _utc(item["accepted_at"], "snapshot head accepted_at")
+                declared.append(VerifierStateHead(**item))
+            if declared != sorted(declared, key=lambda h: (h.domain, h.subject_id)):
+                raise ValueError("snapshot heads are not in canonical order")
+            expected = sorted(replay_heads.values(), key=lambda h: (h.domain, h.subject_id))
+            if declared != expected:
+                raise ValueError("snapshot heads do not match verified history")
+            return tuple(expected)
+        except (AnchorProtocolError, TypeError, KeyError, ValueError) as exc:
+            if isinstance(exc, UnifiedVerifierStateError):
+                raise
+            raise UnifiedVerifierStateError(f"invalid verifier state snapshot: {exc}") from exc
+
+
 __all__ = [
     "STATE_DOMAINS", "UnifiedVerifierStateError", "UnifiedVerifierStateConflict",
     "VerifierStateHead", "VerifierStateCandidate", "VerifierStateRecord",
