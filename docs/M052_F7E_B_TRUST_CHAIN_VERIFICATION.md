@@ -32,24 +32,28 @@ All high-water values and genesis trust anchors are verifier inputs from an inde
 
 Raw signed objects are retained as bytes at the boundary. Parsing rejects duplicate JSON keys, unknown/missing fields, non-canonical encodings, malformed signatures, invalid UTF-8, and unsupported algorithms before authorization is evaluated.
 
-## 2A. Implemented reference slice: ITA bootstrap and approver-root chain
+## 2A. Implemented reference slice: Root-of-Roots, ITA and approver-root chain
 
-The current F7E-B branch now includes a reference implementation for the first two authorization edges:
+The current F7E-B branch reconstructs both root layers before accepting the ITA and trust bundle:
 
 - Root-of-Roots genesis is supplied as an external `RootOfRootsTrustAnchor`; the candidate bundle cannot provide or replace it.
-- The ITA authority authorization is checked against that pinned root identity, generation, digest, signer set and threshold. The authorized ITA key then verifies the canonical trust bundle.
+- Optional Root-of-Roots transitions use protocol `kee.trust.root_of_roots.rotation.v1`. Each transition requires the current-root threshold to approve and the proposed root to accept. Transition payloads and detached signature arrays must be canonical JSON bytes.
+- Root transition sequence, predecessor digest, generation, verifier-pinned minimum threshold, and historical key-material non-reuse are checked. The computed active root digest/generation must match the authenticated bundle commitment before it is used to authorize the ITA.
+- The ITA authority authorization is checked against the reconstructed active Root-of-Roots identity, generation, digest, signer set and threshold. The authorized ITA key then verifies the canonical trust bundle.
 - The approver-root genesis key set, threshold and generation are supplied independently by the verifier. They are not inferred from the bundle.
 - Each approver-root transition and its detached signature array must arrive as canonical JSON bytes. Each transition is checked by the existing dual-control verifier: current-root threshold approval plus proposed-root threshold acceptance.
-- Transition sequence and predecessor digest are checked in order. The final generation is computed as the external genesis generation plus the number of accepted transitions.
+- Approver-root transition sequence and predecessor digest are checked in order. The final generation is computed as the external genesis generation plus the number of accepted transitions.
 - The verifier enforces a caller-pinned minimum threshold and rejects key-material reuse across any previously seen approver-root generation, not only reuse from the immediately preceding root.
-- The computed final root digest and generation must exactly match the authenticated bundle's `approver_root_sha256` and `approver_root_generation` commitments.
+- The computed final approver-root digest and generation must exactly match the authenticated bundle's `approver_root_sha256` and `approver_root_generation` commitments.
 
 Reference entry points:
+- `verify_root_of_roots_chain(...)` reconstructs the active Root-of-Roots state from canonical transition/signature byte pairs.
+- `verify_rotated_root_anchored_trust_chain(...)` verifies Root-of-Roots rotations before ITA authorization, bundle verification and approver-root reconstruction.
 - `verify_approver_root_chain(...)` reconstructs the approver-root state from canonical transition/signature byte pairs.
-- `verify_root_anchored_trust_chain(...)` first authenticates the ITA and bundle, then binds the bundle to the reconstructed approver root.
-- `VerifiedApproverRootChain` and `VerifiedRootAnchoredTrustChain` are immutable result objects.
+- `verify_root_anchored_trust_chain(...)` verifies the ITA and bundle against an externally pinned Root-of-Roots snapshot, then binds the bundle to the reconstructed approver root.
+- `VerifiedRootOfRootsChain`, `VerifiedApproverRootChain`, and the root-anchored chain result types are immutable.
 
-This stage validates the supplied chain but does not persist approver-root high-water. The existing `ApproverRootStateStore` remains a local SQLite reference adapter and is not used as an independent production trust domain. Root-of-Roots rotation, trust-policy verification, policy-derived log-key registry reconstruction, ARCA evidence verification, and F7E-C persistent independent high-water remain incomplete.
+Neither root high-water is persisted by this pure verifier. The existing SQLite approver-root state store remains a local reference adapter, not an independent production trust domain. The root-of-roots genesis and both initial thresholds must be provisioned through an independently protected channel.
 
 ## 2B. Implemented reference slice: trust policy and log-key registry
 
