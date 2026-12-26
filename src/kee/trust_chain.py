@@ -818,6 +818,65 @@ class VerifiedARCAEvidence:
     retention_attestation_verified: bool = False
     retention_until: str | None = None
     retention_policy_id: str | None = None
+    bundle_revocation_status: "VerifiedBundleRevocationStatus | None" = None
+
+
+@dataclass(frozen=True, slots=True)
+class VerifiedBundleRevocationStatus:
+    checked_at: str
+    revocation_records_evaluated: int
+    active_objects_checked: int
+    future_revocations_matched: int
+
+
+def enforce_bundle_revocations(
+    chain: VerifiedRootAnchoredTrustChain,
+    verified_policy: VerifiedRootAnchoredTrustPolicy,
+    *,
+    arca_key_id: str,
+    log_id: str,
+    log_key_id: str,
+    verification_time: str,
+) -> VerifiedBundleRevocationStatus:
+    """Apply authenticated bundle revocations to every active trust object.
+
+    Object IDs are: authority_key_id for ita_authority_key; signer IDs for
+    root_of_roots_key and approver_key; policy_id for trust_policy;
+    "log_id:key_id" for transparency_log_key; and arca_key_id for arca_key.
+    A revocation effective at or before verification_time fails closed.
+    """
+    if not isinstance(chain, VerifiedRootAnchoredTrustChain):
+        raise TrustChainError("a verified Root-anchored trust chain is required")
+    if not isinstance(verified_policy, VerifiedRootAnchoredTrustPolicy) or verified_policy.chain != chain:
+        raise TrustChainError("the policy must be verified against the supplied trust chain")
+    now = _timestamp(verification_time, "verification_time")
+    authority = chain.bootstrap.authority
+    active_objects = {
+        "ita_authority_key": {authority.authority_key_id},
+        "root_of_roots_key": set(authority.root_signer_ids),
+        "approver_key": {
+            identity for identity, _ in chain.approver_root.approver_keys
+        } | set(verified_policy.policy.approver_ids),
+        "trust_policy": {verified_policy.policy.policy_id},
+        "transparency_log_key": {f"{_identifier(log_id, 'log_id')}:{_identifier(log_key_id, 'log_key_id')}"},
+        "arca_key": {_identifier(arca_key_id, "arca_key_id")},
+    }
+    active_count = sum(len(values) for values in active_objects.values())
+    future_matches = 0
+    for object_type, object_id, revoked_at, _reason_sha256 in chain.bootstrap.bundle.revocations:
+        if object_id not in active_objects.get(object_type, set()):
+            continue
+        if _timestamp(revoked_at, "bundle revocation revoked_at") <= now:
+            raise TrustChainError(
+                f"authenticated bundle revokes active {object_type} {object_id}"
+            )
+        future_matches += 1
+    return VerifiedBundleRevocationStatus(
+        checked_at=verification_time,
+        revocation_records_evaluated=len(chain.bootstrap.bundle.revocations),
+        active_objects_checked=active_count,
+        future_revocations_matched=future_matches,
+    )
 
 
 def retention_attestation_signing_digest(attestation: Mapping[str, object]) -> bytes:
@@ -1101,6 +1160,15 @@ def verify_arca_evidence_for_policy(
             minimum_retention_until=minimum_retention_until,
         )
 
+    revocation_status = enforce_bundle_revocations(
+        chain,
+        verified_policy,
+        arca_key_id=arca_authority.arca_key_id,
+        log_id=receipt_payload["log_id"],
+        log_key_id=receipt_payload["log_key_id"],
+        verification_time=verification_time,
+    )
+
     return VerifiedARCAEvidence(
         arca_id=arca_authority.arca_id,
         arca_key_id=arca_authority.arca_key_id,
@@ -1118,6 +1186,7 @@ def verify_arca_evidence_for_policy(
         retention_attestation_verified=retention_result is not None,
         retention_until=retention_result.retention_until if retention_result else None,
         retention_policy_id=retention_result.retention_policy_id if retention_result else None,
+        bundle_revocation_status=revocation_status,
     )
 
 
