@@ -1248,7 +1248,9 @@ __all__ = [
     "verify_rotated_root_anchored_trust_chain",
     "transparency_log_key_registry_digest", "verify_transparency_policy_for_chain",
     "ARCA_AUTHORIZATION_PROTOCOL", "ARCA_PUBLICATION_EVIDENCE_PROTOCOL",
-    "VerifiedARCAAuthority", "VerifiedARCAEvidence",
+    "ARCA_PUBLICATION_EVIDENCE_V2_PROTOCOL", "ARCA_RETENTION_ATTESTATION_PROTOCOL",
+    "VerifiedARCAAuthority", "VerifiedARCAEvidence", "VerifiedRetentionAttestation",
     "verify_arca_authority_authorization", "arca_publication_evidence_digest",
+    "arca_receipt_object_digest", "retention_attestation_signing_digest",
     "verify_arca_evidence_for_policy",
 ]
