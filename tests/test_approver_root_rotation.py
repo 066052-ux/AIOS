@@ -135,6 +135,19 @@ def test_duplicate_signatures_unknown_signers_and_tampering_fail_closed():
         verify(item, sigs, old)
 
 
+
+def test_new_root_must_have_disjoint_key_material_and_canonical_order():
+    old, new, private = roots()
+    overlapping = dict(new)
+    overlapping["new-old-a"] = old["old-a"]
+    item = transition(old, overlapping)
+    with pytest.raises(ApproverRootRotationError, match="distinct from current root"):
+        verify(item, [], old)
+    unsorted = transition(old, new)
+    unsorted["new_approvers"].reverse()
+    with pytest.raises(ApproverRootRotationError, match="sorted by identity"):
+        verify(unsorted, [], old)
+
 def test_expired_transition_and_duplicate_new_key_material_are_rejected():
     old, new, private = roots()
     item = transition(old, new)
