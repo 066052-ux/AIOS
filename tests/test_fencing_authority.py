@@ -289,11 +289,15 @@ def test_renew_idempotency_key_cannot_be_reused_for_different_ttl():
 
 def test_validation_rejects_authority_counter_rollback():
     authority = FakeLinearizableAuthority()
-    grant = authority.acquire_lease(request(ttl=1))
+    authority.acquire_lease(request(ttl=1))
     authority.now = 102
-    authority.acquire_lease(request(owner="successor", region="region-b", key="successor"))
+    grant = authority.acquire_lease(
+        request(owner="successor", region="region-b", key="successor", ttl=1)
+    )
+    authority.now = 104
+    authority.acquire_lease(request(owner="third-owner", region="region-a", key="third"))
     valid = authority.validate_lease(grant)
-    assert valid.current_fencing_token == 2
+    assert valid.current_fencing_token == 3
     with pytest.raises(FencingAuthorityError, match="rolled back"):
         validate_lease_validation(replace(valid, current_fencing_token=1), grant)
 
