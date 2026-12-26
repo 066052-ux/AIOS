@@ -51,6 +51,7 @@ on:
       - feat/kee-m052-f7e-c-rfc6962-property-tests
       - feat/kee-m052-f7e-c-inclusion-property-tests
       - feat/kee-m052-f7e-c-multi-epoch-chain
+      - feat/kee-m052-f7e-c-five-epoch-recovery-integrity
       - feat/kee-m052-f7e-c-epoch-retry-fork-hardening
       - feat/kee-m052-f7e-c-rfc6962-property-tests
       - feat/kee-m052-f7e-c-arca-epoch-two

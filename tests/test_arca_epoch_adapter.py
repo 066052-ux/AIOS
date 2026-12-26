@@ -1888,3 +1888,104 @@ def test_epoch_five_invalid_consistency_proof_preserves_epoch_four(tmp_path):
     assert store.get("transparency_tree_head", "log-prod") == prior_tree
     assert len(store.history("arca_epoch", "arca-prod")) == 4
     assert len(store.history("transparency_tree_head", "log-prod")) == 4
+
+
+def test_five_epoch_restart_revalidates_middle_history_before_retry(tmp_path):
+    import sqlite3
+
+    from kee.anchor_protocol import strict_json_loads
+    from kee.unified_verifier_state import UnifiedVerifierStateError, UnifiedVerifierStateStore
+
+    path = tmp_path / "five-epoch-recovery-integrity.db"
+    genesis_arca, validation_context, trust_inputs, genesis_tree = _real_genesis_fixture()
+    epoch2_arca, epoch2_tree = _real_epoch_two_fixture(
+        genesis_arca, genesis_tree, trust_inputs
+    )
+    epoch3_arca, epoch3_tree = _real_epoch_three_fixture(
+        genesis_arca, genesis_tree, epoch2_arca, epoch2_tree
+    )
+    store = UnifiedVerifierStateStore(path)
+    _accept_real_epoch_two_state(
+        store, genesis_arca, genesis_tree, epoch2_arca, epoch2_tree,
+        validation_context, trust_inputs,
+    )
+    store.accept_batch(
+        [epoch3_arca, epoch3_tree],
+        validators=_real_epoch_validators(
+            trust_inputs, verification_time="2026-12-27T00:05:00Z"
+        ),
+        verification_time="2026-12-27T00:05:00Z",
+    )
+    accepted_arca = [genesis_arca, epoch2_arca, epoch3_arca]
+    epoch4_arca, epoch4_tree, epoch4_time = _real_epoch_next_fixture(
+        epoch3_arca, epoch3_tree, accepted_arca,
+    )
+    store.accept_batch(
+        [epoch4_arca, epoch4_tree],
+        validators=_real_epoch_validators(trust_inputs, verification_time=epoch4_time),
+        verification_time=epoch4_time,
+    )
+    accepted_arca.append(epoch4_arca)
+    epoch5_arca, epoch5_tree, epoch5_time = _real_epoch_next_fixture(
+        epoch4_arca, epoch4_tree, accepted_arca,
+    )
+    store.accept_batch(
+        [epoch5_arca, epoch5_tree],
+        validators=_real_epoch_validators(trust_inputs, verification_time=epoch5_time),
+        verification_time=epoch5_time,
+    )
+
+    # Check the full five-generation cross-domain object binding before restart.
+    with sqlite3.connect(path) as db:
+        arca_rows = db.execute(
+            "SELECT sequence, object_sha256, canonical_object FROM verifier_state_history "
+            "WHERE domain='arca_epoch' AND subject_id='arca-prod' ORDER BY sequence"
+        ).fetchall()
+        tree_rows = db.execute(
+            "SELECT sequence, object_sha256, canonical_object FROM verifier_state_history "
+            "WHERE domain='transparency_tree_head' AND subject_id='log-prod' ORDER BY sequence"
+        ).fetchall()
+    assert len(arca_rows) == len(tree_rows) == 5
+    for arca_row, tree_row in zip(arca_rows, tree_rows, strict=True):
+        assert arca_row[0] == tree_row[0]
+        arca_object = strict_json_loads(bytes(arca_row[2]))
+        tree_object = strict_json_loads(bytes(tree_row[2]))
+        assert arca_object["tree_head_object_sha256"] == tree_row[1]
+        assert arca_object["manifest_sha256"] == tree_object["manifest_sha256"]
+        assert arca_object["tree_root_sha256"] == tree_object["tree_root_sha256"]
+        assert arca_object["tree_size"] == tree_object["tree_size"]
+
+    # Corrupt a historical middle-generation evidence blob, not the latest head.
+    with sqlite3.connect(path) as db:
+        db.execute(
+            "UPDATE verifier_state_history SET canonical_evidence=? "
+            "WHERE domain='arca_epoch' AND subject_id='arca-prod' AND sequence=3",
+            (canonical_json({"tampered": True}),),
+        )
+        db.commit()
+
+    restarted = UnifiedVerifierStateStore(path)
+    prior_arca = restarted.get("arca_epoch", "arca-prod")
+    prior_tree = restarted.get("transparency_tree_head", "log-prod")
+    calls = []
+    checks = _real_epoch_validators(
+        trust_inputs, verification_time=epoch5_time
+    )
+    for domain, callback in tuple(checks.items()):
+        def tracked(candidate, context, original=callback, name=domain):
+            calls.append(name)
+            original(candidate, context)
+        checks[domain] = tracked
+
+    with pytest.raises(UnifiedVerifierStateError, match="persisted history digest mismatch"):
+        restarted.accept_batch(
+            [epoch5_arca, epoch5_tree],
+            validators=checks,
+            verification_time=epoch5_time,
+        )
+
+    assert calls == []
+    assert restarted.get("arca_epoch", "arca-prod") == prior_arca
+    assert restarted.get("transparency_tree_head", "log-prod") == prior_tree
+    assert len(restarted.history("arca_epoch", "arca-prod")) == 5
+    assert len(restarted.history("transparency_tree_head", "log-prod")) == 5
