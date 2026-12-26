@@ -151,7 +151,7 @@ def test_ledger_rejects_generation_gap_and_bad_predecessor(tmp_path):
     policy, signers = setup_trust()
     ledger = SQLiteSnapshotWitnessLedger(tmp_path / "witness.db")
     with pytest.raises(SnapshotWitnessLedgerConflict, match="generation gap"):
-        accept(ledger, make_snapshot(2), 2, None, policy, signers)
+        accept(ledger, make_snapshot(2), 2, "0" * 64, policy, signers)
 
     first = accept(ledger, make_snapshot(1), 1, None, policy, signers)
     with pytest.raises(SnapshotWitnessLedgerConflict, match="predecessor fork"):
