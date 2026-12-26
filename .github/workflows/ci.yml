@@ -27,6 +27,7 @@ on:
       - feat/kee-m052-verifier-tree-head-store
       - feat/kee-m052-transparency-log-key-lifecycle
       - feat/kee-m052-f7e-b-trust-chain-verifier
+      - feat/kee-m052-f7e-c-trust-chain-high-water
   pull_request:
     branches:
       - feat/kee-m052-independent-anti-rollback-runtime
