@@ -54,6 +54,8 @@ class StaticTransparencyLogKeyRegistry:
     records: Sequence[TransparencyLogKeyRecord]
 
     def __post_init__(self) -> None:
+        records = tuple(self.records)
+        object.__setattr__(self, "records", records)
         seen_ids: set[tuple[str, str]] = set()
         seen_keys: set[tuple[str, bytes]] = set()
         for record in self.records:
