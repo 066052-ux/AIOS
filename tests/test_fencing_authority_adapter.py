@@ -367,9 +367,14 @@ def test_lease_evidence_journal_rejects_non_monotonic_handoff_directly():
         lease_epoch=previous.lease_epoch,
         owner_generation=previous.owner_generation,
     )
+    invalid_status = replace(
+        new_status, current_fencing_token=invalid_successor.fencing_token,
+        lease_epoch=invalid_successor.lease_epoch,
+        current_lease_id=invalid_successor.lease_id,
+    )
     with pytest.raises(LeaseEvidenceJournalError, match="handoff evidence is not valid"):
         journal.record_handoff(
             previous_grant=old_grant, previous_validation=old_status,
-            successor_grant=invalid_successor, successor_validation=new_status,
+            successor_grant=invalid_successor, successor_validation=invalid_status,
         )
     assert journal.event_count() == 1
