@@ -281,10 +281,10 @@ def verify_trust_state_bundle(
     previous = _digest(previous_bundle_sha256, "previous_bundle_sha256", nullable=True)
     generation = value["generation"]
     if previous_generation == 0:
-        if previous is not None or value["previous_bundle_sha256"] is not None:
-            raise TrustBundleError("initial trust bundle must not have a predecessor")
         if generation != 1:
             raise TrustBundleError("trust bundle generation rollback or gap detected")
+        if previous is not None or value["previous_bundle_sha256"] is not None:
+            raise TrustBundleError("initial trust bundle must not have a predecessor")
     else:
         if previous is None:
             raise TrustBundleError("previous bundle digest is required")
