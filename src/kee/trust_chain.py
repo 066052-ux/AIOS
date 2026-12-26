@@ -813,6 +813,9 @@ class VerifiedARCAEvidence:
     retention_proven: bool
     scope_id: str
     entry_count: int
+    retention_attestation_verified: bool = False
+    retention_until: str | None = None
+    retention_policy_id: str | None = None
 
 
 def retention_attestation_signing_digest(attestation: Mapping[str, object]) -> bytes:
@@ -929,14 +932,21 @@ def verify_arca_evidence_for_policy(
     expected_log_id: str,
     verification_time: str,
     previous_tree_head: Mapping[str, object] | None = None,
+    trusted_retention_keys: Mapping[str, Mapping[str, bytes]] | None = None,
+    expected_retention_authority_id: str | None = None,
+    expected_retention_key_id: str | None = None,
+    expected_retention_policy_id: str | None = None,
+    minimum_retention_until: str | None = None,
 ) -> VerifiedARCAEvidence:
     """Verify ARCA key authorization, manifest, entries, receipt and consistency.
 
     The prior tree head is verifier-supplied external state. With no prior head,
     inclusion is verified but append-only consistency is not established.
-    This reference slice does not establish WORM retention; retention_proven
-    therefore remains false until an independently signed retention protocol
-    and its external key pin are supplied.
+    A v2 evidence envelope may include a separately signed retention
+    attestation. Its signer key, authority identity, policy identity and
+    minimum retention horizon are verifier-supplied. A valid attestation
+    authenticates the retention claim; it does not independently prove that
+    the storage operator actually enforces WORM controls.
     """
     if not isinstance(verified_policy, VerifiedRootAnchoredTrustPolicy):
         raise TrustChainError("a verified root-anchored trust policy is required")
@@ -1016,8 +1026,8 @@ def verify_arca_evidence_for_policy(
     evidence = _parse_canonical_rotation_record(
         publication_evidence_bytes, label="ARCA publication evidence"
     )
-    if not isinstance(evidence, Mapping) or set(evidence) != _ARCA_EVIDENCE_FIELDS:
-        raise TrustChainError("ARCA publication evidence has an invalid exact schema")
+    if not isinstance(evidence, Mapping):
+        raise TrustChainError("ARCA publication evidence must be a JSON object")
     evidence_digest = arca_publication_evidence_digest(evidence)
     if evidence_digest != bundle.arca_publication_evidence_sha256:
         raise TrustChainError("ARCA publication evidence digest does not match authenticated bundle")
@@ -1064,6 +1074,31 @@ def verify_arca_evidence_for_policy(
         if not consistency_verified:
             raise TrustChainError("ARCA transparency consistency proof is invalid")
 
+    retention_result = None
+    if evidence["protocol"] == ARCA_PUBLICATION_EVIDENCE_V2_PROTOCOL:
+        if (
+            trusted_retention_keys is None
+            or expected_retention_authority_id is None
+            or expected_retention_key_id is None
+            or expected_retention_policy_id is None
+            or minimum_retention_until is None
+        ):
+            raise TrustChainError(
+                "v2 ARCA evidence requires externally pinned retention authority and minimum horizon"
+            )
+        retention_result = _verify_retention_attestation(
+            evidence["retention_attestation"],
+            trusted_retention_keys=trusted_retention_keys,
+            expected_retention_authority_id=expected_retention_authority_id,
+            expected_retention_key_id=expected_retention_key_id,
+            expected_retention_policy_id=expected_retention_policy_id,
+            manifest_sha256=bundle.arca_manifest_sha256,
+            receipt=receipt,
+            receipt_payload=receipt_payload,
+            verification_time=verification_time,
+            minimum_retention_until=minimum_retention_until,
+        )
+
     return VerifiedARCAEvidence(
         arca_id=arca_authority.arca_id,
         arca_key_id=arca_authority.arca_key_id,
@@ -1078,6 +1113,9 @@ def verify_arca_evidence_for_policy(
         retention_proven=False,
         scope_id=bundle.scope_id,
         entry_count=manifest["entry_count"],
+        retention_attestation_verified=retention_result is not None,
+        retention_until=retention_result.retention_until if retention_result else None,
+        retention_policy_id=retention_result.retention_policy_id if retention_result else None,
     )
 
 
