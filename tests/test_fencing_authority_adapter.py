@@ -352,3 +352,24 @@ def test_lease_evidence_journal_outage_fails_closed_before_token_issue():
         _issue_handoff(adapter)
     assert authority.token == previous.fencing_token
     assert adapter.successor_lease is None
+
+
+
+def test_lease_evidence_journal_rejects_non_monotonic_handoff_directly():
+    journal = SQLiteLeaseEvidenceJournal(sqlite3.connect(":memory:"))
+    authority, previous, adapter = _authority_with_expired_previous(journal)
+    _issue_handoff(adapter)
+    old_grant, old_status, new_grant, new_status = journal.load_handoff(
+        scope=previous.scope, drill_id=DRILL
+    )
+    invalid_successor = replace(
+        new_grant, fencing_token=previous.fencing_token,
+        lease_epoch=previous.lease_epoch,
+        owner_generation=previous.owner_generation,
+    )
+    with pytest.raises(LeaseEvidenceJournalError, match="handoff evidence is not valid"):
+        journal.record_handoff(
+            previous_grant=old_grant, previous_validation=old_status,
+            successor_grant=invalid_successor, successor_validation=new_status,
+        )
+    assert journal.event_count() == 1
