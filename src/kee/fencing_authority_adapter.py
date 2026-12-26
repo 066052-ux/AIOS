@@ -99,8 +99,8 @@ class FencingAuthorityCoordinatorAdapter:
                 stored = self.evidence_journal.load_handoff(
                     scope=previous.scope, drill_id=drill_id
                 )
-            except LeaseEvidenceJournalError as exc:
-                raise FencingAuthorityUnavailable("persisted lease handoff evidence is invalid") from exc
+            except Exception as exc:
+                raise FencingAuthorityUnavailable("persisted lease handoff evidence is unavailable or invalid") from exc
             if stored is not None:
                 stored_previous, _, stored_successor, _ = stored
                 if stored_previous != previous:
