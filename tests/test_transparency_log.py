@@ -18,6 +18,10 @@ from kee.transparency_log import (
     verify_publication_receipt,
 )
 from kee.anchor_protocol import canonical_json
+from kee.transparency_keys import (
+    StaticTransparencyLogKeyRegistry,
+    TransparencyLogKeyRecord,
+)
 
 
 def node(left, right):
@@ -157,6 +161,51 @@ def test_receipt_expected_binding_inputs_are_validated():
         verify_publication_receipt(
             receipt, trusted_log_keys=trusted, expected_log_id="log-prod",
             expected_manifest_sha256="NOT-A-DIGEST", expected_epoch=7,
+        )
+
+
+def test_receipt_verification_uses_pinned_key_lifecycle_registry():
+    receipt, public = signed_receipt()
+    registry = StaticTransparencyLogKeyRegistry([
+        TransparencyLogKeyRecord(
+            log_id="log-prod", key_id="log-key-v1", public_key=public,
+            not_before="2026-01-01T00:00:00Z",
+            not_after="2027-01-01T00:00:00Z",
+        )
+    ])
+    verified = verify_publication_receipt(
+        receipt, trusted_key_registry=registry,
+        expected_log_id="log-prod", expected_manifest_sha256="c" * 64,
+        expected_epoch=7,
+    )
+    assert verified["log_key_id"] == "log-key-v1"
+
+
+def test_receipt_verification_rejects_revoked_or_unpinned_key_registry():
+    receipt, public = signed_receipt()
+    revoked = StaticTransparencyLogKeyRegistry([
+        TransparencyLogKeyRecord(
+            log_id="log-prod", key_id="log-key-v1", public_key=public,
+            not_before="2026-01-01T00:00:00Z",
+            revoked_at="2026-12-20T00:00:00Z",
+        )
+    ])
+    with pytest.raises(TransparencyLogError, match="revoked"):
+        verify_publication_receipt(
+            receipt, trusted_key_registry=revoked,
+            expected_log_id="log-prod", expected_manifest_sha256="c" * 64,
+            expected_epoch=7,
+        )
+
+
+def test_receipt_verification_requires_exactly_one_trust_source():
+    receipt, public = signed_receipt()
+    with pytest.raises(TransparencyLogError, match="exactly one"):
+        verify_publication_receipt(
+            receipt, trusted_log_keys={"log-prod": {"log-key-v1": public}},
+            trusted_key_registry=StaticTransparencyLogKeyRegistry([]),
+            expected_log_id="log-prod", expected_manifest_sha256="c" * 64,
+            expected_epoch=7,
         )
 
 

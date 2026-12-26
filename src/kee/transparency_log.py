@@ -14,6 +14,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from kee.anchor_protocol import canonical_json
+from kee.transparency_keys import TransparencyLogKeyError, TransparencyLogKeyRegistry
 
 RECEIPT_PROTOCOL = "kee.anchor.transparency.publication_receipt.v1"
 RECEIPT_DOMAIN = b"KEE:ANCHOR:TRANSPARENCY:PUBLICATION_RECEIPT:V1\0"
@@ -208,10 +209,11 @@ def publication_receipt_digest(receipt: Mapping[str, object]) -> bytes:
 
 def verify_publication_receipt(
     receipt: Mapping[str, object], *,
-    trusted_log_keys: Mapping[str, Mapping[str, bytes]],
     expected_log_id: str,
     expected_manifest_sha256: str,
     expected_epoch: int,
+    trusted_log_keys: Mapping[str, Mapping[str, bytes]] | None = None,
+    trusted_key_registry: TransparencyLogKeyRegistry | None = None,
 ) -> Mapping[str, object]:
     """Verify pinned log identity, receipt signature, binding and inclusion proof."""
     payload = _receipt_payload(receipt)
@@ -224,10 +226,23 @@ def verify_publication_receipt(
         raise TransparencyLogError("receipt manifest digest mismatch")
     if payload["epoch"] != expected_epoch:
         raise TransparencyLogError("receipt epoch mismatch")
-    try:
-        public_key = trusted_log_keys[payload["log_id"]][payload["log_key_id"]]
-    except (KeyError, TypeError) as exc:
-        raise TransparencyLogError("transparency log key is not pinned") from exc
+    if (trusted_log_keys is None) == (trusted_key_registry is None):
+        raise TransparencyLogError(
+            "provide exactly one of trusted_log_keys or trusted_key_registry"
+        )
+    if trusted_key_registry is not None:
+        try:
+            public_key = trusted_key_registry.resolve(
+                log_id=payload["log_id"], key_id=payload["log_key_id"],
+                issued_at=payload["issued_at"],
+            )
+        except TransparencyLogKeyError as exc:
+            raise TransparencyLogError(str(exc)) from exc
+    else:
+        try:
+            public_key = trusted_log_keys[payload["log_id"]][payload["log_key_id"]]
+        except (KeyError, TypeError) as exc:
+            raise TransparencyLogError("transparency log key is not pinned") from exc
     if not isinstance(public_key, bytes) or len(public_key) != 32:
         raise TransparencyLogError("pinned Ed25519 public key must be 32 bytes")
     try:
