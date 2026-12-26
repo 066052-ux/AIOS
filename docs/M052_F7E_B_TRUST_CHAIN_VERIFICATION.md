@@ -71,7 +71,29 @@ Reference entry points:
 Fixed registry digest vector for the single-record fixture in `tests/test_trust_chain.py`:
 `8aa2fa600f784241738ff36f6d31d7b83bb187096f4eeff580e88818e3e846ad`.
 
-This verifies policy signatures and the bundle's policy/registry commitments. It does not yet verify ARCA manifest/publication/consistency/retention evidence, apply all bundle revocations to every nested object, or persist policy high-water in an independent domain.
+This verifies policy signatures and the bundle's policy/registry commitments. The ARCA manifest, snapshot entries, receipt inclusion and optional external tree consistency now have a separate reference-verification slice; retention remains unproven, bundle-wide revocation application remains incomplete, and policy/ARCA high-water is not persisted in an independent domain.
+
+## 2C. Implemented reference slice: ARCA manifest and publication evidence
+
+The verifier now validates the supplied ARCA checkpoint and transparency publication path:
+
+- The ARCA authority key is authorized by a canonical authorization object signed by the already verified ITA key. The authorization binds ITA identity/key, ARCA identity/key, policy identity, scope, public key, validity and revocation timestamps.
+- The signed ARCA manifest is parsed from canonical bytes and verified with that authorized ARCA key. Its computed digest, ARCA identity/key, epoch and policy identity must match the authenticated bundle and verified policy.
+- The manifest scope must exactly equal the bundle's scope, including the sorted tenant/stream set. The verifier now retains those exact scope entries in the immutable verified bundle result.
+- Canonical snapshot entries are checked against the manifest's exact scope, entry count and KEE Merkle root using the existing `verify_manifest_entries` implementation.
+- The canonical publication-evidence object contains the signed transparency receipt and consistency proof. Its domain-separated digest must match the bundle's `arca_publication_evidence_sha256`.
+- The receipt is verified using the policy-derived immutable log-key registry, with the expected log identity supplied independently by the verifier. Manifest digest, ARCA epoch, receipt signature and inclusion proof are all checked.
+- If an external previous tree head is supplied, the consistency proof is verified against that independently supplied head. Without one, inclusion is verified but append-only continuity is explicitly unproven.
+
+New protocols:
+- ARCA key authorization: `kee.trust.arca.authority_authorization.v1`.
+- ARCA publication evidence envelope: `kee.trust.arca.publication_evidence.v1`.
+- The publication-evidence digest is `SHA256("KEE:TRUST:ARCA:PUBLICATION_EVIDENCE:V1\\0" || canonical_json(evidence))`.
+
+Reference entry point:
+- `verify_arca_evidence_for_policy(...)` returns immutable `VerifiedARCAEvidence`.
+
+Explicit limitation: `retention_proven` is always false in this slice. A signed inclusion receipt is not proof of WORM/retention-locked storage or independent administration. A separately signed retention attestation and external retention-authority key pin remain to be specified and verified. This slice also does not persist ARCA or transparency tree high-water; F7E-C remains responsible for independently protected persistent state.
 
 ## 3. Verification stages
 
