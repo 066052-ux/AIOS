@@ -23,6 +23,7 @@ on:
       - feat/kee-m052-dr-fencing-freshness
       - feat/kee-m052-dr-coordinator-fencing
       - feat/kee-m052-writer-fence-reference
+      - feat/kee-m052-f7k-writer-fencing-e2e
   pull_request:
     branches:
       - feat/kee-m052-dr-coordinator-fencing
@@ -47,6 +48,7 @@ on:
       - feat/kee-m052-recovery-authorization
       - feat/kee-m052-recovery-integrity-dr
       - feat/kee-m052-distributed-dr-coordinator
+      - feat/kee-m052-writer-fence-reference
 
 jobs:
   test:
