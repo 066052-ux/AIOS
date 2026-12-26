@@ -24,7 +24,7 @@ from kee.anti_rollback import (
     verify_manifest_entries,
     verify_signed_manifest,
 )
-from kee.approver_root_rotation import (
+from kee.root_of_roots_rotation import (\n    RootOfRootsRotationError,\n    VerifiedRootOfRootsChain,\n    verify_root_of_roots_chain,\n)\nfrom kee.approver_root_rotation import (
     ApproverRootRotationError,
     approver_root_digest,
     verify_approver_root_transition,
@@ -931,15 +931,122 @@ def verify_arca_evidence_for_policy(
     )
 
 
+
+@dataclass(frozen=True, slots=True)
+class VerifiedRotatedRootAnchoredTrustChain:
+    """Full trust chain whose Root-of-Roots state was reconstructed from genesis."""
+
+    root_of_roots: VerifiedRootOfRootsChain
+    trust_chain: VerifiedRootAnchoredTrustChain
+
+
+def verify_rotated_root_anchored_trust_chain(
+    bundle_bytes: bytes | str,
+    bundle_signature: str,
+    authorization: Mapping[str, object] | bytes | str,
+    authorization_signatures: Sequence[Mapping[str, object]],
+    root_transition_records: Sequence[tuple[bytes | str, bytes | str]],
+    approver_transition_records: Sequence[tuple[bytes | str, bytes | str]],
+    *,
+    genesis_trust_anchor: RootOfRootsTrustAnchor,
+    expected_ita_id: str,
+    expected_authority_key_id: str,
+    required_scope_id: str,
+    verification_time: str,
+    initial_approver_keys: Mapping[str, bytes],
+    initial_approver_root_threshold: int,
+    initial_approver_root_generation: int,
+    minimum_root_threshold: int | None = None,
+    minimum_approver_root_threshold: int = 1,
+    previous_bundle_generation: int = 0,
+    previous_bundle_sha256: str | None = None,
+) -> VerifiedRotatedRootAnchoredTrustChain:
+    """Verify Root-of-Roots rotations before authorizing the ITA and bundle.
+
+    The genesis anchor is provisioned out of band. Root rotation records and
+    detached signature arrays must be canonical JSON. Bundle root generation
+    and digest are only expected commitments; the active root is reconstructed
+    from genesis before it authorizes the ITA key.
+    """
+    if not isinstance(genesis_trust_anchor, RootOfRootsTrustAnchor):
+        raise TrustChainError("an externally provisioned Root-of-Roots genesis anchor is required")
+    bundle = parse_trust_state_bundle(bundle_bytes)
+    min_root = (
+        genesis_trust_anchor.minimum_threshold
+        if minimum_root_threshold is None else
+        _positive(minimum_root_threshold, "minimum_root_threshold")
+    )
+    if min_root < genesis_trust_anchor.minimum_threshold:
+        raise TrustChainError("minimum Root-of-Roots threshold cannot weaken the genesis pin")
+
+    parsed_records = []
+    for index, record in enumerate(root_transition_records, start=1):
+        if not isinstance(record, (tuple, list)) or len(record) != 2:
+            raise TrustChainError(f"Root-of-Roots transition record {index} must contain payload and signatures")
+        transition = _parse_canonical_rotation_record(
+            record[0], label=f"Root-of-Roots transition {index}"
+        )
+        signatures = _parse_canonical_rotation_record(
+            record[1], label=f"Root-of-Roots signatures {index}"
+        )
+        if not isinstance(transition, Mapping) or not isinstance(signatures, list):
+            raise TrustChainError(f"Root-of-Roots transition record {index} has invalid JSON types")
+        parsed_records.append((transition, signatures))
+
+    try:
+        verified_root = verify_root_of_roots_chain(
+            parsed_records,
+            root_id=genesis_trust_anchor.root_id,
+            initial_signer_keys=dict(genesis_trust_anchor.keys),
+            initial_root_threshold=genesis_trust_anchor.threshold,
+            initial_generation=genesis_trust_anchor.generation,
+            expected_generation=bundle["root_of_roots_generation"],
+            expected_root_sha256=bundle["root_of_roots_sha256"],
+            verification_time=verification_time,
+            minimum_threshold=min_root,
+        )
+    except RootOfRootsRotationError as exc:
+        raise TrustChainError(f"Root-of-Roots rotation chain rejected: {exc}") from exc
+
+    active_anchor = RootOfRootsTrustAnchor(
+        root_id=verified_root.root_id,
+        generation=verified_root.generation,
+        keys=dict(verified_root.signer_keys),
+        threshold=verified_root.root_threshold,
+        pinned_sha256=verified_root.root_sha256,
+        minimum_threshold=min_root,
+    )
+    verified_chain = verify_root_anchored_trust_chain(
+        bundle_bytes,
+        bundle_signature,
+        authorization,
+        authorization_signatures,
+        approver_transition_records,
+        trust_anchor=active_anchor,
+        expected_ita_id=expected_ita_id,
+        expected_authority_key_id=expected_authority_key_id,
+        required_scope_id=required_scope_id,
+        verification_time=verification_time,
+        initial_approver_keys=initial_approver_keys,
+        initial_root_threshold=initial_approver_root_threshold,
+        initial_approver_root_generation=initial_approver_root_generation,
+        minimum_approver_root_threshold=minimum_approver_root_threshold,
+        previous_bundle_generation=previous_bundle_generation,
+        previous_bundle_sha256=previous_bundle_sha256,
+    )
+    return VerifiedRotatedRootAnchoredTrustChain(
+        root_of_roots=verified_root, trust_chain=verified_chain
+    )
+
 __all__ = [
     "ITA_AUTHORIZATION_PROTOCOL", "RootOfRootsTrustAnchor",
     "VerifiedITAAuthority", "VerifiedTrustChainBootstrap", "VerifiedApproverRootChain",
-    "VerifiedRootAnchoredTrustChain", "VerifiedRootAnchoredTrustPolicy",
+    "VerifiedRootAnchoredTrustChain", "VerifiedRootAnchoredTrustPolicy",\n    "VerifiedRotatedRootAnchoredTrustChain",
     "TrustChainError", "root_of_roots_digest",
     "validate_ita_authorization", "ita_authorization_digest",
     "ita_authorization_signing_digest", "parse_ita_authorization",
     "verify_ita_authority_authorization", "verify_root_anchored_trust_bundle",
-    "verify_approver_root_chain", "verify_root_anchored_trust_chain",
+    "verify_approver_root_chain", "verify_root_anchored_trust_chain",\n    "verify_rotated_root_anchored_trust_chain",
     "transparency_log_key_registry_digest", "verify_transparency_policy_for_chain",
     "ARCA_AUTHORIZATION_PROTOCOL", "ARCA_PUBLICATION_EVIDENCE_PROTOCOL",
     "VerifiedARCAAuthority", "VerifiedARCAEvidence",
