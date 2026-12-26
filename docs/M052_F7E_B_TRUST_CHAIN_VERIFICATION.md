@@ -224,3 +224,19 @@ F7E-C remains responsible for durable, independently protected high-water accept
 7. Add adversarial/fixed-vector tests per stage.
 8. Run GitHub Actions on the feature branch; fix only evidence-backed failures.
 9. Keep the PR draft and unmerged until the complete stack is reviewed.
+
+
+## Implemented reference slice (PR #80, subject to CI/review)
+
+The reference implementation now includes:
+- externally pinned Root-of-Roots genesis snapshot;
+- canonical, dual-threshold Root-of-Roots rotation records (old-root approval plus new-root acceptance), contiguous transition sequence and predecessor binding, minimum-threshold enforcement, and historical key-material non-reuse;
+- ITA authority authorization by the reconstructed active Root of Roots;
+- canonical ITA-signed bundle verification;
+- approver-root genesis/rotation reconstruction and bundle binding;
+- trust-policy verification against the reconstructed approver root, including policy high-water inputs and policy-derived log-key registry binding;
+- ARCA key authorization, manifest/entry binding, signed publication receipt, and optional external tree-head consistency verification.
+
+The integrated Root-of-Roots entry point is `verify_rotated_root_anchored_trust_chain(...)`. Its genesis anchor and previous high-water inputs remain caller-supplied; this function does not persist them. ARCA retention/WORM proof remains unimplemented and is explicitly returned as unproven. All implementations remain reference code pending independent security review and deployment.
+
+CI status must be read from the latest GitHub Actions run for the exact PR head; this document does not assert that unverified changes have passed CI.
