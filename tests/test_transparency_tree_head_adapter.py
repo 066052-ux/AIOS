@@ -114,7 +114,7 @@ def policy_and_record(root, current_private):
         "approver_threshold": 2,
         "log_keys": [{
             "log_id": "log-prod", "key_id": "log-key-1",
-            "public_key": (b"\x01" * 32).hex(),
+            "public_key": log_public.hex(),
             "not_before": "2026-01-01T00:00:00Z",
             "not_after": "2027-01-01T00:00:00Z",
             "revoked_at": None,
