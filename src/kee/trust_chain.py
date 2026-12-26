@@ -1022,17 +1022,6 @@ def verify_rotated_root_anchored_trust_chain(
     except RootOfRootsRotationError as exc:
         raise TrustChainError(f"Root-of-Roots rotation chain rejected: {exc}") from exc
 
-    if isinstance(authorization_signatures, (bytes, str)):
-        parsed_authorization_signatures = _parse_canonical_rotation_record(
-            authorization_signatures,
-            label="ITA authority authorization signatures",
-        )
-    else:
-        parsed_authorization_signatures = authorization_signatures
-    if (not isinstance(parsed_authorization_signatures, Sequence)
-            or isinstance(parsed_authorization_signatures, (bytes, str))):
-        raise TrustChainError("ITA authority authorization signatures must be a sequence")
-
     active_anchor = RootOfRootsTrustAnchor(
         root_id=verified_root.root_id,
         generation=verified_root.generation,
@@ -1045,7 +1034,7 @@ def verify_rotated_root_anchored_trust_chain(
         bundle_bytes,
         bundle_signature,
         authorization,
-        parsed_authorization_signatures,
+        authorization_signatures,
         approver_transition_records,
         trust_anchor=active_anchor,
         expected_ita_id=expected_ita_id,
