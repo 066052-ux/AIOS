@@ -19,9 +19,9 @@ def pub(seed: bytes) -> bytes:
 
 
 def record(key_id="key-v1", seed=b"1", **kwargs):
+    kwargs.setdefault("not_before", "2026-01-01T00:00:00Z")
     return TransparencyLogKeyRecord(
-        log_id="log-prod", key_id=key_id, public_key=pub(seed),
-        not_before="2026-01-01T00:00:00Z", **kwargs,
+        log_id="log-prod", key_id=key_id, public_key=pub(seed), **kwargs,
     )
 
 
