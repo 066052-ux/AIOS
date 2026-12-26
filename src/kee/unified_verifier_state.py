@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -76,7 +76,9 @@ class VerifierValidationContext:
     """Immutable view of accepted state visible inside the active transaction."""
     heads: Mapping[tuple[str, str], VerifierStateHead]
     batch: tuple[VerifierStateCandidate, ...]
-    records: Mapping[tuple[str, str], VerifierStateRecord]
+    records: Mapping[tuple[str, str], VerifierStateRecord] = field(
+        default_factory=lambda: MappingProxyType({})
+    )
 
 
 VerifierCallback = Callable[[VerifierStateCandidate, VerifierValidationContext], None]
