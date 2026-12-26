@@ -1,8 +1,9 @@
 """SQLite reference ledger for monotonic signed snapshot-witness quorums.
 
 The ledger validates quorum signatures before recording a certificate, then
-enforces a per-scope append-only generation and predecessor chain. It is not
-independently administered production witness custody.
+revalidates those signatures and enforces a per-scope append-only generation
+and predecessor chain on every history read/write. It is not independently
+administered production witness custody.
 """
 from __future__ import annotations
 
@@ -91,7 +92,9 @@ class SQLiteSnapshotWitnessLedger:
         return db
 
     @staticmethod
-    def _validate_history(db: sqlite3.Connection, scope_id: str) -> list[dict[str, object]]:
+    def _validate_history(
+        db: sqlite3.Connection, scope_id: str, policy: SnapshotWitnessPolicy,
+    ) -> list[dict[str, object]]:
         rows = db.execute(
             "SELECT generation, certificate_sha256, previous_certificate_sha256, "
             "canonical_certificate, accepted_at FROM snapshot_witness_history "
@@ -120,9 +123,21 @@ class SQLiteSnapshotWitnessLedger:
                 if certificate.get("previous_attestation_sha256") != predecessor:
                     raise ValueError("certificate predecessor does not match ledger")
                 calculated_hash = _certificate_digest(certificate)
-            except (TypeError, ValueError) as exc:
+                # A recomputable checksum/hash chain is not proof that the
+                # persisted witness signatures are authentic. Reverify every
+                # historical signature against the caller's out-of-band policy.
+                verified = verify_snapshot_witness_quorum(
+                    certificate["attestations"],
+                    policy=policy,
+                    expected_snapshot_sha256=certificate["snapshot_sha256"],
+                    expected_verified_heads_sha256=certificate["verified_heads_sha256"],
+                    expected_scope_id=scope_id,
+                )
+                if verified != certificate:
+                    raise ValueError("persisted quorum certificate does not match verified evidence")
+            except (KeyError, TypeError, SnapshotWitnessError, ValueError) as exc:
                 raise SnapshotWitnessLedgerError(
-                    f"persisted quorum certificate is invalid: {exc}"
+                    f"persisted quorum signature verification failed: {exc}"
                 ) from exc
             if calculated_hash != stored_hash:
                 raise SnapshotWitnessLedgerError("persisted quorum certificate hash mismatch")
@@ -163,7 +178,7 @@ class SQLiteSnapshotWitnessLedger:
         with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
             try:
-                history = self._validate_history(db, scope)
+                history = self._validate_history(db, scope, policy)
                 existing = next(
                     (item for item in history if item["generation"] == generation), None
                 )
@@ -211,11 +226,14 @@ class SQLiteSnapshotWitnessLedger:
                 db.rollback()
                 raise
 
-    def get_history(self, scope_id: str) -> tuple[dict[str, object], ...]:
+    def get_history(
+        self, scope_id: str, *, policy: SnapshotWitnessPolicy,
+    ) -> tuple[dict[str, object], ...]:
+        """Return history only after revalidating all persisted witness signatures."""
         scope = _identifier(scope_id, "scope_id")
         with closing(self._connect()) as db:
             db.execute("BEGIN")
-            history = self._validate_history(db, scope)
+            history = self._validate_history(db, scope, policy)
             db.commit()
         return tuple(history)
 
