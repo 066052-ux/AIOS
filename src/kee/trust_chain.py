@@ -17,6 +17,13 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from kee.anchor_protocol import canonical_json, strict_json_loads, AnchorProtocolError
+from kee.anti_rollback import (
+    AntiRollbackAuthenticationError,
+    AntiRollbackError,
+    manifest_digest,
+    verify_manifest_entries,
+    verify_signed_manifest,
+)
 from kee.approver_root_rotation import (
     ApproverRootRotationError,
     approver_root_digest,
@@ -27,6 +34,12 @@ from kee.transparency_trust_policy import (
     VerifiedTransparencyTrustPolicy,
     trust_policy_digest,
     verify_transparency_trust_policy,
+)
+from kee.transparency_log import (
+    TransparencyLogError,
+    publication_receipt_digest,
+    verify_consistency_proof,
+    verify_publication_receipt,
 )
 from kee.trust_authority_bundle import (
     VerifiedTrustStateBundle,
@@ -625,6 +638,263 @@ def verify_transparency_policy_for_chain(
     )
 
 
+_ARCA_AUTH_FIELDS = frozenset({
+    "protocol", "ita_id", "authority_key_id", "arca_id", "arca_key_id",
+    "public_key", "policy_id", "scope_id", "not_before", "not_after",
+    "revoked_at",
+})
+_ARCA_EVIDENCE_FIELDS = frozenset({
+    "protocol", "receipt", "consistency_proof",
+})
+
+
+@dataclass(frozen=True, slots=True)
+class VerifiedARCAAuthority:
+    arca_id: str
+    arca_key_id: str
+    public_key: bytes
+    authorization_sha256: str
+    policy_id: str
+    scope_id: str
+
+
+def verify_arca_authority_authorization(
+    authorization_bytes: bytes | str,
+    signature: str,
+    *,
+    chain: VerifiedRootAnchoredTrustChain,
+    expected_arca_id: str,
+    expected_arca_key_id: str,
+    verification_time: str,
+) -> VerifiedARCAAuthority:
+    """Verify an ARCA signing key authorization signed by the verified ITA."""
+    value = _parse_canonical_rotation_record(
+        authorization_bytes, label="ARCA authority authorization"
+    )
+    if not isinstance(value, Mapping) or set(value) != _ARCA_AUTH_FIELDS:
+        raise TrustChainError("ARCA authority authorization has an invalid exact schema")
+    if value["protocol"] != ARCA_AUTHORIZATION_PROTOCOL:
+        raise TrustChainError("unsupported ARCA authority authorization protocol")
+    for field in ("ita_id", "authority_key_id", "arca_id", "arca_key_id", "policy_id", "scope_id"):
+        _identifier(value[field], field)
+    authority = chain.bootstrap.authority
+    bundle = chain.bootstrap.bundle
+    if value["ita_id"] != authority.ita_id or value["authority_key_id"] != authority.authority_key_id:
+        raise TrustChainError("ARCA authorization is not bound to the verified ITA identity")
+    if value["arca_id"] != _identifier(expected_arca_id, "expected_arca_id"):
+        raise TrustChainError("unexpected ARCA identity")
+    if value["arca_key_id"] != _identifier(expected_arca_key_id, "expected_arca_key_id"):
+        raise TrustChainError("unexpected ARCA key identity")
+    if value["arca_id"] != bundle.arca_id or value["arca_key_id"] != bundle.arca_key_id:
+        raise TrustChainError("ARCA authorization identity does not match authenticated bundle")
+    if value["policy_id"] != bundle.policy_id or value["scope_id"] != bundle.scope_id:
+        raise TrustChainError("ARCA authorization policy or scope mismatch")
+    public_key_hex = value["public_key"]
+    if (not isinstance(public_key_hex, str) or len(public_key_hex) != 64
+            or any(char not in "0123456789abcdef" for char in public_key_hex)):
+        raise TrustChainError("ARCA public_key must be 32-byte lowercase hex")
+    not_before = _timestamp(value["not_before"], "ARCA not_before")
+    not_after = _timestamp(value["not_after"], "ARCA not_after") if value["not_after"] is not None else None
+    revoked_at = _timestamp(value["revoked_at"], "ARCA revoked_at") if value["revoked_at"] is not None else None
+    if not_after is not None and not_after <= not_before:
+        raise TrustChainError("ARCA authorization validity window is empty")
+    now = _timestamp(verification_time, "verification_time")
+    if now < not_before:
+        raise TrustChainError("ARCA authority key is not yet valid")
+    if not_after is not None and now >= not_after:
+        raise TrustChainError("ARCA authority key has expired")
+    if revoked_at is not None and now >= revoked_at:
+        raise TrustChainError("ARCA authority key has been revoked")
+    if (not isinstance(signature, str) or len(signature) != 128
+            or any(char not in "0123456789abcdef" for char in signature)):
+        raise TrustChainError("ARCA authorization signature must be 64-byte lowercase hex")
+    message = sha256(ARCA_AUTHORIZATION_SIGNATURE_DOMAIN + canonical_json(dict(value))).digest()
+    try:
+        Ed25519PublicKey.from_public_bytes(authority.public_key).verify(
+            bytes.fromhex(signature), message
+        )
+    except (InvalidSignature, ValueError) as exc:
+        raise TrustChainError("ARCA authority authorization signature verification failed") from exc
+    digest = sha256(ARCA_AUTHORIZATION_DOMAIN + canonical_json(dict(value))).hexdigest()
+    return VerifiedARCAAuthority(
+        arca_id=value["arca_id"], arca_key_id=value["arca_key_id"],
+        public_key=bytes.fromhex(public_key_hex), authorization_sha256=digest,
+        policy_id=value["policy_id"], scope_id=value["scope_id"],
+    )
+
+
+def arca_publication_evidence_digest(evidence: Mapping[str, object]) -> str:
+    if not isinstance(evidence, Mapping) or set(evidence) != _ARCA_EVIDENCE_FIELDS:
+        raise TrustChainError("ARCA publication evidence has an invalid exact schema")
+    value = dict(evidence)
+    if value["protocol"] != ARCA_PUBLICATION_EVIDENCE_PROTOCOL:
+        raise TrustChainError("unsupported ARCA publication evidence protocol")
+    if not isinstance(value["receipt"], Mapping):
+        raise TrustChainError("ARCA publication evidence receipt must be an object")
+    proof = value["consistency_proof"]
+    if not isinstance(proof, list):
+        raise TrustChainError("ARCA consistency_proof must be an array")
+    for digest in proof:
+        _digest(digest, "consistency proof item")
+    return sha256(ARCA_PUBLICATION_EVIDENCE_DOMAIN + canonical_json(value)).hexdigest()
+
+
+@dataclass(frozen=True, slots=True)
+class VerifiedARCAEvidence:
+    arca_id: str
+    arca_key_id: str
+    epoch: int
+    manifest_sha256: str
+    publication_evidence_sha256: str
+    log_id: str
+    log_key_id: str
+    tree_size: int
+    tree_root_sha256: str
+    consistency_verified: bool
+    retention_proven: bool
+    scope_id: str
+    entry_count: int
+
+
+def verify_arca_evidence_for_policy(
+    verified_policy: VerifiedRootAnchoredTrustPolicy,
+    arca_authorization_bytes: bytes | str,
+    arca_authorization_signature: str,
+    signed_manifest_bytes: bytes | str,
+    snapshot_entries_bytes: bytes | str,
+    publication_evidence_bytes: bytes | str,
+    *,
+    expected_log_id: str,
+    verification_time: str,
+    previous_tree_head: Mapping[str, object] | None = None,
+) -> VerifiedARCAEvidence:
+    """Verify ARCA key authorization, manifest, entries, receipt and consistency.
+
+    The prior tree head is verifier-supplied external state. With no prior head,
+    inclusion is verified but append-only consistency is not established.
+    This reference slice does not establish WORM retention; retention_proven
+    therefore remains false until an independently signed retention protocol
+    and its external key pin are supplied.
+    """
+    if not isinstance(verified_policy, VerifiedRootAnchoredTrustPolicy):
+        raise TrustChainError("a verified root-anchored trust policy is required")
+    chain = verified_policy.chain
+    bundle = chain.bootstrap.bundle
+    arca_authority = verify_arca_authority_authorization(
+        arca_authorization_bytes,
+        arca_authorization_signature,
+        chain=chain,
+        expected_arca_id=bundle.arca_id,
+        expected_arca_key_id=bundle.arca_key_id,
+        verification_time=verification_time,
+    )
+
+    signed_manifest = _parse_canonical_rotation_record(
+        signed_manifest_bytes, label="signed ARCA manifest"
+    )
+    if not isinstance(signed_manifest, Mapping):
+        raise TrustChainError("signed ARCA manifest must be a JSON object")
+    try:
+        manifest = verify_signed_manifest(
+            signed_manifest,
+            trusted_keys={arca_authority.arca_id: {
+                arca_authority.arca_key_id: arca_authority.public_key
+            }},
+        )
+    except (AntiRollbackAuthenticationError, AntiRollbackError) as exc:
+        raise TrustChainError(f"ARCA manifest verification failed: {exc}") from exc
+
+    if manifest_digest(manifest) != bundle.arca_manifest_sha256:
+        raise TrustChainError("ARCA manifest digest does not match authenticated bundle")
+    if manifest["checkpoint_authority_id"] != bundle.arca_id:
+        raise TrustChainError("ARCA manifest authority identity mismatch")
+    if manifest["authority_key_id"] != bundle.arca_key_id:
+        raise TrustChainError("ARCA manifest authority key identity mismatch")
+    if manifest["epoch"] != bundle.arca_epoch:
+        raise TrustChainError("ARCA manifest epoch does not match authenticated bundle")
+    if manifest["policy_id"] != verified_policy.policy.policy_id:
+        raise TrustChainError("ARCA manifest policy identity mismatch")
+    if manifest["scope"] != {
+        "scope_id": bundle.scope_id,
+        "complete": bundle.scope_complete,
+        "tenant_streams": manifest["scope"]["tenant_streams"],
+    }:
+        raise TrustChainError("ARCA manifest scope completeness or identity mismatch")
+
+    entries = _parse_canonical_rotation_record(
+        snapshot_entries_bytes, label="ARCA snapshot entries"
+    )
+    if not isinstance(entries, list):
+        raise TrustChainError("ARCA snapshot entries must be a JSON array")
+    try:
+        entries_valid = verify_manifest_entries(manifest, entries)
+    except AntiRollbackError as exc:
+        raise TrustChainError(f"ARCA snapshot entries rejected: {exc}") from exc
+    if not entries_valid:
+        raise TrustChainError("ARCA manifest entries count, scope, or Merkle root mismatch")
+
+    evidence = _parse_canonical_rotation_record(
+        publication_evidence_bytes, label="ARCA publication evidence"
+    )
+    if not isinstance(evidence, Mapping) or set(evidence) != _ARCA_EVIDENCE_FIELDS:
+        raise TrustChainError("ARCA publication evidence has an invalid exact schema")
+    evidence_digest = arca_publication_evidence_digest(evidence)
+    if evidence_digest != bundle.arca_publication_evidence_sha256:
+        raise TrustChainError("ARCA publication evidence digest does not match authenticated bundle")
+    receipt = evidence["receipt"]
+    try:
+        receipt_payload = verify_publication_receipt(
+            receipt,
+            expected_log_id=_identifier(expected_log_id, "expected_log_id"),
+            expected_manifest_sha256=bundle.arca_manifest_sha256,
+            expected_epoch=bundle.arca_epoch,
+            trusted_key_registry=verified_policy.policy.log_key_registry,
+        )
+    except TransparencyLogError as exc:
+        raise TrustChainError(f"ARCA publication receipt rejected: {exc}") from exc
+
+    consistency_verified = False
+    proof = evidence["consistency_proof"]
+    if previous_tree_head is None:
+        if proof:
+            raise TrustChainError("consistency proof cannot be applied without an external previous tree head")
+    else:
+        if not isinstance(previous_tree_head, Mapping) or set(previous_tree_head) != {
+            "log_id", "tree_size", "tree_root_sha256"
+        }:
+            raise TrustChainError("external previous tree head has an invalid exact schema")
+        if previous_tree_head["log_id"] != expected_log_id:
+            raise TrustChainError("external previous tree head log identity mismatch")
+        try:
+            consistency_verified = verify_consistency_proof(
+                previous_tree_head["tree_size"],
+                receipt_payload["tree_size"],
+                previous_tree_head["tree_root_sha256"],
+                receipt_payload["tree_root_sha256"],
+                proof,
+            )
+        except TransparencyLogError as exc:
+            raise TrustChainError(f"ARCA transparency consistency rejected: {exc}") from exc
+        if not consistency_verified:
+            raise TrustChainError("ARCA transparency consistency proof is invalid")
+
+    return VerifiedARCAEvidence(
+        arca_id=arca_authority.arca_id,
+        arca_key_id=arca_authority.arca_key_id,
+        epoch=bundle.arca_epoch,
+        manifest_sha256=bundle.arca_manifest_sha256,
+        publication_evidence_sha256=evidence_digest,
+        log_id=receipt_payload["log_id"],
+        log_key_id=receipt_payload["log_key_id"],
+        tree_size=receipt_payload["tree_size"],
+        tree_root_sha256=receipt_payload["tree_root_sha256"],
+        consistency_verified=consistency_verified,
+        retention_proven=False,
+        scope_id=bundle.scope_id,
+        entry_count=manifest["entry_count"],
+    )
+
+
 __all__ = [
     "ITA_AUTHORIZATION_PROTOCOL", "RootOfRootsTrustAnchor",
     "VerifiedITAAuthority", "VerifiedTrustChainBootstrap", "VerifiedApproverRootChain",
@@ -635,4 +905,8 @@ __all__ = [
     "verify_ita_authority_authorization", "verify_root_anchored_trust_bundle",
     "verify_approver_root_chain", "verify_root_anchored_trust_chain",
     "transparency_log_key_registry_digest", "verify_transparency_policy_for_chain",
+    "ARCA_AUTHORIZATION_PROTOCOL", "ARCA_PUBLICATION_EVIDENCE_PROTOCOL",
+    "VerifiedARCAAuthority", "VerifiedARCAEvidence",
+    "verify_arca_authority_authorization", "arca_publication_evidence_digest",
+    "verify_arca_evidence_for_policy",
 ]
