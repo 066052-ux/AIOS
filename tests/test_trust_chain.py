@@ -317,6 +317,7 @@ def test_root_anchored_chain_binds_bundle_to_external_approver_root_genesis():
         "approver-b": approver_pub_b,
     }
     bundle = bundle_for_root(anchor)
+    bundle["revocations"] = list(revocations or [])
     bundle["approver_root_generation"] = 1
     bundle["approver_root_sha256"] = approver_root_digest(pinned_approver_root)
     ita_private = Ed25519PrivateKey.from_private_bytes(bytes([0x51]) * 32)
@@ -473,7 +474,7 @@ def test_policy_verification_rejects_noncanonical_policy_evidence():
         )
 
 
-def _build_arca_evidence_fixture(with_retention=False, invalid_retention_signature=False):
+def _build_arca_evidence_fixture(with_retention=False, invalid_retention_signature=False, revocations=None):
     anchor, ita_authorization, root_signatures, _ = fixture()
     ita_private = Ed25519PrivateKey.from_private_bytes(bytes([0x51]) * 32)
     approver_a, approver_pub_a = key(0x61)
@@ -681,6 +682,7 @@ def test_arca_manifest_entries_and_publication_receipt_are_bound_to_policy():
     assert verified.retention_proven is False
     assert verified.retention_attestation_verified is False
     assert verified.entry_count == 1
+    assert verified.bundle_revocation_status.revocation_records_evaluated == 0
 
 
 def test_arca_consistency_requires_external_previous_tree_head():
@@ -965,3 +967,56 @@ def test_arca_publication_evidence_v2_digest_fixed_vector():
     assert arca_publication_evidence_digest(evidence) == (
         "80e13a93b6d7c3634938772945429d5c790d05a70b6a3ad3123cd84d8d9eb591"
     )
+
+
+@pytest.mark.parametrize(
+    ("object_type", "object_id"),
+    [
+        ("ita_authority_key", "ita-key-v3"),
+        ("root_of_roots_key", "root-a"),
+        ("approver_key", "approver-a"),
+        ("trust_policy", "policy-prod"),
+        ("transparency_log_key", "log-prod:log-key-v1"),
+        ("arca_key", "arca-key-v1"),
+    ],
+)
+def test_authenticated_bundle_revocations_fail_closed_for_active_nested_objects(object_type, object_id):
+    revocation = {
+        "object_type": object_type,
+        "object_id": object_id,
+        "revoked_at": "2026-12-26T11:30:00Z",
+        "reason_sha256": "f3" * 32,
+    }
+    fixture_data = _build_arca_evidence_fixture(revocations=[revocation])
+    with pytest.raises(TrustChainError, match="revokes active"):
+        verify_arca_evidence_for_policy(
+            fixture_data["verified_policy"],
+            canonical_json(fixture_data["arca_authorization"]),
+            fixture_data["arca_auth_signature"],
+            canonical_json(fixture_data["signed_manifest"]),
+            canonical_json(fixture_data["entries"]),
+            canonical_json(fixture_data["evidence"]),
+            expected_log_id="log-prod",
+            verification_time="2026-12-26T12:00:00Z",
+        )
+
+
+def test_future_bundle_revocation_is_reported_but_not_yet_applied():
+    revocation = {
+        "object_type": "arca_key",
+        "object_id": "arca-key-v1",
+        "revoked_at": "2030-01-01T00:00:00Z",
+        "reason_sha256": "f4" * 32,
+    }
+    fixture_data = _build_arca_evidence_fixture(revocations=[revocation])
+    verified = verify_arca_evidence_for_policy(
+        fixture_data["verified_policy"],
+        canonical_json(fixture_data["arca_authorization"]),
+        fixture_data["arca_auth_signature"],
+        canonical_json(fixture_data["signed_manifest"]),
+        canonical_json(fixture_data["entries"]),
+        canonical_json(fixture_data["evidence"]),
+        expected_log_id="log-prod",
+        verification_time="2026-12-26T12:00:00Z",
+    )
+    assert verified.bundle_revocation_status.future_revocations_matched == 1
