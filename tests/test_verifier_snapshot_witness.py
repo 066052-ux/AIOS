@@ -19,7 +19,7 @@ from kee.verifier_snapshot_witness import (
     verify_snapshot_witness_quorum,
 )
 
-SNAPSHOT_DOMAIN = b"KEE:M052:F7E:C:VERIFIER_STATE_SNAPSHOT:V1\\0"
+SNAPSHOT_DOMAIN = b"KEE:M052:F7E:C:VERIFIER_STATE_SNAPSHOT:V1\0"
 NOW = "2026-12-27T00:00:00Z"
 
 
