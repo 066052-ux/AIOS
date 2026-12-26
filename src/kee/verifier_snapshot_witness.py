@@ -5,7 +5,7 @@ operator independence, freshness, durable witness storage, or network quorum.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from hashlib import sha256
 from typing import Mapping, Protocol, Sequence
@@ -37,6 +37,7 @@ class SnapshotWitnessPolicy:
     policy_id: str
     threshold: int
     trusted_keys: Mapping[str, Mapping[str, bytes]]
+    revoked_keys: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if not isinstance(self.policy_id, str) or not self.policy_id.strip():
@@ -61,6 +62,15 @@ class SnapshotWitnessPolicy:
                 if key in seen:
                     raise ValueError("one public key cannot represent multiple witnesses")
                 seen.add(key)
+        if not isinstance(self.revoked_keys, Mapping):
+            raise ValueError("revoked_keys must be a mapping")
+        for witness_id, revoked_versions in self.revoked_keys.items():
+            if witness_id not in self.trusted_keys or not isinstance(revoked_versions, Mapping):
+                raise ValueError("revocation references an unknown witness")
+            for key_id, revoked_at in revoked_versions.items():
+                if key_id not in self.trusted_keys[witness_id]:
+                    raise ValueError("revocation references an unknown key version")
+                _timestamp(revoked_at, "revoked_at")
 
 
 def _digest(value: object, field: str, *, nullable: bool = False) -> None:
@@ -230,6 +240,12 @@ def verify_snapshot_attestation(
     versions = policy.trusted_keys.get(str(witness_id))
     if versions is None or key_id not in versions:
         raise SnapshotWitnessError("witness identity or key version is not trusted")
+    revoked_at = policy.revoked_keys.get(str(witness_id), {}).get(str(key_id))
+    if revoked_at is not None:
+        issued_at = datetime.fromisoformat(str(statement["issued_at"])[:-1] + "+00:00")
+        revoked_time = datetime.fromisoformat(revoked_at[:-1] + "+00:00")
+        if issued_at >= revoked_time:
+            raise SnapshotWitnessError("witness key was revoked at or before attestation issuance")
     signature_hex = signed["signature_hex"]
     if not isinstance(signature_hex, str) or len(signature_hex) != 128:
         raise SnapshotWitnessError("signature must be canonical 64-byte hex")
