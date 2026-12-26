@@ -101,7 +101,7 @@ def snapshot_digest(snapshot: bytes) -> str:
         if not isinstance(payload, dict):
             raise ValueError("snapshot payload must be an object")
         expected = sha256(
-            b"KEE:M052:F7E:C:VERIFIER_STATE_SNAPSHOT:V1\\0" + canonical_json(payload)
+            b"KEE:M052:F7E:C:VERIFIER_STATE_SNAPSHOT:V1\0" + canonical_json(payload)
         ).hexdigest()
         if envelope["snapshot_sha256"] != expected:
             raise ValueError("snapshot checksum mismatch")
@@ -123,7 +123,7 @@ def verified_heads_digest(verified_heads: Sequence[object]) -> str:
     if len({(h.domain, h.subject_id) for h in ordered}) != len(ordered):
         raise SnapshotWitnessError("verified_heads contains duplicate identities")
     return sha256(
-        b"KEE:M052:F7E:C:VERIFIED:HEADS:V1\\0" + canonical_json([
+        b"KEE:M052:F7E:C:VERIFIED:HEADS:V1\0" + canonical_json([
             {
                 "domain": h.domain, "subject_id": h.subject_id, "sequence": h.sequence,
                 "object_sha256": h.object_sha256,
