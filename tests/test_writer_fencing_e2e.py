@@ -67,6 +67,14 @@ def run_drill(adapter, *, mode="execute", executor=None, ledger=None, **override
         {"replica_id": "replica-a", "region_id": "region-b", "state_digest": DIGEST},
         {"replica_id": "replica-b", "region_id": "region-b", "state_digest": DIGEST},
     ]
+    state = {"digest": DIGEST}
+    selected_executor = executor or adapter.execute
+    def executor_with_state(**request):
+        result = selected_executor(**request)
+        if isinstance(result, dict) and result.get("status") == "completed":
+            state["digest"] = result.get("post_state_digest", state["digest"])
+        return result
+
     kwargs = dict(
         ledger=ledger or SQLiteDrillLedger(sqlite3.connect(":memory:", check_same_thread=False)),
         drill_id=DRILL, tenant_ref=TENANT, stream_ref=STREAM,
