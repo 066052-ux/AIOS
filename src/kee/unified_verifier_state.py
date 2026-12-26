@@ -534,7 +534,9 @@ class UnifiedVerifierStateStore:
 
     @staticmethod
     def verify_snapshot(
-        snapshot: bytes, *, validators: Mapping[str, VerifierCallback],
+        snapshot: bytes, *,
+        validators: Mapping[str, VerifierCallback],
+        trusted_heads: Mapping[tuple[str, str], VerifierStateHead] | None = None,
     ) -> tuple[VerifierStateHead, ...]:
         """Replay and cryptographically revalidate a portable state snapshot."""
         _canonical_json_bytes(snapshot, "snapshot")
@@ -559,6 +561,7 @@ class UnifiedVerifierStateStore:
             records: list[tuple[VerifierStateCandidate, str]] = []
             ordering: list[tuple[str, str, int]] = []
             last: dict[tuple[str, str], VerifierStateHead] = {}
+            history_heads: dict[tuple[str, str], dict[int, VerifierStateHead]] = {}
             next_seq: dict[tuple[str, str], int] = {}
             for item in payload["records"]:
                 fields = {
@@ -589,11 +592,13 @@ class UnifiedVerifierStateStore:
                     raise ValueError("snapshot predecessor chain is inconsistent")
                 ordering.append((candidate.domain, candidate.subject_id, candidate.sequence))
                 records.append((candidate, item["accepted_at"]))
-                last[key] = VerifierStateHead(
+                accepted_head = VerifierStateHead(
                     candidate.domain, candidate.subject_id, candidate.sequence,
                     candidate.object_sha256, candidate.predecessor_sha256, candidate.scope,
                     item["accepted_at"], candidate.verification_profile,
                 )
+                last[key] = accepted_head
+                history_heads.setdefault(key, {})[candidate.sequence] = accepted_head
                 next_seq[key] = candidate.sequence
             if ordering != sorted(ordering):
                 raise ValueError("snapshot records are not in canonical order")
@@ -639,6 +644,32 @@ class UnifiedVerifierStateStore:
             expected = sorted(replay_heads.values(), key=lambda h: (h.domain, h.subject_id))
             if declared != expected:
                 raise ValueError("snapshot heads do not match verified history")
+
+            # A snapshot checksum cannot establish freshness. Callers that
+            # already hold trusted high-water marks pin the history here.
+            if trusted_heads is not None:
+                if not isinstance(trusted_heads, Mapping):
+                    raise ValueError("trusted_heads must be a mapping")
+                for key, trusted in trusted_heads.items():
+                    if (not isinstance(key, tuple) or len(key) != 2
+                            or not isinstance(trusted, VerifierStateHead)
+                            or key != (trusted.domain, trusted.subject_id)):
+                        raise ValueError("trusted head mapping contains an invalid entry")
+                    if (isinstance(trusted.sequence, bool)
+                            or not isinstance(trusted.sequence, int) or trusted.sequence < 1):
+                        raise ValueError("trusted head sequence must be an integer >= 1")
+                    observed = history_heads.get(key, {}).get(trusted.sequence)
+                    if observed is None:
+                        raise ValueError("snapshot is older than trusted high-water mark")
+                    if observed != trusted:
+                        raise ValueError("snapshot conflicts with trusted historical checkpoint")
+                    latest_head = next(
+                        (head for head in expected
+                         if (head.domain, head.subject_id) == key),
+                        None,
+                    )
+                    if latest_head is None or latest_head.sequence < trusted.sequence:
+                        raise ValueError("snapshot is older than trusted high-water mark")
             return tuple(expected)
         except (AnchorProtocolError, TypeError, KeyError, ValueError) as exc:
             if isinstance(exc, UnifiedVerifierStateError):
