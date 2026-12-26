@@ -138,6 +138,8 @@ class RecoveryIntegrityVerifier:
                 raise RecoveryIntegrityError("replica manifest digest mismatch")
             if evidence.get("entries_root_sha256") != manifest["entries_root_sha256"]:
                 raise RecoveryIntegrityError("replica Merkle root mismatch")
+            if evidence.get("observed_epoch") != manifest["epoch"]:
+                raise RecoveryIntegrityError("stale replica epoch does not match checkpoint")
             self._provider(self.verify_replica, stage="replica",
                            replica_id=replica_id, evidence=evidence, manifest=manifest)
             accepted_replicas.append(replica_id)
