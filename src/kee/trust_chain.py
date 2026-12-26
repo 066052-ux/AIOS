@@ -24,7 +24,12 @@ from kee.anti_rollback import (
     verify_manifest_entries,
     verify_signed_manifest,
 )
-from kee.root_of_roots_rotation import (\n    RootOfRootsRotationError,\n    VerifiedRootOfRootsChain,\n    verify_root_of_roots_chain,\n)\nfrom kee.approver_root_rotation import (
+from kee.root_of_roots_rotation import (
+    RootOfRootsRotationError,
+    VerifiedRootOfRootsChain,
+    verify_root_of_roots_chain,
+)
+from kee.approver_root_rotation import (
     ApproverRootRotationError,
     approver_root_digest,
     verify_approver_root_transition,
@@ -1041,12 +1046,14 @@ def verify_rotated_root_anchored_trust_chain(
 __all__ = [
     "ITA_AUTHORIZATION_PROTOCOL", "RootOfRootsTrustAnchor",
     "VerifiedITAAuthority", "VerifiedTrustChainBootstrap", "VerifiedApproverRootChain",
-    "VerifiedRootAnchoredTrustChain", "VerifiedRootAnchoredTrustPolicy",\n    "VerifiedRotatedRootAnchoredTrustChain",
+    "VerifiedRootAnchoredTrustChain", "VerifiedRootAnchoredTrustPolicy",
+    "VerifiedRotatedRootAnchoredTrustChain",
     "TrustChainError", "root_of_roots_digest",
     "validate_ita_authorization", "ita_authorization_digest",
     "ita_authorization_signing_digest", "parse_ita_authorization",
     "verify_ita_authority_authorization", "verify_root_anchored_trust_bundle",
-    "verify_approver_root_chain", "verify_root_anchored_trust_chain",\n    "verify_rotated_root_anchored_trust_chain",
+    "verify_approver_root_chain", "verify_root_anchored_trust_chain",
+    "verify_rotated_root_anchored_trust_chain",
     "transparency_log_key_registry_digest", "verify_transparency_policy_for_chain",
     "ARCA_AUTHORIZATION_PROTOCOL", "ARCA_PUBLICATION_EVIDENCE_PROTOCOL",
     "VerifiedARCAAuthority", "VerifiedARCAEvidence",
