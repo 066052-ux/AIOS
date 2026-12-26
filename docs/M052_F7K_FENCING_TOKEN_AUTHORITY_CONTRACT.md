@@ -78,7 +78,7 @@ until the old lease is proven terminal.
 
 - FencingTokenAuthority: acquire_lease, renew_lease, validate_lease,
   revoke_lease.
-- LeaseRequest: exact scope, owner, source/target region, drill, idempotency
+- LeaseRequest: exact scope, successor owner identity/region, drill, idempotency
   key, and requested TTL.
 - LeaseGrant: opaque lease identity/proof plus token, lease epoch, owner
   generation, authority term, issue time, and expiry.
