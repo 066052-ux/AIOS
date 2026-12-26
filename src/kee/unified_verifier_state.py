@@ -272,7 +272,11 @@ class UnifiedVerifierStateStore:
                                 heads=MappingProxyType(retry_heads), batch=batch
                             )
                         else:
-                            retry_context = context
+                            retry_heads = dict(heads)
+                            retry_heads.pop(key, None)
+                            retry_context = VerifierValidationContext(
+                                heads=MappingProxyType(retry_heads), batch=batch
+                            )
                         validators[item.domain](item, retry_context)
                         operations.append((item, current, previous_json))
                         continue
@@ -296,10 +300,7 @@ class UnifiedVerifierStateStore:
 
                 if all_retries:
                     db.commit()
-                    return tuple(self._head_from_row((
-                        item.domain, item.subject_id, item.sequence, item.object_sha256,
-                        item.predecessor_sha256, item.scope, accepted_at, item.verification_profile
-                    )) for item in batch)
+                    return tuple(heads[(item.domain, item.subject_id)] for item in batch)
 
                 results: list[VerifierStateHead] = []
                 for item, current, previous_json in operations:
