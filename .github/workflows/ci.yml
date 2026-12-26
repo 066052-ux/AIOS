@@ -14,6 +14,8 @@ on:
       - feat/kee-m052-witness-gossip-runtime
       - feat/kee-m052-independent-anti-rollback-runtime
       - feat/kee-m052-recovery-evidence-verifier
+      - feat/kee-m052-conflict-diagnosis-policy
+      - feat/kee-m052-conflict-diagnosis-policy-v2
   pull_request:
     branches:
       - feat/kee-m052-independent-anti-rollback-runtime
