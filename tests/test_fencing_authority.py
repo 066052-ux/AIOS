@@ -50,7 +50,7 @@ class FakeLinearizableAuthority:
             grant = LeaseGrant(
                 scope=request.scope, lease_id=f"lease-{token}",
                 owner_id=request.owner_id, owner_region=request.owner_region,
-                target_region=request.target_region, drill_id=request.drill_id,
+                drill_id=request.drill_id,
                 idempotency_key=request.idempotency_key, fencing_token=token,
                 lease_epoch=epoch, owner_generation=generation, authority_term=1,
                 issued_at_epoch=self.now, expires_at_epoch=self.now + request.ttl_seconds,
@@ -136,7 +136,6 @@ def request(owner="primary", region="region-a", key="acquire-1", ttl=20, scope=N
     return LeaseRequest(
         scope=scope or FencingScope("tenant-a", "stream-a", "database-writes"),
         owner_id=owner, owner_region=region,
-        target_region="region-b" if region == "region-a" else "region-a",
         drill_id=f"drill-{key}", idempotency_key=key, ttl_seconds=ttl,
     )
 
@@ -183,7 +182,7 @@ def test_current_previous_lease_cannot_be_handed_off():
     authority = FakeLinearizableAuthority()
     previous = authority.acquire_lease(request())
     successor = replace(previous, owner_id="successor", owner_region="region-b",
-                        target_region="region-a", fencing_token=2,
+                        fencing_token=2,
                         lease_epoch=2, owner_generation=2)
     with pytest.raises(FencingAuthorityError, match="still current"):
         validate_lease_handoff(previous, authority.validate_lease(previous), successor)
