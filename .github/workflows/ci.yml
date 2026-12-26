@@ -33,6 +33,7 @@ on:
       - feat/kee-m052-f7e-c-history-integrity
       - feat/kee-m052-f7e-c-verifier-context-records
       - feat/kee-m052-f7e-c-root-of-roots-adapter
+      - feat/kee-m052-f7e-c-ita-authorization-adapter
       - feat/kee-m052-f7e-c-verifier-context-records
   pull_request:
     branches:
