@@ -135,6 +135,7 @@ def test_rollback_and_same_position_equivocation_fail_closed(tmp_path):
     fork = replace(
         candidate, policy_sha256="99" * 32,
         updated_at="2026-12-26T12:00:00Z",
+        previous_state_sha256=candidate.state_sha256,
     )
     with pytest.raises(TrustChainStateConflictError, match="equivocation"):
         store.commit(fork, expected_current_sha256=candidate.state_sha256)
