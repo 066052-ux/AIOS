@@ -42,6 +42,7 @@ on:
       - feat/kee-m052-f7e-c-transparency-tree-head-adapter
       - feat/kee-m052-f7e-c-verified-ita-context
       - feat/kee-m052-f7e-c-accepted-ita-context
+      - docs/kee-m052-f7e-c-arca-epoch-adapter-contract
       - feat/kee-m052-f7e-c-verifier-context-records
   pull_request:
     branches:
