@@ -394,6 +394,10 @@ def coordinate_disaster_recovery(
             ledger.transition(drill_id=drill_id, expected_status="prepared",
                 new_status="failed", event={"event":"validation_rejected"},
                 now=now, release_stream=True)
+        elif current and current["status"] == "executing":
+            ledger.transition(drill_id=drill_id, expected_status="executing",
+                new_status="unknown", event={"event":"post-start_failure_requires_reconciliation"},
+                now=now, release_stream=False)
         raise
     except Exception as exc:
         current = ledger.get_drill(drill_id)
