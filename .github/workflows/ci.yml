@@ -19,6 +19,7 @@ on:
       - feat/kee-m052-recovery-authorization
       - feat/kee-m052-recovery-execution-runtime
       - feat/kee-m052-recovery-integrity-dr
+      - feat/kee-m052-distributed-dr-coordinator
   pull_request:
     branches:
       - feat/kee-m052-recovery-execution-runtime
@@ -39,6 +40,7 @@ on:
       - feat/kee-m052-recovery-evidence-verifier
       - feat/kee-m052-conflict-diagnosis-policy-v2
       - feat/kee-m052-recovery-authorization
+      - feat/kee-m052-recovery-integrity-dr
 
 jobs:
   test:
