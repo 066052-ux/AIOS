@@ -8,6 +8,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from kee.anchor_protocol import canonical_json
+from kee.trust_authority_bundle import TRUST_BUNDLE_PROTOCOL, trust_state_bundle_signing_digest
 from kee.trust_chain import (
     ITA_AUTHORIZATION_PROTOCOL,
     RootOfRootsTrustAnchor,
@@ -15,6 +16,7 @@ from kee.trust_chain import (
     ita_authorization_signing_digest,
     root_of_roots_digest,
     verify_ita_authority_authorization,
+    verify_root_anchored_trust_bundle,
 )
 
 
@@ -173,4 +175,105 @@ def test_ita_authorization_canonical_bytes_reject_whitespace_and_duplicate_json_
             duplicate, signatures, trust_anchor=anchor,
             expected_ita_id="ita-prod", expected_authority_key_id="ita-key-v3",
             required_scope_id="production", verification_time="2026-12-26T12:00:00Z",
+        )
+
+
+def bundle_for_root(anchor):
+    return {
+        "protocol": TRUST_BUNDLE_PROTOCOL,
+        "schema_version": 1,
+        "ita_id": "ita-prod",
+        "authority_key_id": "ita-key-v3",
+        "generation": 1,
+        "previous_bundle_sha256": None,
+        "root_of_roots_generation": anchor.generation,
+        "root_of_roots_sha256": anchor.pinned_sha256,
+        "approver_root_generation": 1,
+        "approver_root_sha256": "22" * 32,
+        "policy_id": "policy-prod",
+        "policy_sequence": 1,
+        "policy_sha256": "33" * 32,
+        "log_key_registry_sha256": "44" * 32,
+        "arca_id": "arca-prod",
+        "arca_key_id": "arca-key-v1",
+        "arca_epoch": 1,
+        "arca_manifest_sha256": "55" * 32,
+        "arca_publication_evidence_sha256": "66" * 32,
+        "issued_at": "2026-12-26T10:00:00Z",
+        "expires_at": "2027-01-26T10:00:00Z",
+        "scope": {
+            "scope_id": "production",
+            "complete": True,
+            "tenant_streams": [
+                {"tenant_ref": "tenant-a", "stream_ref": "stream-a"}
+            ],
+        },
+        "algorithms": {
+            "digest": "SHA-256",
+            "signature": "Ed25519",
+            "canonicalization": "kee-canonical-json-v1",
+        },
+        "revocations": [],
+        "audit_change_sha256": "77" * 32,
+    }
+
+
+def test_root_anchored_verifier_authenticates_bundle_with_authorized_ita_key():
+    anchor, authorization, signatures, ita_public = fixture()
+    ita_private = Ed25519PrivateKey.from_private_bytes(bytes([0x51]) * 32)
+    bundle = bundle_for_root(anchor)
+    raw_bundle = canonical_json(bundle)
+    signature = ita_private.sign(trust_state_bundle_signing_digest(bundle)).hex()
+    verified = verify_root_anchored_trust_bundle(
+        raw_bundle, signature, canonical_json(authorization), signatures,
+        trust_anchor=anchor, expected_ita_id="ita-prod",
+        expected_authority_key_id="ita-key-v3", required_scope_id="production",
+        verification_time="2026-12-26T12:00:00Z",
+    )
+    assert verified.authority.public_key == ita_public
+    assert verified.bundle.ita_id == "ita-prod"
+    assert verified.bundle.root_of_roots_sha256 == anchor.pinned_sha256
+
+
+def test_root_anchored_verifier_rejects_bundle_root_and_scope_substitution():
+    anchor, authorization, signatures, _ = fixture()
+    ita_private = Ed25519PrivateKey.from_private_bytes(bytes([0x51]) * 32)
+    bundle = bundle_for_root(anchor)
+    wrong_root = dict(bundle, root_of_roots_sha256="0" * 64)
+    wrong_root_raw = canonical_json(wrong_root)
+    wrong_root_sig = ita_private.sign(trust_state_bundle_signing_digest(wrong_root)).hex()
+    with pytest.raises(TrustChainError, match="Root-of-Roots digest mismatch"):
+        verify_root_anchored_trust_bundle(
+            wrong_root_raw, wrong_root_sig, authorization, signatures,
+            trust_anchor=anchor, expected_ita_id="ita-prod",
+            expected_authority_key_id="ita-key-v3", required_scope_id="production",
+            verification_time="2026-12-26T12:00:00Z",
+        )
+    wrong_scope = dict(bundle, scope={
+        "scope_id": "different-scope", "complete": True,
+        "tenant_streams": [{"tenant_ref": "tenant-a", "stream_ref": "stream-a"}],
+    })
+    wrong_scope_raw = canonical_json(wrong_scope)
+    wrong_scope_sig = ita_private.sign(trust_state_bundle_signing_digest(wrong_scope)).hex()
+    with pytest.raises(TrustChainError, match="scope does not match"):
+        verify_root_anchored_trust_bundle(
+            wrong_scope_raw, wrong_scope_sig, authorization, signatures,
+            trust_anchor=anchor, expected_ita_id="ita-prod",
+            expected_authority_key_id="ita-key-v3", required_scope_id="production",
+            verification_time="2026-12-26T12:00:00Z",
+        )
+
+
+def test_root_anchored_verifier_rejects_bundle_signed_by_unrelated_key():
+    anchor, authorization, signatures, _ = fixture()
+    unrelated, _ = key(0x61)
+    bundle = bundle_for_root(anchor)
+    raw_bundle = canonical_json(bundle)
+    bad_signature = unrelated.sign(trust_state_bundle_signing_digest(bundle)).hex()
+    with pytest.raises(Exception, match="signature verification failed"):
+        verify_root_anchored_trust_bundle(
+            raw_bundle, bad_signature, authorization, signatures,
+            trust_anchor=anchor, expected_ita_id="ita-prod",
+            expected_authority_key_id="ita-key-v3", required_scope_id="production",
+            verification_time="2026-12-26T12:00:00Z",
         )
