@@ -112,3 +112,41 @@ def test_requires_pinned_arca_and_log_identities():
         verify_arca_epoch_candidate(
             candidate(), context(), {}, "2026-12-27T00:00:00Z"
         )
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    [
+        ("epoch", True, "epoch must be an integer"),
+        ("bundle_generation", True, "bundle_generation must be an integer"),
+        ("policy_sequence", True, "policy_sequence must be an integer"),
+        ("tree_size", True, "tree_size must be an integer"),
+    ],
+)
+def test_rejects_boolean_integer_fields(field, value, message):
+    obj = {
+        "protocol": ARCA_EPOCH_PROTOCOL,
+        "arca_id": "arca-prod",
+        "epoch": 1,
+        "previous_manifest_sha256": None,
+        "manifest_sha256": "a" * 64,
+        "publication_evidence_sha256": "b" * 64,
+        "bundle_generation": 1,
+        "bundle_sha256": "c" * 64,
+        "policy_id": "policy-prod",
+        "policy_sequence": 1,
+        "policy_sha256": "d" * 64,
+        "scope_id": "scope-prod",
+        "log_id": "log-prod",
+        "log_key_id": "log-key-1",
+        "tree_size": 1,
+        "tree_root_sha256": "e" * 64,
+        "tree_head_object_sha256": "f" * 64,
+    }
+    obj[field] = value
+    with pytest.raises(VerifierRegistryError, match=message):
+        verify_arca_epoch_candidate(
+            candidate(obj=obj), context(),
+            {"arca_id": "arca-prod", "expected_log_id": "log-prod"},
+            "2026-12-27T00:00:00Z",
+        )
