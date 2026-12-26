@@ -128,8 +128,6 @@ class SQLiteLeaseEvidenceJournal:
             raise LeaseEvidenceJournalError("successor lease is not current")
         if successor_grant.scope != previous_grant.scope:
             raise LeaseEvidenceJournalError("handoff scope mismatch")
-        if successor_grant.drill_id != previous_grant.drill_id and not successor_grant.drill_id:
-            raise LeaseEvidenceJournalError("successor drill identity is missing")
 
         scope = successor_grant.scope
         drill_id = successor_grant.drill_id
