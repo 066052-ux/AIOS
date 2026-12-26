@@ -52,9 +52,12 @@ from kee.trust_authority_bundle import (
 )
 
 ITA_AUTHORIZATION_PROTOCOL = "kee.trust.ita.authority_authorization.v1"
+ITA_AUTHORIZATION_V2_PROTOCOL = "kee.trust.ita.authority_authorization.v2"
 ROOT_OF_ROOTS_DOMAIN = b"KEE:TRUST:ROOT_OF_ROOTS:V1\0"
 ITA_AUTHORIZATION_DOMAIN = b"KEE:TRUST:ITA:AUTHORIZATION:V1\0"
 ITA_AUTHORIZATION_SIGNATURE_DOMAIN = b"KEE:TRUST:ITA:AUTHORIZATION:SIGNATURE:V1\0"
+ITA_AUTHORIZATION_V2_DOMAIN = b"KEE:TRUST:ITA:AUTHORIZATION:V2\0"
+ITA_AUTHORIZATION_V2_SIGNATURE_DOMAIN = b"KEE:TRUST:ITA:AUTHORIZATION:SIGNATURE:V2\0"
 
 LOG_KEY_REGISTRY_DOMAIN = b"KEE:TRUST:LOG_KEY_REGISTRY:V1\0"
 
@@ -68,6 +71,9 @@ _AUTH_FIELDS = frozenset({
     "protocol", "ita_id", "authority_key_id", "public_key",
     "not_before", "not_after", "revoked_at", "scope_id",
     "root_generation", "root_sha256",
+})
+_AUTH_V2_FIELDS = _AUTH_FIELDS | frozenset({
+    "authorization_generation", "previous_authorization_sha256",
 })
 _SIGNATURE_FIELDS = frozenset({"root_signer_id", "signature"})
 
@@ -162,10 +168,23 @@ class RootOfRootsTrustAnchor:
 
 
 def validate_ita_authorization(value: Mapping[str, object]) -> dict[str, object]:
-    if not isinstance(value, Mapping) or set(value) != _AUTH_FIELDS:
-        raise TrustChainError("ITA authorization has an invalid exact schema")
+    if not isinstance(value, Mapping):
+        raise TrustChainError("ITA authorization must be an object")
     item = dict(value)
-    if item["protocol"] != ITA_AUTHORIZATION_PROTOCOL:
+    if item.get("protocol") == ITA_AUTHORIZATION_PROTOCOL:
+        if set(item) != _AUTH_FIELDS:
+            raise TrustChainError("ITA authorization has an invalid exact schema")
+    elif item.get("protocol") == ITA_AUTHORIZATION_V2_PROTOCOL:
+        if set(item) != _AUTH_V2_FIELDS:
+            raise TrustChainError("ITA authorization v2 has an invalid exact schema")
+        generation = _positive(item["authorization_generation"], "authorization_generation")
+        previous = item["previous_authorization_sha256"]
+        if generation == 1:
+            if previous is not None:
+                raise TrustChainError("genesis ITA authorization must not have a predecessor")
+        else:
+            _digest(previous, "previous_authorization_sha256")
+    else:
         raise TrustChainError("unsupported ITA authorization protocol")
     for field in ("ita_id", "authority_key_id", "scope_id"):
         _identifier(item[field], field)
@@ -188,12 +207,14 @@ def validate_ita_authorization(value: Mapping[str, object]) -> dict[str, object]
 
 def ita_authorization_digest(value: Mapping[str, object]) -> str:
     item = validate_ita_authorization(value)
-    return sha256(ITA_AUTHORIZATION_DOMAIN + canonical_json(item)).hexdigest()
+    domain = ITA_AUTHORIZATION_V2_DOMAIN if item["protocol"] == ITA_AUTHORIZATION_V2_PROTOCOL else ITA_AUTHORIZATION_DOMAIN
+    return sha256(domain + canonical_json(item)).hexdigest()
 
 
 def ita_authorization_signing_digest(value: Mapping[str, object]) -> bytes:
     item = validate_ita_authorization(value)
-    return sha256(ITA_AUTHORIZATION_SIGNATURE_DOMAIN + canonical_json(item)).digest()
+    domain = ITA_AUTHORIZATION_V2_SIGNATURE_DOMAIN if item["protocol"] == ITA_AUTHORIZATION_V2_PROTOCOL else ITA_AUTHORIZATION_SIGNATURE_DOMAIN
+    return sha256(domain + canonical_json(item)).digest()
 
 
 def parse_ita_authorization(raw: str | bytes) -> dict[str, object]:
@@ -221,6 +242,8 @@ class VerifiedITAAuthority:
     not_before: str
     not_after: str | None
     root_signer_ids: tuple[str, ...] = ()
+    authorization_generation: int | None = None
+    previous_authorization_sha256: str | None = None
 
 
 def verify_ita_authority_authorization(
@@ -233,6 +256,8 @@ def verify_ita_authority_authorization(
     required_scope_id: str,
     verification_time: str,
     required_threshold: int | None = None,
+    expected_authorization_generation: int | None = None,
+    expected_previous_authorization_sha256: str | None = None,
 ) -> VerifiedITAAuthority:
     """Authorize an ITA key using only the externally pinned Root-of-Roots set."""
     value = (parse_ita_authorization(authorization)
@@ -246,6 +271,15 @@ def verify_ita_authority_authorization(
         raise TrustChainError("ITA authorization scope mismatch")
     if value["root_generation"] != trust_anchor.generation or value["root_sha256"] != trust_anchor.pinned_sha256:
         raise TrustChainError("ITA authorization is not bound to the pinned Root-of-Roots state")
+    if value["protocol"] == ITA_AUTHORIZATION_V2_PROTOCOL:
+        if expected_authorization_generation is None:
+            raise TrustChainError("ITA authorization v2 requires an expected authorization generation")
+        if value["authorization_generation"] != expected_authorization_generation:
+            raise TrustChainError("ITA authorization generation mismatch")
+        if value["previous_authorization_sha256"] != expected_previous_authorization_sha256:
+            raise TrustChainError("ITA authorization predecessor digest mismatch")
+    elif expected_authorization_generation is not None or expected_previous_authorization_sha256 is not None:
+        raise TrustChainError("legacy ITA authorization cannot satisfy v2 generation binding")
 
     now = _timestamp(verification_time, "verification_time")
     not_before = _timestamp(value["not_before"], "not_before")
@@ -301,6 +335,8 @@ def verify_ita_authority_authorization(
         not_before=value["not_before"],
         not_after=value["not_after"],
         root_signer_ids=tuple(sorted(trust_anchor.keys)),
+        authorization_generation=value.get("authorization_generation"),
+        previous_authorization_sha256=value.get("previous_authorization_sha256"),
     )
 
 
