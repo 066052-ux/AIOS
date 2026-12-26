@@ -77,7 +77,7 @@ def _fixtures():
         "protocol": ITA_AUTHORIZATION_V2_PROTOCOL,
         "ita_id": "ita-prod",
         "authority_key_id": "ita-key-v1",
-        "public_key": bytes([0x53]) * 32 .hex() if False else _key(0x53)[1].hex(),
+        "public_key": _key(0x53)[1].hex(),
         "not_before": "2026-01-01T00:00:00Z",
         "not_after": "2027-01-01T00:00:00Z",
         "revoked_at": None,
