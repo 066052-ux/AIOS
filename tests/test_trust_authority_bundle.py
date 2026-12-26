@@ -196,10 +196,10 @@ def test_exact_schema_algorithms_scope_and_revocation_order_are_enforced():
 
     value = bundle()
     value["revocations"] = [
-        {"object_type": "approver_key", "object_id": "approver-a",
-         "revoked_at": "2026-12-26T10:00:00Z", "reason_sha256": "88" * 32},
         {"object_type": "ita_authority_key", "object_id": "ita-key-v1",
          "revoked_at": "2026-12-26T10:00:00Z", "reason_sha256": "99" * 32},
+        {"object_type": "approver_key", "object_id": "approver-a",
+         "revoked_at": "2026-12-26T10:00:00Z", "reason_sha256": "88" * 32},
     ]
     with pytest.raises(TrustBundleError, match="must be sorted"):
         validate_trust_state_bundle(value)
