@@ -1952,7 +1952,7 @@ def test_five_epoch_restart_revalidates_middle_history_before_retry(tmp_path):
         tree_object = strict_json_loads(bytes(tree_row[2]))
         assert arca_object["tree_head_object_sha256"] == tree_row[1]
         assert arca_object["manifest_sha256"] == tree_object["manifest_sha256"]
-        assert arca_object["tree_root_sha256"] == tree_object["root_sha256"]
+        assert arca_object["tree_root_sha256"] == tree_object["tree_root_sha256"]
         assert arca_object["tree_size"] == tree_object["tree_size"]
 
     # Corrupt a historical middle-generation evidence blob, not the latest head.
