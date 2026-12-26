@@ -51,6 +51,28 @@ Reference entry points:
 
 This stage validates the supplied chain but does not persist approver-root high-water. The existing `ApproverRootStateStore` remains a local SQLite reference adapter and is not used as an independent production trust domain. Root-of-Roots rotation, trust-policy verification, policy-derived log-key registry reconstruction, ARCA evidence verification, and F7E-C persistent independent high-water remain incomplete.
 
+## 2B. Implemented reference slice: trust policy and log-key registry
+
+The verifier now also binds the transparency trust policy to the reconstructed approver root:
+
+- Policy payload and detached signature-array inputs must be canonical JSON bytes.
+- The active approver keys come only from `VerifiedApproverRootChain`; callers cannot substitute a separate approver mapping at this stage.
+- The effective signature threshold is the maximum of the reconstructed approver-root threshold and the verifier-supplied minimum policy threshold. The policy's own threshold cannot lower either value.
+- Policy identity, sequence, predecessor digest, validity window, distinct signer identities and Ed25519 signatures are checked by the existing `verify_transparency_trust_policy` implementation. Previous policy sequence/digest are supplied by the verifier; no SQLite state is treated as an independent trust domain.
+- The verified policy digest and sequence must match the authenticated bundle's `policy_sha256` and `policy_sequence`.
+- The immutable `StaticTransparencyLogKeyRegistry` is created by the existing policy verifier, not from a caller-provided registry or receipt.
+- The bundle's `log_key_registry_sha256` is checked against a domain-separated digest of the complete policy `log_keys` snapshot. The registry records are sorted by `(log_id, key_id)` before hashing:
+  `SHA256("KEE:TRUST:LOG_KEY_REGISTRY:V1\\0" || canonical_json(sorted_log_keys))`.
+
+Reference entry points:
+- `transparency_log_key_registry_digest(policy)` computes the registry commitment.
+- `verify_transparency_policy_for_chain(...)` verifies the canonical policy evidence against a `VerifiedRootAnchoredTrustChain` and returns `VerifiedRootAnchoredTrustPolicy`, including the policy-derived immutable registry.
+
+Fixed registry digest vector for the single-record fixture in `tests/test_trust_chain.py`:
+`8aa2fa600f784241738ff36f6d31d7b83bb187096f4eeff580e88818e3e846ad`.
+
+This verifies policy signatures and the bundle's policy/registry commitments. It does not yet verify ARCA manifest/publication/consistency/retention evidence, apply all bundle revocations to every nested object, or persist policy high-water in an independent domain.
+
 ## 3. Verification stages
 
 Stages execute in this order. A failure terminates verification without producing a verified result.
