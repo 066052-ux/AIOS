@@ -2,8 +2,8 @@
 
 This reference verifier authenticates the ITA key from an external
 Root-of-Roots pin and can independently reconstruct the approver-root chain.
-Trust policy, log-key registry, ARCA evidence, and persistent verifier state
-remain separate implementation stages.
+Trust-policy verification is bound to that reconstructed root; ARCA evidence
+and persistent verifier state remain separate implementation stages.
 """
 from __future__ import annotations
 
