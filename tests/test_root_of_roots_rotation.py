@@ -8,7 +8,7 @@ from kee.root_of_roots_rotation import (
     ROOT_OF_ROOTS_ROTATION_PROTOCOL,
     RootOfRootsRotationError,
     root_of_roots_keyset_digest,
-    root_of_roots_signing_digest,
+    root_of_roots_signing_digest, root_of_roots_transition_digest,
     verify_root_of_roots_chain,
 )
 
@@ -158,7 +158,7 @@ def test_root_of_roots_rejects_key_reuse_across_generations():
     third_private["third-c"] = old_private["root-c"]
     third_public["third-c"] = old_public["root-c"]
     third = transition(new_public, third_public, sequence=2,
-                       previous="11" * 32)
+                       previous=root_of_roots_transition_digest(first))
     third_signatures = signatures(third, new_private, third_private)
     with pytest.raises(RootOfRootsRotationError, match="historical key material"):
         verify_root_of_roots_chain(
