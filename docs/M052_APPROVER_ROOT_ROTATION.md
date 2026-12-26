@@ -21,8 +21,9 @@ acceptance of the proposed new trust root. Neither side alone can rotate roots.
 
 The old root and its approval threshold are out-of-band verifier inputs. The
 new root and threshold are signed transition content. Root key material must be
-unique within each root. Root overlap is permitted only when explicitly listed
-in the new root and approved by both sides.
+unique within each root. New-root key material must be disjoint from the current root so the new quorum
+represents genuinely independent key custody. New approver records are sorted
+by identity to enforce a unique canonical representation.
 
 ## Persistence and operations
 
