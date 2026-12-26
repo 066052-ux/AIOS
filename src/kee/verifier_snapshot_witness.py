@@ -13,9 +13,9 @@ from typing import Mapping, Protocol, Sequence
 from kee.anchor_protocol import canonical_json, strict_json_loads
 
 ATTESTATION_PROTOCOL = "kee.m052.f7e.c.snapshot-witness-attestation.v1"
-ATTESTATION_DOMAIN = b"KEE:M052:F7E:C:SNAPSHOT:WITNESS:ATTESTATION:V1\\0"
+ATTESTATION_DOMAIN = b"KEE:M052:F7E:C:SNAPSHOT:WITNESS:ATTESTATION:V1\0"
 QUORUM_PROTOCOL = "kee.m052.f7e.c.snapshot-witness-quorum.v1"
-QUORUM_DOMAIN = b"KEE:M052:F7E:C:SNAPSHOT:WITNESS:QUORUM:V1\\0"
+QUORUM_DOMAIN = b"KEE:M052:F7E:C:SNAPSHOT:WITNESS:QUORUM:V1\0"
 
 
 class SnapshotWitnessError(ValueError):
