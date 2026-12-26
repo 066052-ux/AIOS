@@ -264,6 +264,12 @@ def verify_arca_epoch_candidate(
             or candidate.scope != item.get("scope_id")):
         raise VerifierRegistryError("ARCA identity or scope does not match verifier pins")
     epoch = _positive(item.get("epoch"), "epoch")
+    _positive(item.get("bundle_generation"), "bundle_generation")
+    _identifier(item.get("policy_id"), "policy_id")
+    _positive(item.get("policy_sequence"), "policy_sequence")
+    _identifier(item.get("log_id"), "log_id")
+    _identifier(item.get("log_key_id"), "log_key_id")
+    _positive(item.get("tree_size"), "tree_size")
     if epoch != candidate.sequence:
         raise VerifierRegistryError("candidate sequence must equal ARCA Epoch")
     _digest(item.get("manifest_sha256"), "manifest_sha256")
@@ -342,7 +348,7 @@ def verify_arca_epoch_candidate(
     bootstrap = VerifiedTrustChainBootstrap(authority=ita.authority, bundle=bundle)
     chain = VerifiedRootAnchoredTrustChain(bootstrap=bootstrap, approver_root=approver_root)
     verified_policy_for_arca = VerifiedRootAnchoredTrustPolicy(
-        chain=chain, policy=policy, log_key_registry_sha256=bundle.log_key_registry_sha256
+        chain=chain, policy=verified_policy, log_key_registry_sha256=bundle.log_key_registry_sha256
     )
 
     tree_candidates = [
