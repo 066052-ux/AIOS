@@ -53,7 +53,7 @@ def setup_trust():
     return policy, signers
 
 
-def make_snapshot(generation):
+def make_snapshot(generation, *, created_at=NOW):
     heads = [
         {
             "domain": domain, "subject_id": "production", "sequence": generation,
@@ -66,7 +66,7 @@ def make_snapshot(generation):
     ]
     payload = {
         "format": "kee.m052.f7e.c.verifier-state-snapshot.v1",
-        "created_at": NOW, "records": [], "heads": heads,
+        "created_at": created_at, "records": [], "heads": heads,
     }
     return canonical_json({
         "payload": payload,
@@ -141,7 +141,7 @@ def test_ledger_rejects_same_generation_equivocation(tmp_path):
     policy, signers = setup_trust()
     ledger = SQLiteSnapshotWitnessLedger(tmp_path / "witness.db")
     accept(ledger, make_snapshot(1), 1, None, policy, signers)
-    forked = make_snapshot(2)
+    forked = make_snapshot(1, created_at="2026-12-27T00:00:01Z")
 
     with pytest.raises(SnapshotWitnessLedgerConflict, match="same witness generation"):
         accept(ledger, forked, 1, None, policy, signers)
