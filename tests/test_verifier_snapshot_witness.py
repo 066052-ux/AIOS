@@ -163,12 +163,13 @@ def test_witnesses_disagreeing_on_verified_state_are_rejected():
     policy, signers = make_policy_and_signers()
     signed = attest(snapshot, heads, signers)
     divergent_heads = (heads[0],)
+    divergent_snapshot = make_snapshot(divergent_heads)
     divergent = create_snapshot_attestation(
-        snapshot, divergent_heads, policy_id=policy.policy_id,
+        divergent_snapshot, divergent_heads, policy_id=policy.policy_id,
         witness_id="witness-c", signer=signers["witness-c"],
         generation=1, previous_attestation_sha256=None, issued_at=NOW,
     )
-    with pytest.raises(SnapshotWitnessConflict, match="different verified heads"):
+    with pytest.raises(SnapshotWitnessConflict, match="different snapshot"):
         verify_snapshot_witness_quorum(
             [signed[0], divergent], policy=policy,
             expected_snapshot_sha256=snapshot_digest(snapshot),
@@ -202,7 +203,7 @@ def test_quorum_threshold_is_enforced():
 
 
 def test_witness_refuses_heads_not_declared_by_the_snapshot():
-    snapshot = make_snapshot()
+    snapshot = make_snapshot(heads=())
     heads = make_heads()
     policy, signers = make_policy_and_signers()
     with pytest.raises(SnapshotWitnessConflict, match="do not match snapshot-declared"):
