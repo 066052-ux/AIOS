@@ -37,7 +37,6 @@ from kee.transparency_trust_policy import (
 )
 from kee.transparency_log import (
     TransparencyLogError,
-    publication_receipt_digest,
     verify_consistency_proof,
     verify_publication_receipt,
 )
@@ -53,6 +52,12 @@ ITA_AUTHORIZATION_DOMAIN = b"KEE:TRUST:ITA:AUTHORIZATION:V1\0"
 ITA_AUTHORIZATION_SIGNATURE_DOMAIN = b"KEE:TRUST:ITA:AUTHORIZATION:SIGNATURE:V1\0"
 
 LOG_KEY_REGISTRY_DOMAIN = b"KEE:TRUST:LOG_KEY_REGISTRY:V1\0"
+
+ARCA_AUTHORIZATION_PROTOCOL = "kee.trust.arca.authority_authorization.v1"
+ARCA_AUTHORIZATION_DOMAIN = b"KEE:TRUST:ARCA:AUTHORIZATION:V1\\0"
+ARCA_AUTHORIZATION_SIGNATURE_DOMAIN = b"KEE:TRUST:ARCA:AUTHORIZATION:SIGNATURE:V1\\0"
+ARCA_PUBLICATION_EVIDENCE_PROTOCOL = "kee.trust.arca.publication_evidence.v1"
+ARCA_PUBLICATION_EVIDENCE_DOMAIN = b"KEE:TRUST:ARCA:PUBLICATION_EVIDENCE:V1\\0"
 
 _AUTH_FIELDS = frozenset({
     "protocol", "ita_id", "authority_key_id", "public_key",
@@ -668,6 +673,8 @@ def verify_arca_authority_authorization(
     verification_time: str,
 ) -> VerifiedARCAAuthority:
     """Verify an ARCA signing key authorization signed by the verified ITA."""
+    if not isinstance(chain, VerifiedRootAnchoredTrustChain):
+        raise TrustChainError("a verified Root-anchored trust chain is required")
     value = _parse_canonical_rotation_record(
         authorization_bytes, label="ARCA authority authorization"
     )
@@ -814,12 +821,16 @@ def verify_arca_evidence_for_policy(
         raise TrustChainError("ARCA manifest epoch does not match authenticated bundle")
     if manifest["policy_id"] != verified_policy.policy.policy_id:
         raise TrustChainError("ARCA manifest policy identity mismatch")
-    if manifest["scope"] != {
+    expected_scope = {
         "scope_id": bundle.scope_id,
         "complete": bundle.scope_complete,
-        "tenant_streams": manifest["scope"]["tenant_streams"],
-    }:
-        raise TrustChainError("ARCA manifest scope completeness or identity mismatch")
+        "tenant_streams": [
+            {"tenant_ref": tenant_ref, "stream_ref": stream_ref}
+            for tenant_ref, stream_ref in bundle.scope_tenant_streams
+        ],
+    }
+    if manifest["scope"] != expected_scope:
+        raise TrustChainError("ARCA manifest scope does not exactly match authenticated bundle")
 
     entries = _parse_canonical_rotation_record(
         snapshot_entries_bytes, label="ARCA snapshot entries"
