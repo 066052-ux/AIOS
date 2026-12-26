@@ -692,3 +692,14 @@ def test_arca_verifier_rejects_manifest_scope_substitution_and_evidence_digest_m
             expected_log_id="log-prod",
             verification_time="2026-12-26T12:00:00Z",
         )
+
+
+def test_arca_publication_evidence_digest_fixed_vector():
+    evidence = {
+        "protocol": ARCA_PUBLICATION_EVIDENCE_PROTOCOL,
+        "receipt": {"marker": "vector"},
+        "consistency_proof": [],
+    }
+    assert arca_publication_evidence_digest(evidence) == (
+        "8b537e681a8dd07f557bc9083260879d5141458082787217aa24f87bdb19758d"
+    )
