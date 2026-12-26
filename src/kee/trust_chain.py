@@ -7,7 +7,7 @@ evidence. Retention and independent persistent high-water remain separate.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from hashlib import sha256
 from types import MappingProxyType
@@ -372,6 +372,7 @@ class VerifiedApproverRootChain:
     root_threshold: int
     approver_keys: tuple[tuple[str, bytes], ...]
     transition_sha256s: tuple[str, ...]
+    signer_ids: tuple[str, ...] = ()
 
 
 def _parse_canonical_rotation_record(raw: bytes | str, *, label: str) -> object:
@@ -440,6 +441,7 @@ def verify_approver_root_chain(
     previous_sequence = 0
     previous_digest: str | None = None
     verified_digests: list[str] = []
+    historical_signer_ids = set(current_keys)
 
     for index, record in enumerate(transition_records, start=1):
         if not isinstance(record, (tuple, list)) or len(record) != 2:
@@ -476,6 +478,8 @@ def verify_approver_root_chain(
                 f"approver-root transition {index} lowers threshold below verifier minimum"
             )
         new_keys = dict(verified.new_approver_keys)
+        historical_signer_ids.update(verified.old_approver_ids)
+        historical_signer_ids.update(verified.new_approver_ids)
         if set(new_keys.values()) & historical_key_material:
             raise TrustChainError(
                 f"approver-root transition {index} reuses key material from an earlier root generation"
@@ -501,6 +505,7 @@ def verify_approver_root_chain(
         root_threshold=current_threshold,
         approver_keys=tuple(sorted(current_keys.items())),
         transition_sha256s=tuple(verified_digests),
+        signer_ids=tuple(sorted(historical_signer_ids)),
     )
 
 
@@ -855,7 +860,7 @@ def enforce_bundle_revocations(
         "ita_authority_key": {authority.authority_key_id},
         "root_of_roots_key": set(authority.root_signer_ids),
         "approver_key": {
-            identity for identity, _ in chain.approver_root.approver_keys
+            set(chain.approver_root.signer_ids)
         } | set(verified_policy.policy.approver_ids),
         "trust_policy": {verified_policy.policy.policy_id},
         "transparency_log_key": {f"{_identifier(log_id, 'log_id')}:{_identifier(log_key_id, 'log_key_id')}"},
@@ -1301,6 +1306,16 @@ def verify_rotated_root_anchored_trust_chain(
         minimum_approver_root_threshold=minimum_approver_root_threshold,
         previous_bundle_generation=previous_bundle_generation,
         previous_bundle_sha256=previous_bundle_sha256,
+    )
+    authority_with_history = replace(
+        verified_chain.bootstrap.authority,
+        root_signer_ids=verified_root.signer_ids,
+    )
+    bootstrap_with_history = replace(
+        verified_chain.bootstrap, authority=authority_with_history
+    )
+    verified_chain = replace(
+        verified_chain, bootstrap=bootstrap_with_history
     )
     return VerifiedRotatedRootAnchoredTrustChain(
         root_of_roots=verified_root, trust_chain=verified_chain
