@@ -1,8 +1,9 @@
-"""F7E-B root-of-roots anchored ITA authority authorization primitives.
+"""F7E-B root-anchored ITA and approver-root verification primitives.
 
-This first runtime slice authenticates an ITA signing key against an externally
-pinned Root-of-Roots snapshot. It does not yet verify root rotations, approver
-roots, trust policies, ARCA evidence, or persistent verifier state.
+This reference verifier authenticates the ITA key from an external
+Root-of-Roots pin and can independently reconstruct the approver-root chain.
+Trust policy, log-key registry, ARCA evidence, and persistent verifier state
+remain separate implementation stages.
 """
 from __future__ import annotations
 
@@ -16,6 +17,12 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from kee.anchor_protocol import canonical_json, strict_json_loads, AnchorProtocolError
+from kee.approver_root_rotation import (
+    ApproverRootRotationError,
+    VerifiedApproverRootTransition,
+    approver_root_digest,
+    verify_approver_root_transition,
+)
 from kee.trust_authority_bundle import (
     VerifiedTrustStateBundle,
     parse_trust_state_bundle,
