@@ -287,6 +287,141 @@ def verify_trust_policy_candidate_context(
     return VerifiedTrustPolicyContext(state=state, verified_policy=verified_policy)
 
 
+
+def verify_accepted_trust_policy_context(
+    accepted_record: object,
+    context: VerifierValidationContext,
+    trust_inputs: Mapping[str, object],
+    verification_time: str,
+) -> VerifiedTrustPolicyContext:
+    """Re-verify an exact accepted policy snapshot for downstream domain adapters.
+
+    Unlike candidate verification, this path validates a record already present
+    in the transaction's accepted-record snapshot. Its embedded signed history
+    is checked end-to-end against the accepted Approver Root chain.
+    """
+    candidate = getattr(accepted_record, "candidate", None)
+    accepted_at = getattr(accepted_record, "accepted_at", None)
+    if not isinstance(candidate, VerifierStateCandidate):
+        raise VerifierRegistryError("accepted trust-policy record is malformed")
+    key = ("trust_policy", candidate.subject_id)
+    if context.records.get(key) != accepted_record:
+        raise VerifierRegistryError("trust-policy snapshot is not the exact accepted transaction record")
+    if candidate.domain != "trust_policy" or candidate.verification_profile != TRUST_POLICY_PROFILE:
+        raise VerifierRegistryError("accepted record is not a supported trust-policy candidate")
+
+    policy = _parse(candidate.canonical_object, "accepted trust policy")
+    evidence = _parse(candidate.canonical_evidence, "accepted trust-policy evidence")
+    if not isinstance(policy, Mapping):
+        raise VerifierRegistryError("accepted trust policy must be an object")
+    if (not isinstance(evidence, Mapping) or set(evidence) != _EVIDENCE_FIELDS
+            or evidence.get("protocol") != TRUST_POLICY_EVIDENCE_PROTOCOL):
+        raise VerifierRegistryError("accepted trust-policy evidence has an invalid exact schema")
+    signatures, history = evidence.get("signatures"), evidence.get("history")
+    if not isinstance(signatures, list) or not isinstance(history, list):
+        raise VerifierRegistryError("accepted trust-policy signatures and history must be arrays")
+
+    policy_id = trust_inputs.get("policy_id")
+    scope = trust_inputs.get("scope")
+    minimum_threshold = _positive(
+        trust_inputs.get("minimum_policy_approver_threshold", 1),
+        "minimum_policy_approver_threshold",
+    )
+    root_inputs = trust_inputs.get("approver_root")
+    if not isinstance(root_inputs, Mapping):
+        raise VerifierRegistryError("out-of-band Approver Root verifier inputs are required")
+    if not isinstance(policy_id, str) or not policy_id:
+        raise VerifierRegistryError("out-of-band policy_id is required")
+    if not isinstance(scope, str) or not scope:
+        raise VerifierRegistryError("out-of-band trust-policy scope is required")
+    if (candidate.subject_id != policy_id or candidate.scope != scope
+            or policy.get("policy_id") != policy_id
+            or policy.get("protocol") != TRUST_POLICY_PROTOCOL
+            or policy.get("sequence") != candidate.sequence):
+        raise VerifierRegistryError("accepted trust-policy identity, scope or sequence mismatch")
+    if not isinstance(accepted_at, str):
+        raise VerifierRegistryError("accepted trust-policy record lacks accepted_at")
+
+    root_record = context.records.get(("approver_root", policy_id))
+    if root_record is None:
+        raise VerifierRegistryError("accepted Approver Root state is required")
+    root_candidate = root_record.candidate
+    if root_candidate.scope != scope:
+        raise VerifierRegistryError("accepted Approver Root scope mismatch")
+    snapshots = _root_snapshots(root_record, root_inputs)
+    if len(history) != candidate.sequence - 1:
+        raise VerifierRegistryError("accepted trust-policy history length does not match sequence")
+
+    previous_sequence = 0
+    previous_digest = None
+    for index, item in enumerate(history, start=1):
+        if not isinstance(item, Mapping) or set(item) != _POLICY_HISTORY_FIELDS:
+            raise VerifierRegistryError(f"accepted trust-policy history item {index} has invalid schema")
+        root_generation = _positive(
+            item["approver_root_generation"], "historical approver_root_generation"
+        )
+        root_sha256 = _digest(item["approver_root_sha256"], "historical approver_root_sha256")
+        root_snapshot = snapshots.get(root_generation)
+        if root_snapshot is None or root_snapshot.root_sha256 != root_sha256:
+            raise VerifierRegistryError("historical trust policy references an unknown Approver Root generation")
+        try:
+            verified = verify_transparency_trust_policy(
+                item["policy"], item["signatures"],
+                expected_policy_id=policy_id,
+                pinned_approver_keys=dict(root_snapshot.approver_keys),
+                required_approver_threshold=max(root_snapshot.root_threshold, minimum_threshold),
+                previous_sequence=previous_sequence,
+                previous_policy_sha256=previous_digest,
+                verification_time=item["accepted_at"],
+            )
+        except (TransparencyTrustPolicyError, TypeError) as exc:
+            raise VerifierRegistryError(
+                f"accepted historical trust policy {index} failed verification: {exc}"
+            ) from exc
+        previous_sequence = verified.sequence
+        previous_digest = verified.policy_sha256
+
+    current_generation = _positive(
+        evidence.get("approver_root_generation"), "approver_root_generation"
+    )
+    current_root_sha256 = _digest(
+        evidence.get("approver_root_sha256"), "approver_root_sha256"
+    )
+    current_root = snapshots.get(current_generation)
+    expected_generation = root_candidate.sequence + _positive(
+        root_inputs.get("initial_generation"), "initial_generation"
+    )
+    if (current_root is None
+            or current_generation != expected_generation
+            or current_generation != snapshots[max(snapshots)].generation
+            or current_root.root_sha256 != current_root_sha256):
+        raise VerifierRegistryError("accepted trust policy is not bound to the current accepted Approver Root")
+
+    try:
+        verified_policy = verify_transparency_trust_policy(
+            policy, signatures,
+            expected_policy_id=policy_id,
+            pinned_approver_keys=dict(current_root.approver_keys),
+            required_approver_threshold=max(current_root.root_threshold, minimum_threshold),
+            previous_sequence=previous_sequence,
+            previous_policy_sha256=previous_digest,
+            verification_time=verification_time,
+        )
+    except TransparencyTrustPolicyError as exc:
+        raise VerifierRegistryError(f"accepted trust policy failed verification: {exc}") from exc
+
+    state = VerifiedDomainState(
+        domain=candidate.domain,
+        subject_id=candidate.subject_id,
+        sequence=candidate.sequence,
+        scope=candidate.scope,
+        object_sha256=candidate.object_sha256,
+        evidence_sha256=candidate.evidence_sha256,
+        verification_profile=candidate.verification_profile,
+    )
+    return VerifiedTrustPolicyContext(state=state, verified_policy=verified_policy)
+
+
 def verify_trust_policy_candidate(
     candidate: VerifierStateCandidate,
     context: VerifierValidationContext,
@@ -305,4 +440,5 @@ __all__ = [
     "VerifiedTrustPolicyContext",
     "verify_trust_policy_candidate",
     "verify_trust_policy_candidate_context",
+    "verify_accepted_trust_policy_context",
 ]
