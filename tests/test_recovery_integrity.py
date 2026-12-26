@@ -84,7 +84,8 @@ def test_replica_quorum_can_complete_with_one_missing_member():
     assert result["replicas_verified"]==["r1"]
     assert result["replicas_missing"]==["r2"]
     assert result["replica_quorum"]==1
-\ndef test_replica_provider_failure_is_pending():
+
+def test_replica_provider_failure_is_pending():
     with pytest.raises(RecoveryIntegrityPending,match="provider unavailable"):
         verifier(replica=lambda **kw:(_ for _ in ()).throw(TimeoutError())).verify(**kwargs())
 
@@ -97,7 +98,8 @@ def test_stale_replica_epoch_rejected():
 def test_split_brain_replica_provider_rejection_fails_closed():
     with pytest.raises(RecoveryIntegrityError,match="replica evidence verification failed"):
         verifier(replica=lambda **kw:False).verify(**kwargs())
-\ndef test_missing_shard_rejected():
+
+def test_missing_shard_rejected():
     data=kwargs();data["shard_evidence"][0]["present"]=False
     with pytest.raises(RecoveryIntegrityError,match="shard missing"):
         verifier().verify(**data)
