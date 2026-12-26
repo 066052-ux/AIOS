@@ -317,7 +317,6 @@ def test_root_anchored_chain_binds_bundle_to_external_approver_root_genesis():
         "approver-b": approver_pub_b,
     }
     bundle = bundle_for_root(anchor)
-    bundle["revocations"] = list(revocations or [])
     bundle["approver_root_generation"] = 1
     bundle["approver_root_sha256"] = approver_root_digest(pinned_approver_root)
     ita_private = Ed25519PrivateKey.from_private_bytes(bytes([0x51]) * 32)
@@ -601,6 +600,7 @@ def _build_arca_evidence_fixture(with_retention=False, invalid_retention_signatu
     evidence_sha256 = arca_publication_evidence_digest(evidence)
 
     bundle = bundle_for_root(anchor)
+    bundle["revocations"] = list(revocations or [])
     bundle["approver_root_generation"] = 1
     bundle["approver_root_sha256"] = approver_root_digest(approver_root)
     bundle["policy_id"] = "policy-prod"
