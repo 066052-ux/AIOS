@@ -4,7 +4,7 @@ import threading
 import pytest
 
 from kee.fencing_authority import (
-    FencingAuthorityError, FencingScope, LeaseGrant, LeaseRequest,
+    FencingAuthorityError, FencingScope, FencingTokenAuthority, LeaseGrant, LeaseRequest,
     LeaseRevocation, LeaseValidation, validate_lease_grant,
     validate_lease_handoff, validate_lease_request, validate_lease_validation,
     validate_revocation,
@@ -135,7 +135,7 @@ def request(owner="primary", region="region-a", key="acquire-1", ttl=20, scope=N
 
 def test_contract_is_implemented_by_reference_provider():
     authority = FakeLinearizableAuthority()
-    assert isinstance(authority, object)
+    assert isinstance(authority, FencingTokenAuthority)
     grant = authority.acquire_lease(request())
     assert isinstance(grant, LeaseGrant)
     assert validate_lease_grant(grant) == grant
