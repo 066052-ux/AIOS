@@ -218,3 +218,80 @@ def test_witness_refuses_heads_not_declared_by_the_snapshot():
             witness_id="witness-a", signer=signers["witness-a"],
             generation=1, previous_attestation_sha256=None, issued_at=NOW,
         )
+
+
+def test_key_rotation_keeps_old_signatures_verifiable_but_revokes_future_use():
+    snapshot, heads = make_snapshot(), make_heads()
+    policy, signers = make_policy_and_signers()
+    witness_id = "witness-a"
+    old_signed = create_snapshot_attestation(
+        snapshot, heads, scope_id="test-cluster", policy_id=policy.policy_id,
+        witness_id=witness_id, signer=signers[witness_id],
+        generation=1, previous_attestation_sha256=None, issued_at=NOW,
+    )
+
+    rotated_private = Ed25519PrivateKey.generate()
+    rotated_public = rotated_private.public_key().public_bytes(
+        encoding=serialization.Encoding.Raw,
+        format=serialization.PublicFormat.Raw,
+    )
+    trusted_keys = {
+        name: dict(versions) for name, versions in policy.trusted_keys.items()
+    }
+    trusted_keys[witness_id]["key-v2"] = rotated_public
+    rotated_policy = SnapshotWitnessPolicy(
+        policy.policy_id, policy.threshold, trusted_keys,
+        revoked_keys={witness_id: {"key-v1": "2026-12-27T00:00:01Z"}},
+    )
+
+    # A historical signature issued before revocation remains verifiable.
+    assert verify_snapshot_attestation(
+        old_signed, policy=rotated_policy,
+        expected_snapshot_sha256=snapshot_digest(snapshot),
+        expected_verified_heads_sha256=verified_heads_digest(heads),
+        expected_scope_id="test-cluster",
+    )["witness_key_id"] == "key-v1"
+
+    # The retired private key cannot produce an accepted post-revocation attestation.
+    late_old_signed = create_snapshot_attestation(
+        snapshot, heads, scope_id="test-cluster", policy_id=policy.policy_id,
+        witness_id=witness_id, signer=signers[witness_id],
+        generation=1, previous_attestation_sha256=None,
+        issued_at="2026-12-27T00:00:02Z",
+    )
+    with pytest.raises(SnapshotWitnessError, match="key was revoked"):
+        verify_snapshot_attestation(
+            late_old_signed, policy=rotated_policy,
+            expected_snapshot_sha256=snapshot_digest(snapshot),
+            expected_verified_heads_sha256=verified_heads_digest(heads),
+            expected_scope_id="test-cluster",
+        )
+
+    # The replacement key remains valid after the old key's revocation cutoff.
+    replacement_signer = Signer("key-v2", rotated_private)
+    replacement_signed = create_snapshot_attestation(
+        snapshot, heads, scope_id="test-cluster", policy_id=policy.policy_id,
+        witness_id=witness_id, signer=replacement_signer,
+        generation=1, previous_attestation_sha256=None,
+        issued_at="2026-12-27T00:00:02Z",
+    )
+    assert verify_snapshot_attestation(
+        replacement_signed, policy=rotated_policy,
+        expected_snapshot_sha256=snapshot_digest(snapshot),
+        expected_verified_heads_sha256=verified_heads_digest(heads),
+        expected_scope_id="test-cluster",
+    )["witness_key_id"] == "key-v2"
+
+
+def test_policy_rejects_revocation_for_unknown_key_or_invalid_timestamp():
+    policy, _ = make_policy_and_signers()
+    with pytest.raises(ValueError, match="unknown key version"):
+        SnapshotWitnessPolicy(
+            policy.policy_id, policy.threshold, policy.trusted_keys,
+            revoked_keys={"witness-a": {"missing-key": NOW}},
+        )
+    with pytest.raises(SnapshotWitnessError, match="revoked_at"):
+        SnapshotWitnessPolicy(
+            policy.policy_id, policy.threshold, policy.trusted_keys,
+            revoked_keys={"witness-a": {"key-v1": "not-a-time"}},
+        )
