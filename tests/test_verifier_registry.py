@@ -59,7 +59,7 @@ def _registry(*, override=None, dependencies=frozenset(), trust_inputs=None):
             protocol_id=f"kee.test.{domain}.v1",
             accepted_profiles=("profile-v1",),
             dependencies=dependencies if domain == "root_of_roots" else frozenset(),
-            trust_inputs=trust_inputs if domain == "root_of_roots" else {},
+            trust_inputs=(trust_inputs if trust_inputs is not None else {}) if domain == "root_of_roots" else {},
             verifier=override if domain == "root_of_roots" and override else _verifier,
         ))
     return DomainVerifierRegistry(tuple(specs))
@@ -172,3 +172,16 @@ def test_callback_mapping_is_immutable():
     )
     with pytest.raises(TypeError):
         callbacks["root_of_roots"] = lambda *_: None
+
+ 
+ 
+def test_trust_inputs_reject_non_finite_numbers():
+    with pytest.raises(VerifierRegistryError, match="non-finite"):
+        _registry(trust_inputs={"threshold": float("nan")})
+
+
+def test_callbacks_require_strict_utc_timestamp():
+    registry = _registry()
+    for invalid in ("", "2026-12-26", "2026-12-26T00:00:00+00:00", "2026-12-26T01:00:00+01:00", "not-a-time"):
+        with pytest.raises(VerifierRegistryError, match="verification_time"):
+            registry.callbacks(verification_time=invalid)
