@@ -10,7 +10,7 @@ from kee.fencing_authority_adapter import (
     FencingAuthorityAdapterError, FencingAuthorityCoordinatorAdapter,
 )
 from kee.recovery_coordination import (
-    DRCoordinationPending, SQLiteDrillLedger, coordinate_disaster_recovery,
+    DRCoordinationError, DRCoordinationPending, SQLiteDrillLedger, coordinate_disaster_recovery,
 )
 from kee.writer_fencing import SQLiteWriterFenceStore
 from kee.writer_fencing_e2e import WriterFenceE2EAdapter
@@ -36,6 +36,8 @@ class AuthorityModel:
         self.revoked = False
         self.unavailable = False
         self.requests = {}
+        self.validation_count = 0
+        self.revoke_on_validation = None
 
     def acquire_lease(self, request):
         if self.unavailable:
@@ -67,6 +69,9 @@ class AuthorityModel:
     def validate_lease(self, grant):
         if self.unavailable:
             raise TimeoutError("authority unavailable")
+        self.validation_count += 1
+        if self.revoke_on_validation == self.validation_count:
+            self.revoked = True
         if self.current and self.current.lease_id == grant.lease_id:
             if self.revoked:
                 reason = "revoked"
@@ -236,21 +241,13 @@ def test_authority_successor_lease_is_rechecked_before_executor():
     authority.now = 106
     adapter = build_coordinator_adapter(authority, previous)
     stores = make_stores()
+    authority.revoke_on_validation = 4
     calls = {"count": 0}
 
-    def supersede_before_executor(**kwargs):
-        token = kwargs["fencing_token"]
-        authority.revoked = True
+    def forbidden_executor(**kwargs):
         calls["count"] += 1
-        return writer_executor(**kwargs)
+        raise AssertionError("executor must not run after successor lease revocation")
 
-    writer_adapter = WriterFenceE2EAdapter(
-        writer_stores=stores, issue_token=adapter.issue_token,
-        token_is_current=adapter.verify_token,
-        accepted_at="2026-12-26T00:00:00Z",
-    )
-    writer_executor = writer_adapter.execute
-
-    with pytest.raises(DRCoordinationPending, match="fencing-token status unknown"):
-        run_failover(adapter, stores, executor_override=supersede_before_executor)
+    with pytest.raises(DRCoordinationError, match="fencing token superseded"):
+        run_failover(adapter, stores, executor_override=forbidden_executor)
     assert calls["count"] == 0
