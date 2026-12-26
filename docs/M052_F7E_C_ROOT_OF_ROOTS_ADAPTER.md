@@ -8,8 +8,8 @@ transaction-bound verifier context. This is not a production trust service.
 - canonical_object: exact canonical Root-of-Roots rotation transition object.
 - canonical_evidence: exact envelope with fields protocol, signatures, history.
 - Evidence protocol: kee.trust.root_of_roots.evidence.v1.
-- history: complete ordered prior transition/signature records, starting
-  from sequence 1. The current transition is separately stored in
+- history: complete ordered prior transition/signature/accepted_at records,
+  starting from sequence 1. The current transition is separately stored in
   canonical_object and its signatures in the envelope.
 - Candidate subject_id is the externally pinned root_id; scope is fixed by
   out-of-band verifier configuration; candidate sequence equals transition
@@ -22,7 +22,10 @@ verify_root_of_roots_candidate:
 2. Requires out-of-band root identity, genesis keyset, threshold, generation,
    minimum threshold and scope.
 3. Reconstructs the complete prior chain using verify_root_of_roots_chain,
-   including historical key-material reuse checks.
+   including historical key-material reuse checks. Each historical transition
+   is checked at its recorded acceptance time, not the current time, so an
+   expired historical authorization does not invalidate a previously accepted
+   rotation.
 4. Requires the embedded history tail to match the exact transaction-bound
    predecessor record.
 5. Verifies the current dual-threshold transition using
