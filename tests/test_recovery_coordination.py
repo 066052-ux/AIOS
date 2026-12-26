@@ -192,10 +192,14 @@ def test_post_state_mismatch_quarantines():
         return {"status": "completed", "pre_state_digest": "a" * 64,
             "post_state_digest": "b" * 64, "outcome_ref": "receipt",
             "rto_seconds": 1, "rpo_seconds": 1}
+    reads = {"count": 0}
+    def drift_after_execution(**kwargs):
+        reads["count"] += 1
+        return "a" * 64 if reads["count"] == 1 else "c" * 64
     with pytest.raises(DRCoordinationError, match="post-failover state mismatch"):
         coordinate_disaster_recovery(**execution_kwargs(
             ledger, failover_executor=bad_executor,
-            state_reader=lambda **kw: "c" * 64))
+            state_reader=drift_after_execution))
     assert ledger.get_drill("drill-1")["status"] == "quarantined"
 
 
