@@ -839,13 +839,13 @@ def _seed_real_genesis_dependencies(store, validation_context):
     )
 
 
-def _real_epoch_validators(trust_inputs, *, fail_tree=False):
+def _real_epoch_validators(trust_inputs, *, fail_tree=False, verification_time=verification_time):
     from kee.transparency_tree_head_adapter import verify_transparency_tree_head_candidate
 
     def verify_arca(candidate_value, validation_context):
         return verify_arca_epoch_candidate(
             candidate_value, validation_context, trust_inputs,
-            "2026-12-27T00:01:00Z",
+            verification_time,
         )
 
     def verify_tree(candidate_value, validation_context):
@@ -853,7 +853,7 @@ def _real_epoch_validators(trust_inputs, *, fail_tree=False):
             raise VerifierRegistryError("injected Tree Head callback failure")
         return verify_transparency_tree_head_candidate(
             candidate_value, validation_context, trust_inputs["tree_head"],
-            "2026-12-27T00:01:00Z",
+            verification_time,
         )
 
     return {"arca_epoch": verify_arca, "transparency_tree_head": verify_tree}
@@ -1104,7 +1104,9 @@ def test_real_signed_epoch_two_extends_manifest_bundle_and_rfc6962_tree(tmp_path
 
     store.accept_batch(
         [epoch2_arca, epoch2_tree],
-        validators=_real_epoch_validators(trust_inputs),
+        validators=_real_epoch_validators(
+            trust_inputs, verification_time="2026-12-27T00:03:00Z"
+        ),
         verification_time="2026-12-27T00:03:00Z",
     )
 
@@ -1139,7 +1141,9 @@ def test_epoch_two_invalid_rfc6962_consistency_proof_rolls_back_both_domains(tmp
     with pytest.raises(VerifierRegistryError, match="consistency proof"):
         store.accept_batch(
             [epoch2_arca, epoch2_tree],
-            validators=_real_epoch_validators(trust_inputs),
+            validators=_real_epoch_validators(
+                trust_inputs, verification_time="2026-12-27T00:03:00Z"
+            ),
             verification_time="2026-12-27T00:03:00Z",
         )
 
