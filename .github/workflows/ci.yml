@@ -47,9 +47,11 @@ on:
       - feat/kee-m052-f7e-c-arca-epoch-adapter
       - feat/kee-m052-f7e-c-arca-epoch-atomicity
       - feat/kee-m052-f7e-c-arca-epoch-two
+      - feat/kee-m052-f7e-c-arca-epoch-two
       - feat/kee-m052-f7e-c-verifier-context-records
   pull_request:
     branches:
+      - feat/kee-m052-f7e-c-arca-epoch-two
       - feat/kee-m052-f7e-c-arca-epoch-atomicity
       - feat/kee-m052-f7e-c-arca-epoch-adapter
       - feat/kee-m052-f7e-c-trust-policy-context
