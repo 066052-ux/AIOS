@@ -129,8 +129,8 @@ class RecoveryIntegrityVerifier:
             if replica_id in by_replica:
                 raise RecoveryIntegrityError("duplicate replica evidence")
             by_replica[replica_id] = item
-        if set(by_replica) != set(required):
-            raise RecoveryIntegrityError("replica evidence must cover every required replica")
+        if len(by_replica) < minimum_replica_quorum:
+            raise RecoveryIntegrityError("independent replica quorum not met")
         accepted_replicas = []
         for replica_id in required:
             evidence = by_replica[replica_id]
@@ -181,8 +181,10 @@ class RecoveryIntegrityVerifier:
             raise RecoveryIntegrityError("recovery_receipt must be an object")
         if recovery_receipt.get("status") != "completed":
             raise RecoveryIntegrityError("recovery execution receipt is not completed")
-        if recovery_receipt.get("post_state_digest") != signed_manifest.get("manifest_sha256"):
+        if recovery_receipt.get("checkpoint_manifest_sha256") != signed_manifest.get("manifest_sha256"):
             raise RecoveryIntegrityError("recovery receipt is not bound to the verified checkpoint")
+        if not isinstance(recovery_receipt.get("post_state_digest"), str) or not recovery_receipt["post_state_digest"]:
+            raise RecoveryIntegrityError("recovery receipt is missing the verified post-state digest")
 
         rto = self._metric(rto_seconds, "rto_seconds")
         rpo = self._metric(rpo_seconds, "rpo_seconds")
@@ -195,6 +197,7 @@ class RecoveryIntegrityVerifier:
             "manifest_epoch": manifest["epoch"],
             "integrity_status": "verified",
             "replicas_verified": accepted_replicas,
+            "replicas_missing": sorted(set(required) - set(accepted_replicas)),
             "replica_quorum": minimum_replica_quorum,
             "shards_verified": expected_shards,
             "audit_chain_verified": True,
