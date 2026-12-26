@@ -40,6 +40,10 @@ from kee.trust_chain import (
     ARCA_AUTHORIZATION_PROTOCOL,
     ARCA_AUTHORIZATION_SIGNATURE_DOMAIN,
     ARCA_PUBLICATION_EVIDENCE_PROTOCOL,
+    ARCA_PUBLICATION_EVIDENCE_V2_PROTOCOL,
+    ARCA_RETENTION_ATTESTATION_PROTOCOL,
+    arca_receipt_object_digest,
+    retention_attestation_signing_digest,
     verify_arca_evidence_for_policy,
     arca_publication_evidence_digest,
 )
@@ -469,13 +473,14 @@ def test_policy_verification_rejects_noncanonical_policy_evidence():
         )
 
 
-def _build_arca_evidence_fixture():
+def _build_arca_evidence_fixture(with_retention=False, invalid_retention_signature=False):
     anchor, ita_authorization, root_signatures, _ = fixture()
     ita_private = Ed25519PrivateKey.from_private_bytes(bytes([0x51]) * 32)
     approver_a, approver_pub_a = key(0x61)
     approver_b, approver_pub_b = key(0x62)
     log_private, log_public = key(0x71)
     arca_private, arca_public = key(0x72)
+    retention_private, retention_public = key(0x73)
     approver_root = {
         "approver-a": approver_pub_a,
         "approver-b": approver_pub_b,
@@ -561,11 +566,37 @@ def _build_arca_evidence_fixture():
         "signature": "00" * 64,
     }
     receipt["signature"] = log_private.sign(publication_receipt_digest(receipt)).hex()
-    evidence = {
-        "protocol": ARCA_PUBLICATION_EVIDENCE_PROTOCOL,
-        "receipt": receipt,
-        "consistency_proof": [],
-    }
+    if with_retention:
+        retention_attestation = {
+            "protocol": ARCA_RETENTION_ATTESTATION_PROTOCOL,
+            "retention_authority_id": "retention-prod",
+            "retention_key_id": "retention-key-v1",
+            "manifest_sha256": arca_manifest_sha256,
+            "receipt_object_sha256": arca_receipt_object_digest(receipt),
+            "log_id": "log-prod",
+            "tree_size": 1,
+            "tree_root_sha256": receipt["tree_root_sha256"],
+            "retention_policy_id": "retention-7y",
+            "issued_at": "2026-12-26T11:10:00Z",
+            "retention_until": "2033-12-26T00:00:00Z",
+            "signature": "00" * 64,
+        }
+        if not invalid_retention_signature:
+            retention_attestation["signature"] = retention_private.sign(
+                retention_attestation_signing_digest(retention_attestation)
+            ).hex()
+        evidence = {
+            "protocol": ARCA_PUBLICATION_EVIDENCE_V2_PROTOCOL,
+            "receipt": receipt,
+            "consistency_proof": [],
+            "retention_attestation": retention_attestation,
+        }
+    else:
+        evidence = {
+            "protocol": ARCA_PUBLICATION_EVIDENCE_PROTOCOL,
+            "receipt": receipt,
+            "consistency_proof": [],
+        }
     evidence_sha256 = arca_publication_evidence_digest(evidence)
 
     bundle = bundle_for_root(anchor)
@@ -625,6 +656,7 @@ def _build_arca_evidence_fixture():
         "entries": entries,
         "evidence": evidence,
         "bundle": bundle,
+        "retention_public": retention_public,
     }
 
 
@@ -647,6 +679,7 @@ def test_arca_manifest_entries_and_publication_receipt_are_bound_to_policy():
     assert verified.tree_size == 1
     assert verified.consistency_verified is False
     assert verified.retention_proven is False
+    assert verified.retention_attestation_verified is False
     assert verified.entry_count == 1
 
 
@@ -840,3 +873,95 @@ def test_rotated_root_anchor_rejects_noncanonical_transition_bytes():
             initial_approver_root_threshold=2,
             initial_approver_root_generation=1,
         )
+
+
+def test_arca_v2_verifies_independently_pinned_retention_attestation():
+    fixture_data = _build_arca_evidence_fixture(with_retention=True)
+    verified = verify_arca_evidence_for_policy(
+        fixture_data["verified_policy"],
+        canonical_json(fixture_data["arca_authorization"]),
+        fixture_data["arca_auth_signature"],
+        canonical_json(fixture_data["signed_manifest"]),
+        canonical_json(fixture_data["entries"]),
+        canonical_json(fixture_data["evidence"]),
+        expected_log_id="log-prod",
+        verification_time="2026-12-26T12:00:00Z",
+        trusted_retention_keys={
+            "retention-prod": {"retention-key-v1": fixture_data["retention_public"]}
+        },
+        expected_retention_authority_id="retention-prod",
+        expected_retention_key_id="retention-key-v1",
+        expected_retention_policy_id="retention-7y",
+        minimum_retention_until="2030-01-01T00:00:00Z",
+    )
+    assert verified.retention_attestation_verified is True
+    assert verified.retention_until == "2033-12-26T00:00:00Z"
+    assert verified.retention_policy_id == "retention-7y"
+    # A signed attestation authenticates a retention claim; it does not prove
+    # the storage operator's real-world WORM controls or admin independence.
+    assert verified.retention_proven is False
+
+
+def test_arca_v2_rejects_unpinned_retention_key_bad_signature_and_short_horizon():
+    fixture_data = _build_arca_evidence_fixture(with_retention=True)
+    common = {
+        "verified_policy": fixture_data["verified_policy"],
+        "arca_authorization_bytes": canonical_json(fixture_data["arca_authorization"]),
+        "arca_authorization_signature": fixture_data["arca_auth_signature"],
+        "signed_manifest_bytes": canonical_json(fixture_data["signed_manifest"]),
+        "snapshot_entries_bytes": canonical_json(fixture_data["entries"]),
+        "publication_evidence_bytes": canonical_json(fixture_data["evidence"]),
+        "expected_log_id": "log-prod",
+        "verification_time": "2026-12-26T12:00:00Z",
+        "expected_retention_authority_id": "retention-prod",
+        "expected_retention_key_id": "retention-key-v1",
+        "expected_retention_policy_id": "retention-7y",
+        "minimum_retention_until": "2030-01-01T00:00:00Z",
+    }
+    with pytest.raises(TrustChainError, match="not pinned"):
+        verify_arca_evidence_for_policy(
+            **common, trusted_retention_keys={"other": {"key": fixture_data["retention_public"]}}
+        )
+
+    invalid = _build_arca_evidence_fixture(
+        with_retention=True, invalid_retention_signature=True
+    )
+    with pytest.raises(TrustChainError, match="signature verification failed"):
+        verify_arca_evidence_for_policy(
+            invalid["verified_policy"],
+            canonical_json(invalid["arca_authorization"]),
+            invalid["arca_auth_signature"],
+            canonical_json(invalid["signed_manifest"]),
+            canonical_json(invalid["entries"]),
+            canonical_json(invalid["evidence"]),
+            expected_log_id="log-prod",
+            verification_time="2026-12-26T12:00:00Z",
+            trusted_retention_keys={
+                "retention-prod": {"retention-key-v1": invalid["retention_public"]}
+            },
+            expected_retention_authority_id="retention-prod",
+            expected_retention_key_id="retention-key-v1",
+            expected_retention_policy_id="retention-7y",
+            minimum_retention_until="2030-01-01T00:00:00Z",
+        )
+
+    with pytest.raises(TrustChainError, match="minimum"):
+        verify_arca_evidence_for_policy(
+            **common,
+            trusted_retention_keys={
+                "retention-prod": {"retention-key-v1": fixture_data["retention_public"]}
+            },
+            minimum_retention_until="2035-01-01T00:00:00Z",
+        )
+
+
+def test_arca_publication_evidence_v2_digest_fixed_vector():
+    evidence = {
+        "protocol": ARCA_PUBLICATION_EVIDENCE_V2_PROTOCOL,
+        "receipt": {"marker": "vector"},
+        "consistency_proof": [],
+        "retention_attestation": {"marker": "retention"},
+    }
+    assert arca_publication_evidence_digest(evidence) == (
+        "80e13a93b6d7c3634938772945429d5c790d05a70b6a3ad3123cd84d8d9eb591"
+    )
