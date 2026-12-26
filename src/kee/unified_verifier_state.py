@@ -337,6 +337,7 @@ class UnifiedVerifierStateStore:
                     "scope, accepted_at, verification_profile FROM verifier_state_heads"
                 ).fetchall()
                 heads = {(row[0], row[1]): self._head_from_row(row) for row in rows}
+                current_records = self._load_current_records(db)
                 operations: list[tuple[VerifierStateCandidate, VerifierStateHead | None, bytes | None]] = []
                 retry_items: list[tuple[VerifierStateCandidate, VerifierStateHead, bytes | None]] = []
                 new_items: list[tuple[VerifierStateCandidate, VerifierStateHead | None, bytes | None]] = []
@@ -428,7 +429,6 @@ class UnifiedVerifierStateStore:
                     db.commit()
                     return tuple(heads[(item.domain, item.subject_id)] for item in batch)
 
-                current_records = self._load_current_records(db)
                 context = VerifierValidationContext(
                     heads=MappingProxyType(dict(heads)), batch=batch,
                     records=MappingProxyType(dict(current_records)),
