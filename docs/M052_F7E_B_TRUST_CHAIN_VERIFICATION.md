@@ -1,0 +1,160 @@
+# M052 F7E-B Complete Trust-Chain Verification Contract
+
+Status: design contract for the F7E-B reference verifier. This document does not claim that the verifier, an independent trust authority, or production custody has been deployed.
+
+## 1. Objective and security invariant
+
+F7E-A verifies a bundle signature using an out-of-band pinned ITA key. F7E-B replaces that single-key trust shortcut with a verifier that reconstructs and validates every authorization edge from an independently established trust anchor.
+
+Required chain:
+
+Root of Roots → ITA Authority → Approver Root → Trust Policy → Log Key Registry → ARCA Evidence
+
+The trust bundle is a signed index of these objects, not a trust root. No object may authorize itself, and no digest string supplied by the bundle is sufficient evidence that the referenced object is authentic.
+
+A successful result means that every supplied object was parsed from canonical bytes, its computed digest matches the bundle commitment, its signer was authorized by the preceding verified object, its validity and scope constraints hold, and its chain position matches independently supplied verifier state.
+
+## 2. Inputs and trust boundary
+
+The verifier input is an immutable TrustChainInputs value containing:
+
+- exact canonical bundle bytes and detached ITA signature;
+- Root-of-Roots genesis trust anchor supplied out of band (identity, key id, public key, threshold, protocol version and pinned genesis digest);
+- canonical signed Root-of-Roots transition records from pinned genesis to claimed generation;
+- canonical ITA authority-key authorization object and signatures under the active Root of Roots;
+- canonical approver-root genesis/transition records, including old-root approval and new-root acceptance signatures;
+- canonical signed transparency trust policy and its approver signatures;
+- complete canonical log-key registry/policy object, not only its SHA-256 value;
+- signed ARCA manifest, exact canonical bytes, authority key authorization, external publication receipt, and required consistency/retention evidence;
+- verifier-supplied expected identities, minimum thresholds, required scope, previous bundle/root/policy/ARCA high-water values, and trusted verification time.
+
+All high-water values and genesis trust anchors are verifier inputs from an independently protected channel. They must never be copied from the candidate bundle or fetched from the same ITA response being verified.
+
+Raw signed objects are retained as bytes at the boundary. Parsing rejects duplicate JSON keys, unknown/missing fields, non-canonical encodings, malformed signatures, invalid UTF-8, and unsupported algorithms before authorization is evaluated.
+
+## 3. Verification stages
+
+Stages execute in this order. A failure terminates verification without producing a verified result.
+
+### 3.1 Bootstrap and Root-of-Roots
+
+1. Validate the external genesis anchor against the verifier's configured identity, key id, key material, threshold and protocol profile.
+2. Recompute the genesis root digest from the canonical key-set representation.
+3. Verify every root transition in order, using the current root and threshold to authorize the transition and the proposed root to accept it.
+4. Require contiguous sequence numbers and exact predecessor digests; reject gaps, rollback, forks, duplicate identities, reused key material, threshold downgrade below the verifier minimum, and invalid validity windows.
+5. Require the final computed root digest and generation to equal the bundle's Root-of-Roots commitment.
+
+A self-signed or bundle-supplied genesis is never accepted as an external trust anchor.
+
+### 3.2 ITA authority authorization
+
+1. Parse the canonical ITA authority authorization object.
+2. Bind ITA identity, authority key id, public key, validity interval, scope and revocation state.
+3. Verify authorization signatures against the active Root-of-Roots key set and threshold.
+4. Recompute the authorization-object digest and compare it with the bundle commitment/authority reference.
+5. Verify the bundle signature using the now-authorized ITA key; bind the signature to expected ITA and key identity.
+
+A key is not authorized merely because its public key verifies the bundle signature.
+
+### 3.3 Approver-root chain
+
+1. Start from an explicitly pinned approver-root genesis or a root authorized by the active Root of Roots, as defined by the deployment profile.
+2. Verify each transition using the existing dual-control primitive: required old-root threshold approval and new-root threshold acceptance.
+3. Verify sequence, predecessor digest, policy identity, validity window, key uniqueness and no key-material reuse across versions.
+4. Compare the final computed root digest and generation to the bundle values.
+5. Apply revocations at the correct effective time; reject a signer revoked at or before the signed object's authorization time.
+
+The SQLite ApproverRootStateStore is a local reference high-water adapter. Its presence does not prove independent custody or production durability.
+
+### 3.4 Trust policy
+
+1. Parse canonical policy bytes and recompute the domain-separated policy digest.
+2. Verify policy identity, sequence and predecessor against independently supplied policy high-water.
+3. Verify policy threshold signatures using the active approver root, with the verifier's minimum threshold taking precedence over any lower policy value.
+4. Enforce policy validity, key lifecycle constraints, unique (log_id, key_id) identities and unique key material per log.
+5. Compare the computed policy digest and sequence with the bundle.
+
+### 3.5 Log-key registry
+
+The verified registry must be reconstructed from the verified policy records. It is not accepted as an independent caller-provided mapping.
+
+For every key, enforce exact log_id/key_id identity, 32-byte Ed25519 public key encoding, not-before/not-after/revocation timestamps, no duplicate identities or reused key material within a log, key validity at the publication receipt's signed issued_at, and policy-level/required-scope constraints.
+
+The resulting immutable StaticTransparencyLogKeyRegistry is the only registry passed to the publication-receipt verifier.
+
+### 3.6 ARCA manifest and external evidence
+
+1. Parse the signed manifest from canonical bytes; recompute manifest_digest and compare with the bundle's ARCA manifest digest.
+2. Verify manifest signature with an ARCA key whose identity and lifecycle are authorized by the verified trust chain/policy, not by the manifest itself.
+3. Enforce ARCA identity, key id, epoch, policy id, scope, issue time and predecessor against the bundle and verifier-supplied high-water.
+4. Verify the manifest's declared scope and entry count against supplied canonical snapshot entries using verify_manifest_entries; require exact scope equality, not subset inclusion.
+5. Verify the external publication receipt with verify_publication_receipt, passing the reconstructed trusted log-key registry and exact expected manifest digest, log identity and epoch.
+6. Verify external tree-head consistency against independently supplied previous tree-head state where the protocol requires growth evidence. An inclusion receipt alone does not establish append-only consistency with a previously trusted tree head.
+7. Validate the publication/retention evidence object against its exact schema, signer, publication identity, manifest digest, receipt digest, retention policy and required durability claims. If no independently verifiable retention evidence is supplied, report external durability as unproven; do not infer WORM or retention from a signed receipt.
+8. Compare final ARCA epoch/digest with external high-water inputs. F7E-B may validate supplied high-water but does not persist it; persistent acceptance is F7E-C.
+
+The current verify_signed_manifest API accepts a trusted key mapping and verifies a manifest signature. The current verify_publication_receipt API verifies receipt signature, manifest/epoch binding and inclusion proof. Neither function alone proves external retention, independent administration, or a consistency link to a previous tree head.
+
+## 4. Bundle binding and revocations
+
+For each nested object, the verifier must require canonical raw bytes; parse with the object's strict parser; recompute the object's domain-separated digest from the parsed canonical payload; compare the computed digest with the bundle field; compare object identity, generation/sequence/epoch, predecessor, validity and scope with the bundle; and evaluate applicable revocations using trusted verification time and the object's signed issue time.
+
+The bundle's revocation list is not authoritative by itself. It can only add restrictions after the bundle itself is authenticated; it cannot reinstate a revoked key or override a higher-level authority revocation.
+
+A complete=false bundle scope must never satisfy a caller's requirement for complete/global coverage. Required scope must be a subset of an explicitly complete authorized scope, and all nested evidence must agree on the same tenant/stream set where the protocol defines exact equality.
+
+## 5. Proposed reference API
+
+The implementation will expose a narrow, typed entry point rather than partially trusted helper calls:
+
+- RootOfRootsTrustAnchor: external genesis identity, key set, threshold and pinned digest.
+- TrustChainInputs: canonical bytes/signatures for the bundle and every nested object, plus evidence and snapshot entries.
+- TrustChainExpectations: expected identities, minimum thresholds, required scope, previous high-water values and trusted verification time.
+- VerifiedTrustChain: frozen result containing computed digests, generations, verified signer identities, effective scope, validity interval and evidence classifications.
+- verify_trust_chain(inputs, anchor=..., expectations=...) -> VerifiedTrustChain.
+
+The function must not write to a state store, mutate inputs, fetch remote trust material, acquire its own clock, or silently substitute missing evidence. The caller owns secure acquisition of the anchor, high-water state and trusted time.
+
+The precise nested-object schemas will reuse existing F7D/F7E modules wherever those schemas already exist. New schemas must be versioned and have fixed canonical/digest/signature vectors before implementation.
+
+## 6. Failure model
+
+Fail closed for absent/invalid external genesis; invalid Root-of-Roots transition or threshold downgrade; unauthorized, expired, not-yet-valid, revoked or mismatched ITA key; invalid bundle signature or generation/predecessor; approver-root sequence gap, rollback, fork, invalid dual-control signatures or key reuse; invalid policy signature, threshold, sequence or predecessor; registry digest mismatch, duplicate/reused keys or invalid lifecycle; ARCA manifest signature/digest/scope/epoch mismatch; invalid receipt signature, inclusion proof, consistency proof or evidence binding; unproven required retention/durability; incomplete or mismatched required scope; unknown fields, duplicate JSON keys, non-canonical bytes or unsupported algorithms; missing/malformed independently supplied high-water/time inputs.
+
+Errors identify the failed stage without returning a partially verified chain. No state mutation occurs on any failure.
+
+## 7. Test matrix
+
+| Area | Positive cases | Adversarial cases |
+|---|---|---|
+| Bootstrap | pinned genesis and valid root transition chain | unpinned genesis, wrong key/digest, threshold downgrade, reused key |
+| Root chain | contiguous multi-generation rotations | sequence gap, rollback, fork, bad predecessor, expired transition |
+| ITA | authorized key and valid bundle signature | self-asserted key, wrong ITA/key id, revoked/expired key, altered bundle |
+| Approver root | valid dual-control rotation | old threshold shortfall, new acceptance shortfall, key reuse, fork |
+| Policy | valid threshold-signed policy chain | unknown signer, duplicate signer, threshold downgrade, sequence gap |
+| Registry | policy-derived valid lifecycle registry | digest mismatch, duplicate identity/material, invalid validity/revocation |
+| ARCA manifest | valid signature, digest, scope and entries root | altered bytes, unauthorized key, wrong epoch/policy/scope, entry mismatch |
+| Publication | valid signed receipt and inclusion proof | wrong manifest/log/epoch, invalid signature/proof, unknown/revoked key |
+| Consistency/retention | valid consistency and independently verifiable retention evidence | tree rollback/equivocation, invalid consistency, missing retention proof |
+| Scope/revocation | complete matching scope and effective revocations | partial scope used as complete, cross-scope substitution, revoked signer |
+| Atomicity | immutable verified result on success | no result and no state write on every failure |
+
+Every positive fixture must have deterministic fixed vectors. Every cryptographic negative fixture must alter exactly one relevant input so the rejecting stage is unambiguous. CI is the validation authority; no local test result is implied by this design document.
+
+## 8. Explicit non-claims and phase boundary
+
+F7E-B is a reference verifier, not a production ITA, KMS/HSM deployment, trusted-time service, WORM storage service, independent administrative domain, or persistent verifier state service.
+
+F7E-C remains responsible for durable, independently protected high-water acceptance and fork/rollback handling. A successful F7E-B verification without F7E-C does not prevent a later process from forgetting previously accepted state.
+
+## 9. Implementation order
+
+1. Add typed input/result models and canonical nested-object parsing.
+2. Add Root-of-Roots bootstrap and transition-chain verification.
+3. Add ITA key authorization and bind F7E-A bundle signature verification to it.
+4. Reconstruct approver-root and trust-policy verification from verified predecessors.
+5. Derive the log-key registry from the verified policy.
+6. Bind ARCA manifest, publication receipt, consistency and retention evidence.
+7. Add adversarial/fixed-vector tests per stage.
+8. Run GitHub Actions on the feature branch; fix only evidence-backed failures.
+9. Keep the PR draft and unmerged until the complete stack is reviewed.
