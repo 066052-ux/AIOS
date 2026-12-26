@@ -347,9 +347,10 @@ def _real_genesis_fixture():
         trust_state_bundle_signing_digest,
     )
     from kee.trust_chain import (
+        ITA_AUTHORIZATION_V2_PROTOCOL,
         ARCA_AUTHORIZATION_PROTOCOL, ARCA_AUTHORIZATION_SIGNATURE_DOMAIN,
         ARCA_PUBLICATION_EVIDENCE_PROTOCOL, arca_publication_evidence_digest,
-        transparency_log_key_registry_digest,
+        transparency_log_key_registry_digest, ita_authorization_signing_digest,
     )
     from kee.approver_root_adapter import (
         APPROVER_ROOT_EVIDENCE_PROTOCOL, APPROVER_ROOT_PROFILE,
@@ -426,7 +427,6 @@ def _real_genesis_fixture():
         "authorization_generation": 1,
         "previous_authorization_sha256": None,
     }
-    from kee.trust_chain import ITA_AUTHORIZATION_V2_PROTOCOL, ita_authorization_signing_digest
     auth_digest = ita_authorization_signing_digest(authorization)
     ita_signatures = [
         {"root_signer_id": "ita-root-a", "signature": active_root_private.sign(auth_digest).hex()},
