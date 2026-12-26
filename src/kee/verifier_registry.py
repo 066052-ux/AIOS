@@ -7,6 +7,8 @@ must call the appropriate domain-specific verification primitives.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
+from datetime import datetime, timezone
+import math
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any
@@ -43,6 +45,8 @@ DomainVerifier = Callable[
 
 def _freeze(value: Any, *, field: str) -> Any:
     """Recursively copy supported values into immutable containers."""
+    if isinstance(value, float) and not math.isfinite(value):
+        raise VerifierRegistryError(f"{field} contains a non-finite number")
     if value is None or isinstance(value, (str, bytes, bool, int, float)):
         return value
     if isinstance(value, Mapping):
@@ -183,6 +187,14 @@ class DomainVerifierRegistry:
     def callbacks(self, *, verification_time: str) -> Mapping[str, Callable]:
         """Adapt typed verifiers to UnifiedVerifierStateStore callback shape."""
         _identifier(verification_time, "verification_time")
+        if not verification_time.endswith("Z"):
+            raise VerifierRegistryError("verification_time must be an ISO-8601 UTC timestamp ending in Z")
+        try:
+            parsed_time = datetime.fromisoformat(verification_time[:-1] + "+00:00")
+        except ValueError as exc:
+            raise VerifierRegistryError("verification_time must be a valid ISO-8601 UTC timestamp") from exc
+        if parsed_time.utcoffset() != timezone.utc.utcoffset(parsed_time):
+            raise VerifierRegistryError("verification_time must use UTC")
         callbacks: dict[str, Callable] = {}
         for domain, spec in self._specs.items():
             def callback(
