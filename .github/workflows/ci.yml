@@ -28,6 +28,7 @@ on:
       - feat/kee-m052-transparency-log-key-lifecycle
       - feat/kee-m052-f7e-b-trust-chain-verifier
       - feat/kee-m052-f7e-c-root-of-roots-state-v4
+      - feat/kee-m052-f7e-c-unified-state-runtime
   pull_request:
     branches:
       - feat/kee-m052-independent-anti-rollback-runtime
@@ -48,6 +49,7 @@ on:
       - feat/kee-m052-approver-root-rotation
       - feat/kee-m052-f7e-b-trust-chain-verifier
       - feat/kee-m052-f7e-c-root-of-roots-state-v4
+      - docs/kee-m052-f7e-c-unified-verifier-state-contract
 
 jobs:
   test:
