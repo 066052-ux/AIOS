@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any
 
 from kee.anchor_protocol import AnchorProtocolError, canonical_json, strict_json_loads
@@ -10,6 +11,7 @@ from kee.approver_root_rotation import approver_root_digest
 from kee.transparency_trust_policy import (
     TRUST_POLICY_PROTOCOL,
     TransparencyTrustPolicyError,
+    VerifiedTransparencyTrustPolicy,
     trust_policy_digest,
     verify_transparency_trust_policy,
 )
@@ -142,13 +144,21 @@ def _expected_policy_history(prior_record) -> list[dict[str, object]]:
     return history
 
 
-def verify_trust_policy_candidate(
+@dataclass(frozen=True, slots=True)
+class VerifiedTrustPolicyContext:
+    """Authenticated policy context bound to the exact accepted-state candidate."""
+
+    state: VerifiedDomainState
+    verified_policy: VerifiedTransparencyTrustPolicy
+
+
+def verify_trust_policy_candidate_context(
     candidate: VerifierStateCandidate,
     context: VerifierValidationContext,
     trust_inputs: Mapping[str, object],
     verification_time: str,
-) -> VerifiedDomainState:
-    """Verify policy history against the approver-root generation active at acceptance."""
+) -> VerifiedTrustPolicyContext:
+    """Verify policy and return its immutable, policy-derived log-key registry."""
     if candidate.domain != "trust_policy":
         raise VerifierRegistryError("trust-policy verifier received another state domain")
     if candidate.verification_profile != TRUST_POLICY_PROFILE:
@@ -265,7 +275,7 @@ def verify_trust_policy_candidate(
     except TransparencyTrustPolicyError as exc:
         raise VerifierRegistryError(f"trust policy failed verification: {exc}") from exc
 
-    return VerifiedDomainState(
+    state = VerifiedDomainState(
         domain=candidate.domain,
         subject_id=candidate.subject_id,
         sequence=candidate.sequence,
@@ -274,10 +284,25 @@ def verify_trust_policy_candidate(
         evidence_sha256=candidate.evidence_sha256,
         verification_profile=candidate.verification_profile,
     )
+    return VerifiedTrustPolicyContext(state=state, verified_policy=verified_policy)
+
+
+def verify_trust_policy_candidate(
+    candidate: VerifierStateCandidate,
+    context: VerifierValidationContext,
+    trust_inputs: Mapping[str, object],
+    verification_time: str,
+) -> VerifiedDomainState:
+    """Compatibility callback returning only the verified domain-state binding."""
+    return verify_trust_policy_candidate_context(
+        candidate, context, trust_inputs, verification_time
+    ).state
 
 
 __all__ = [
     "TRUST_POLICY_EVIDENCE_PROTOCOL",
     "TRUST_POLICY_PROFILE",
+    "VerifiedTrustPolicyContext",
     "verify_trust_policy_candidate",
+    "verify_trust_policy_candidate_context",
 ]

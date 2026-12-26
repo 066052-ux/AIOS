@@ -38,6 +38,7 @@ on:
       - feat/kee-m052-f7e-c-ita-authorization-adapter
       - feat/kee-m052-f7e-c-approver-root-adapter
       - feat/kee-m052-f7e-c-trust-policy-adapter
+      - feat/kee-m052-f7e-c-trust-policy-context
       - feat/kee-m052-f7e-c-verifier-context-records
   pull_request:
     branches:
