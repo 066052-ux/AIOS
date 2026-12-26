@@ -40,6 +40,7 @@ on:
       - feat/kee-m052-witness-quorum-verifier
       - feat/kee-m052-witness-gossip-runtime
       - feat/kee-m052-trust-policy-state-store
+      - feat/kee-m052-approver-root-rotation
 
 jobs:
   test:
