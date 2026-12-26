@@ -1356,7 +1356,7 @@ def verify_rotated_root_anchored_trust_chain(
     )
 
 __all__ = [
-    "ITA_AUTHORIZATION_PROTOCOL", "RootOfRootsTrustAnchor",
+    "ITA_AUTHORIZATION_PROTOCOL", "ITA_AUTHORIZATION_V2_PROTOCOL", "RootOfRootsTrustAnchor",
     "VerifiedITAAuthority", "VerifiedTrustChainBootstrap", "VerifiedApproverRootChain",
     "VerifiedRootAnchoredTrustChain", "VerifiedRootAnchoredTrustPolicy",
     "VerifiedRotatedRootAnchoredTrustChain",
