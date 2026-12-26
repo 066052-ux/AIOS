@@ -145,11 +145,8 @@ def test_transparency_tree_growth_requires_consistency_verification(tmp_path):
     store.commit(current, expected_current_sha256=initial.state_sha256)
 
     unproven_growth = replace(
-        current,
-        log_tree_size=2,
-        log_tree_root_sha256="77" * 32,
+        second_candidate(current),
         consistency_verified=False,
-        updated_at="2026-12-26T12:00:00Z",
     )
     with pytest.raises(TrustChainStateConflictError, match="consistency proof"):
         store.commit(
