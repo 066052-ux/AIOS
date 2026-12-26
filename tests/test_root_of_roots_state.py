@@ -9,7 +9,7 @@ import pytest
 from kee.root_of_roots_rotation import (
     ROOT_OF_ROOTS_ROTATION_PROTOCOL,
     root_of_roots_keyset_digest,
-    root_of_roots_signing_digest,
+    root_of_roots_signing_digest, root_of_roots_transition_digest,
 )
 from kee.root_of_roots_state import (
     RootOfRootsStateConflictError,
@@ -169,14 +169,29 @@ def test_same_sequence_fork_and_rollback_are_rejected_without_mutation(tmp_path)
             verification_time="2026-12-26T12:00:00Z",
             minimum_threshold=2,
         )
+    assert store.get("root-prod") == accepted
+    assert len(store.history("root-prod")) == 1
+
+    third_private, third_keys = root_set("third", (b"4", b"5", b"6"))
+    second = make_transition(
+        new_keys, third_keys, sequence=2,
+        previous=root_of_roots_transition_digest(first),
+    )
+    second_signatures = make_signatures(second, setup_roots()[2], third_private)
+    store.accept_transition(
+        second, second_signatures, expected_root_id="root-prod",
+        verification_time="2026-12-26T12:00:00Z",
+        minimum_threshold=2,
+    )
+    advanced = store.get("root-prod")
     with pytest.raises(RootOfRootsStateConflictError, match="rollback"):
         store.accept_transition(
             first, first_signatures, expected_root_id="root-prod",
             verification_time="2026-12-26T12:00:00Z",
             minimum_threshold=2,
         )
-    assert store.get("root-prod") == accepted
-    assert len(store.history("root-prod")) == 1
+    assert store.get("root-prod") == advanced
+    assert len(store.history("root-prod")) == 2
 
 
 def test_invalid_signature_and_sequence_gap_do_not_advance_state(tmp_path):
