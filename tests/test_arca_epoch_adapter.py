@@ -823,3 +823,83 @@ def test_real_arca_genesis_accepts_same_batch_ita_and_policy_candidates():
         "2026-12-27T00:00:00Z",
     )
     assert result.object_sha256 == candidate_value.object_sha256
+
+
+
+def _seed_real_genesis_dependencies(store, validation_context):
+    from kee.unified_verifier_state import STATE_DOMAINS
+
+    records = tuple(validation_context.records.values())
+    validators = {domain: (lambda candidate_value, context_value: None)
+                  for domain in STATE_DOMAINS}
+    store.accept_batch(
+        [record.candidate for record in records],
+        validators=validators,
+        verification_time="2026-12-27T00:00:00Z",
+    )
+
+
+def _real_epoch_validators(trust_inputs, *, fail_tree=False):
+    from kee.transparency_tree_head_adapter import verify_transparency_tree_head_candidate
+
+    def verify_arca(candidate_value, validation_context):
+        return verify_arca_epoch_candidate(
+            candidate_value, validation_context, trust_inputs,
+            "2026-12-27T00:01:00Z",
+        )
+
+    def verify_tree(candidate_value, validation_context):
+        if fail_tree:
+            raise VerifierRegistryError("injected Tree Head callback failure")
+        return verify_transparency_tree_head_candidate(
+            candidate_value, validation_context, trust_inputs["tree_head"],
+            "2026-12-27T00:01:00Z",
+        )
+
+    return {"arca_epoch": verify_arca, "transparency_tree_head": verify_tree}
+
+
+def test_real_genesis_arca_and_tree_head_commit_atomically_and_survive_restart(tmp_path):
+    from kee.unified_verifier_state import UnifiedVerifierStateStore
+
+    arca, validation_context, trust_inputs, tree = _real_genesis_fixture()
+    path = tmp_path / "verifier-state.db"
+    store = UnifiedVerifierStateStore(path)
+    _seed_real_genesis_dependencies(store, validation_context)
+
+    store.accept_batch(
+        [arca, tree],
+        validators=_real_epoch_validators(trust_inputs),
+        verification_time="2026-12-27T00:01:00Z",
+    )
+
+    arca_head = store.get("arca_epoch", "arca-prod")
+    tree_head = store.get("transparency_tree_head", "log-prod")
+    assert arca_head is not None and arca_head.object_sha256 == arca.object_sha256
+    assert tree_head is not None and tree_head.object_sha256 == tree.object_sha256
+
+    restarted = UnifiedVerifierStateStore(path)
+    assert restarted.get("arca_epoch", "arca-prod") == arca_head
+    assert restarted.get("transparency_tree_head", "log-prod") == tree_head
+    assert len(restarted.history("arca_epoch", "arca-prod")) == 1
+    assert len(restarted.history("transparency_tree_head", "log-prod")) == 1
+
+
+def test_real_genesis_tree_callback_failure_rolls_back_both_domains(tmp_path):
+    from kee.unified_verifier_state import UnifiedVerifierStateStore
+
+    arca, validation_context, trust_inputs, tree = _real_genesis_fixture()
+    store = UnifiedVerifierStateStore(tmp_path / "verifier-state.db")
+    _seed_real_genesis_dependencies(store, validation_context)
+
+    with pytest.raises(VerifierRegistryError, match="injected Tree Head callback failure"):
+        store.accept_batch(
+            [arca, tree],
+            validators=_real_epoch_validators(trust_inputs, fail_tree=True),
+            verification_time="2026-12-27T00:01:00Z",
+        )
+
+    assert store.get("arca_epoch", "arca-prod") is None
+    assert store.get("transparency_tree_head", "log-prod") is None
+    assert store.history("arca_epoch", "arca-prod") == ()
+    assert store.history("transparency_tree_head", "log-prod") == ()
