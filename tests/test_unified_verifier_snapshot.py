@@ -16,14 +16,16 @@ NOW = "2026-12-27T00:00:00Z"
 SNAPSHOT_DOMAIN = b"KEE:M052:F7E:C:VERIFIER_STATE_SNAPSHOT:V1\0"
 
 
-def make_candidate(domain: str, sequence: int, previous: str | None) -> VerifierStateCandidate:
+def make_candidate(
+    domain: str, sequence: int, previous: str | None, *, branch: str = "canonical"
+) -> VerifierStateCandidate:
     return VerifierStateCandidate(
         domain=domain,
         subject_id="production",
         sequence=sequence,
         predecessor_sha256=previous,
         scope="kee:m052:snapshot-test",
-        canonical_object=canonical_json({"domain": domain, "sequence": sequence}),
+        canonical_object=canonical_json({"branch": branch, "domain": domain, "sequence": sequence}),
         canonical_evidence=canonical_json({"signed": True, "sequence": sequence}),
         verification_profile="snapshot-test-v1",
     )
@@ -61,6 +63,24 @@ def build_two_generation_store(path):
     ]
     store.accept_batch(second, validators=validators, verification_time=NOW)
     return store
+
+
+def build_store_with_generations(path, generations: int, *, branch: str = "canonical"):
+    store = UnifiedVerifierStateStore(path)
+    validators, _ = checks()
+    previous = {"arca_epoch": None, "transparency_tree_head": None}
+    heads_by_generation = {}
+    for sequence in range(1, generations + 1):
+        batch = [
+            make_candidate(domain, sequence, previous[domain], branch=branch)
+            for domain in previous
+        ]
+        accepted = store.accept_batch(batch, validators=validators, verification_time=NOW)
+        heads_by_generation[sequence] = {
+            (head.domain, head.subject_id): head for head in accepted
+        }
+        previous = {item.domain: item.object_sha256 for item in batch}
+    return store, heads_by_generation
 
 
 def test_snapshot_replays_full_cross_domain_history_in_two_independent_verifiers(tmp_path):
@@ -130,3 +150,60 @@ def test_export_snapshot_rejects_corrupted_persisted_history(tmp_path):
 
     with pytest.raises(UnifiedVerifierStateError, match="persisted history digest mismatch"):
         source.export_snapshot(created_at=NOW)
+
+
+
+def test_snapshot_rejects_rollback_below_trusted_high_water(tmp_path):
+    source, generations = build_store_with_generations(tmp_path / "source.db", 2)
+    older, _ = build_store_with_generations(tmp_path / "older.db", 1)
+    validators, _ = checks()
+
+    with pytest.raises(UnifiedVerifierStateError, match="older than trusted high-water"):
+        UnifiedVerifierStateStore.verify_snapshot(
+            older.export_snapshot(created_at=NOW),
+            validators=validators,
+            trusted_heads=generations[2],
+        )
+
+
+def test_snapshot_rejects_fork_at_trusted_historical_checkpoint(tmp_path):
+    canonical, generations = build_store_with_generations(
+        tmp_path / "canonical.db", 2
+    )
+    forked, _ = build_store_with_generations(
+        tmp_path / "forked.db", 2, branch="forked-history"
+    )
+    validators, _ = checks()
+
+    with pytest.raises(
+        UnifiedVerifierStateError, match="conflicts with trusted historical checkpoint"
+    ):
+        UnifiedVerifierStateStore.verify_snapshot(
+            forked.export_snapshot(created_at=NOW),
+            validators=validators,
+            trusted_heads=generations[1],
+        )
+
+
+def test_snapshot_accepts_verified_advance_from_trusted_checkpoint(tmp_path):
+    source, generations = build_store_with_generations(tmp_path / "source.db", 2)
+    validators, _ = checks()
+
+    verified = UnifiedVerifierStateStore.verify_snapshot(
+        source.export_snapshot(created_at=NOW),
+        validators=validators,
+        trusted_heads=generations[1],
+    )
+    assert { (head.domain, head.subject_id): head for head in verified } == generations[2]
+
+
+def test_snapshot_rejects_malformed_trusted_checkpoint_mapping(tmp_path):
+    source, _ = build_store_with_generations(tmp_path / "source.db", 2)
+    validators, _ = checks()
+
+    with pytest.raises(UnifiedVerifierStateError, match="invalid entry"):
+        UnifiedVerifierStateStore.verify_snapshot(
+            source.export_snapshot(created_at=NOW),
+            validators=validators,
+            trusted_heads={("arca_epoch", "production"): object()},
+        )
