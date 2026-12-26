@@ -29,6 +29,7 @@ on:
       - feat/kee-m052-f7e-b-trust-chain-verifier
       - feat/kee-m052-f7e-c-root-of-roots-state-v4
       - feat/kee-m052-f7e-c-unified-state-runtime
+      - feat/kee-m052-f7e-c-verifier-registry
   pull_request:
     branches:
       - feat/kee-m052-independent-anti-rollback-runtime
