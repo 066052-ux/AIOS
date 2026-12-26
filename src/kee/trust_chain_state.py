@@ -176,6 +176,10 @@ def _validate_state(state: TrustChainHighWater) -> TrustChainHighWater:
         raise TrustChainStateError("consistency_verified must be boolean")
     if not isinstance(state.retention_attestation_verified, bool):
         raise TrustChainStateError("retention_attestation_verified must be boolean")
+    if state.retention_attestation_verified and state.retention_until is None:
+        raise TrustChainStateError("verified retention attestation requires retention_until")
+    if not state.retention_attestation_verified and state.retention_until is not None:
+        raise TrustChainStateError("retention_until requires a verified retention attestation")
     if state.retention_until is not None:
         _timestamp(state.retention_until, "retention_until")
     _timestamp(state.updated_at, "updated_at")
@@ -197,8 +201,14 @@ def build_trust_chain_high_water(
     if not isinstance(arca, VerifiedARCAEvidence):
         raise TrustChainStateError("verified ARCA evidence required")
     bundle = chain.bootstrap.bundle
-    if arca.scope_id != bundle.scope_id or arca.manifest_sha256 != bundle.arca_manifest_sha256:
-        raise TrustChainStateError("ARCA evidence does not match authenticated bundle")
+    if (
+        arca.scope_id != bundle.scope_id
+        or arca.manifest_sha256 != bundle.arca_manifest_sha256
+        or policy.policy.policy_id != bundle.policy_id
+        or policy.policy.sequence != bundle.policy_sequence
+        or policy.policy.policy_sha256 != bundle.policy_sha256
+    ):
+        raise TrustChainStateError("verified policy or ARCA evidence does not match authenticated bundle")
     if arca.bundle_revocation_status is None:
         raise TrustChainStateError("bundle revocations must be enforced before high-water commit")
     state = TrustChainHighWater(
@@ -296,6 +306,7 @@ class SQLiteTrustChainHighWaterStore:
         connection = sqlite3.connect(self.path, timeout=10, isolation_level=None)
         connection.execute("PRAGMA foreign_keys = ON")
         connection.execute("PRAGMA busy_timeout = 10000")
+        connection.execute("PRAGMA synchronous = FULL")
         return connection
 
     def _initialize_schema(self) -> None:
