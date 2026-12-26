@@ -93,7 +93,7 @@ def make_policy_and_signers():
 def attest(snapshot, heads, signers):
     return [
         create_snapshot_attestation(
-            snapshot, heads, policy_id="snapshot-policy-v1",
+            snapshot, heads, scope_id="test-cluster", policy_id="snapshot-policy-v1",
             witness_id=witness_id, signer=signer,
             generation=1, previous_attestation_sha256=None, issued_at=NOW,
         )
@@ -110,6 +110,7 @@ def test_two_of_three_independent_witness_signatures_form_snapshot_quorum():
         signed[:2], policy=policy,
         expected_snapshot_sha256=snapshot_digest(snapshot),
         expected_verified_heads_sha256=verified_heads_digest(heads),
+        expected_scope_id="test-cluster",
     )
 
     assert result["threshold"] == 2
@@ -130,6 +131,7 @@ def test_snapshot_tampering_invalidates_attestation_binding():
             signed, policy=policy,
             expected_snapshot_sha256=sha256(tampered).hexdigest(),
             expected_verified_heads_sha256=verified_heads_digest(heads),
+        expected_scope_id="test-cluster",
         )
 
 
@@ -155,6 +157,7 @@ def test_duplicate_witness_cannot_increase_quorum():
             [signed, signed], policy=policy,
             expected_snapshot_sha256=snapshot_digest(snapshot),
             expected_verified_heads_sha256=verified_heads_digest(heads),
+        expected_scope_id="test-cluster",
         )
 
 
@@ -165,7 +168,7 @@ def test_witnesses_disagreeing_on_verified_state_are_rejected():
     divergent_heads = (heads[0],)
     divergent_snapshot = make_snapshot(divergent_heads)
     divergent = create_snapshot_attestation(
-        divergent_snapshot, divergent_heads, policy_id=policy.policy_id,
+        divergent_snapshot, divergent_heads, scope_id="test-cluster", policy_id=policy.policy_id,
         witness_id="witness-c", signer=signers["witness-c"],
         generation=1, previous_attestation_sha256=None, issued_at=NOW,
     )
@@ -174,6 +177,7 @@ def test_witnesses_disagreeing_on_verified_state_are_rejected():
             [signed[0], divergent], policy=policy,
             expected_snapshot_sha256=snapshot_digest(snapshot),
             expected_verified_heads_sha256=verified_heads_digest(heads),
+        expected_scope_id="test-cluster",
         )
 
 
@@ -187,6 +191,7 @@ def test_invalid_signature_and_untrusted_identity_fail_closed():
             signed, policy=policy,
             expected_snapshot_sha256=snapshot_digest(snapshot),
             expected_verified_heads_sha256=verified_heads_digest(heads),
+        expected_scope_id="test-cluster",
         )
 
 
@@ -199,6 +204,7 @@ def test_quorum_threshold_is_enforced():
             signed[:1], policy=policy,
             expected_snapshot_sha256=snapshot_digest(snapshot),
             expected_verified_heads_sha256=verified_heads_digest(heads),
+        expected_scope_id="test-cluster",
         )
 
 
@@ -208,7 +214,7 @@ def test_witness_refuses_heads_not_declared_by_the_snapshot():
     policy, signers = make_policy_and_signers()
     with pytest.raises(SnapshotWitnessConflict, match="do not match snapshot-declared"):
         create_snapshot_attestation(
-            snapshot, heads, policy_id=policy.policy_id,
+            snapshot, heads, scope_id="test-cluster", policy_id=policy.policy_id,
             witness_id="witness-a", signer=signers["witness-a"],
             generation=1, previous_attestation_sha256=None, issued_at=NOW,
         )
