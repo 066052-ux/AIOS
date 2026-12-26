@@ -111,6 +111,7 @@ def _validate_transition(transition: Mapping[str, object]) -> dict[str, object]:
         raise ApproverRootRotationError("new_approvers must be a non-empty list")
     ids: set[str] = set()
     materials: set[bytes] = set()
+    ordered_ids: list[str] = []
     for record in records:
         if not isinstance(record, Mapping) or set(record) != _APPROVER_FIELDS:
             raise ApproverRootRotationError("new approver record has an invalid exact schema")
@@ -126,6 +127,9 @@ def _validate_transition(transition: Mapping[str, object]) -> dict[str, object]:
             raise ApproverRootRotationError("duplicate new approver key material")
         ids.add(approver_id)
         materials.add(material)
+        ordered_ids.append(approver_id)
+    if ordered_ids != sorted(ordered_ids):
+        raise ApproverRootRotationError("new approver records must be sorted by identity")
     if threshold > len(records):
         raise ApproverRootRotationError("new root threshold exceeds new approver set")
     return value
@@ -202,6 +206,10 @@ def verify_approver_root_transition(
         record["approver_id"]: bytes.fromhex(record["public_key"])
         for record in value["new_approvers"]
     }
+    if set(new_keys.values()) & set(current_approver_keys.values()):
+        raise ApproverRootRotationError(
+            "new root must use key material distinct from the current root"
+        )
     if not isinstance(signatures, Sequence) or isinstance(signatures, (str, bytes)):
         raise ApproverRootRotationError("signatures must be a sequence")
     message = approver_root_signing_digest(value)
