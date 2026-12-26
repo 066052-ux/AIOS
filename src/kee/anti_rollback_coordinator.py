@@ -7,7 +7,7 @@ reference adapters do not meet the external-durability contract.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from typing import Any
+from typing import Protocol
 
 from kee.anchor_protocol import canonical_json
 from kee.anti_rollback import (
@@ -30,7 +30,7 @@ class AntiRollbackPublicationRejected(AntiRollbackError):
     """External publication evidence is invalid or conflicts with the manifest."""
 
 
-class PublicationEvidenceVerifier:
+class PublicationEvidenceVerifier(Protocol):
     """Host-supplied verifier for external inclusion and retention evidence."""
 
     def verify(
@@ -40,7 +40,7 @@ class PublicationEvidenceVerifier:
         publication: Mapping[str, object],
     ) -> bool:
         """Verify the publication receipt, inclusion proof and retention status."""
-        raise NotImplementedError
+        ...
 
 
 class AntiRollbackPublicationCoordinator:
