@@ -93,6 +93,9 @@ New protocols:
 Reference entry point:
 - `verify_arca_evidence_for_policy(...)` returns immutable `VerifiedARCAEvidence`.
 
+Fixed evidence-envelope vector for `tests/test_trust_chain.py::test_arca_publication_evidence_digest_fixed_vector`:
+`8b537e681a8dd07f557bc9083260879d5141458082787217aa24f87bdb19758d`.
+
 Explicit limitation: `retention_proven` is always false in this slice. A signed inclusion receipt is not proof of WORM/retention-locked storage or independent administration. A separately signed retention attestation and external retention-authority key pin remain to be specified and verified. This slice also does not persist ARCA or transparency tree high-water; F7E-C remains responsible for independently protected persistent state.
 
 ## 3. Verification stages
