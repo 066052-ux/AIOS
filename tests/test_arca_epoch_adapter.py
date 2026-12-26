@@ -773,3 +773,21 @@ def test_real_cryptographic_genesis_arca_epoch_and_tree_head_are_accepted():
     assert result.domain == "arca_epoch"
     assert result.object_sha256 == candidate_value.object_sha256
     assert tree_candidate_value.subject_id == "log-prod"
+
+
+def test_real_arca_genesis_rejects_missing_same_batch_tree_head():
+    from types import MappingProxyType
+
+    candidate_value, validation_context, trust_inputs, _ = _real_genesis_fixture()
+    without_tree_head = VerifierValidationContext(
+        heads=validation_context.heads,
+        batch=(candidate_value,),
+        records=validation_context.records,
+    )
+    with pytest.raises(VerifierRegistryError, match="exactly one matching same-batch"):
+        verify_arca_epoch_candidate(
+            candidate_value,
+            without_tree_head,
+            trust_inputs,
+            "2026-12-27T00:00:00Z",
+        )
