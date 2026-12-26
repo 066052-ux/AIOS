@@ -975,7 +975,7 @@ def _real_epoch_two_fixture(genesis_arca, genesis_tree, trust_inputs, *, bad_con
     }
     previous_leaf_hash = log_leaf_hash(previous_leaf)
     current_leaf_hash = log_leaf_hash(current_leaf)
-    tree_root = sha256(b"\\x01" + previous_leaf_hash + current_leaf_hash).hexdigest()
+    tree_root = sha256(bytes([1]) + previous_leaf_hash + current_leaf_hash).hexdigest()
 
     receipt = {
         "protocol": RECEIPT_PROTOCOL,
