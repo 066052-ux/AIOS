@@ -19,7 +19,9 @@ class FakeLinearizableAuthority:
         self._lock = threading.RLock()
         self._states = {}
         self._acquire_keys = {}
+        self._acquire_requests = {}
         self._renew_keys = {}
+        self._renew_requests = {}
         self._revoke_keys = {}
 
     @staticmethod
@@ -32,6 +34,8 @@ class FakeLinearizableAuthority:
         idem = (key, request.idempotency_key)
         with self._lock:
             if idem in self._acquire_keys:
+                if self._acquire_requests[idem] != request:
+                    raise FencingAuthorityError("idempotency key reused with different request")
                 return self._acquire_keys[idem]
             state = self._states.get(key, {
                 "token": 0, "epoch": 0, "generation": 0,
@@ -56,6 +60,7 @@ class FakeLinearizableAuthority:
                          grant=grant, revoked=False)
             self._states[key] = state
             self._acquire_keys[idem] = grant
+            self._acquire_requests[idem] = request
             return grant
 
     def renew_lease(self, grant, *, idempotency_key, ttl_seconds):
@@ -68,6 +73,8 @@ class FakeLinearizableAuthority:
         idem = (key, grant.lease_id, idempotency_key)
         with self._lock:
             if idem in self._renew_keys:
+                if self._renew_requests[idem] != ttl_seconds:
+                    raise FencingAuthorityError("renew idempotency key reused with different TTL")
                 return self._renew_keys[idem]
             validation = self.validate_lease(grant)
             if not validation.is_current:
@@ -76,6 +83,7 @@ class FakeLinearizableAuthority:
                               proof=f"test-renew-proof-{grant.lease_id}-{idempotency_key}")
             self._states[key]["grant"] = renewed
             self._renew_keys[idem] = renewed
+            self._renew_requests[idem] = ttl_seconds
             return renewed
 
     def validate_lease(self, grant):
@@ -262,6 +270,29 @@ def test_concurrent_acquire_has_one_winner_per_active_scope():
         thread.join()
     assert sum(kind == "ok" for kind, _ in outcomes) == 1
     assert sum(kind == "blocked" for kind, _ in outcomes) == 1
+
+
+def test_acquire_idempotency_key_cannot_be_reused_for_different_request():
+    authority = FakeLinearizableAuthority()
+    authority.acquire_lease(request())
+    with pytest.raises(FencingAuthorityError, match="different request"):
+        authority.acquire_lease(request(owner="different-owner"))
+
+
+def test_renew_idempotency_key_cannot_be_reused_for_different_ttl():
+    authority = FakeLinearizableAuthority()
+    grant = authority.acquire_lease(request())
+    authority.renew_lease(grant, idempotency_key="renew-same", ttl_seconds=30)
+    with pytest.raises(FencingAuthorityError, match="different TTL"):
+        authority.renew_lease(grant, idempotency_key="renew-same", ttl_seconds=60)
+
+
+def test_validation_rejects_authority_counter_rollback():
+    authority = FakeLinearizableAuthority()
+    grant = authority.acquire_lease(request())
+    valid = authority.validate_lease(grant)
+    with pytest.raises(FencingAuthorityError, match="rolled back"):
+        validate_lease_validation(replace(valid, current_fencing_token=0), grant)
 
 
 @pytest.mark.parametrize("bad", [0, -1, True, 1.5, "5", None])
