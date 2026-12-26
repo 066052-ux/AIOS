@@ -343,11 +343,13 @@ def _real_genesis_fixture():
         trust_policy_signing_digest,
     )
     from kee.trust_authority_bundle import (
-        TRUST_BUNDLE_PROTOCOL, trust_state_bundle_signing_digest,
+        TRUST_BUNDLE_PROTOCOL, trust_state_bundle_digest,
+        trust_state_bundle_signing_digest,
     )
     from kee.trust_chain import (
         ARCA_AUTHORIZATION_PROTOCOL, ARCA_AUTHORIZATION_SIGNATURE_DOMAIN,
         ARCA_PUBLICATION_EVIDENCE_PROTOCOL, arca_publication_evidence_digest,
+        transparency_log_key_registry_digest,
     )
     from kee.approver_root_adapter import (
         APPROVER_ROOT_EVIDENCE_PROTOCOL, APPROVER_ROOT_PROFILE,
