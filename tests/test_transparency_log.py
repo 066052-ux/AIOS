@@ -45,6 +45,49 @@ def test_inclusion_proof_two_leaf_tree():
     assert not verify_inclusion_proof(first, 0, 2, [], root)
 
 
+def _tree_hash(leaves):
+    if not leaves:
+        return sha256(b"").digest()
+    if len(leaves) == 1:
+        return leaves[0]
+    split = 1 << ((len(leaves) - 1).bit_length() - 1)
+    return node(_tree_hash(leaves[:split]), _tree_hash(leaves[split:]))
+
+
+def _consistency_subproof(old_size, leaves, complete):
+    size = len(leaves)
+    if old_size == size:
+        return [] if complete else [_tree_hash(leaves)]
+    split = 1 << ((size - 1).bit_length() - 1)
+    if old_size <= split:
+        return (_consistency_subproof(old_size, leaves[:split], complete)
+                + [_tree_hash(leaves[split:])])
+    return (_consistency_subproof(old_size - split, leaves[split:], False)
+            + [_tree_hash(leaves[:split])])
+
+
+def _consistency_proof(old_size, leaves):
+    return _consistency_subproof(old_size, leaves, True)
+
+
+def test_consistency_proof_rfc6962_shapes_across_odd_and_power_of_two_sizes():
+    leaves = [sha256(f"leaf-{i}".encode()).digest() for i in range(12)]
+    for new_size in range(2, len(leaves) + 1):
+        for old_size in range(1, new_size):
+            proof = _consistency_proof(old_size, leaves[:new_size])
+            assert verify_consistency_proof(
+                old_size, new_size,
+                _tree_hash(leaves[:old_size]).hex(),
+                _tree_hash(leaves[:new_size]).hex(),
+                [item.hex() for item in proof],
+            ), (old_size, new_size)
+
+
+def test_consistency_proof_rejects_non_sequence_even_for_empty_tree():
+    with pytest.raises(TransparencyLogError, match="sequence"):
+        verify_consistency_proof(0, 3, "0" * 64, "1" * 64, "")
+
+
 def test_consistency_proof_growth_and_rollback_detection():
     old = b"\x11" * 32
     added = b"\x22" * 32
@@ -97,6 +140,23 @@ def test_signed_publication_receipt_verifies_identity_binding_and_inclusion():
             receipt, trusted_log_keys={"log-prod": {}},
             expected_log_id="log-prod", expected_manifest_sha256="c" * 64,
             expected_epoch=7,
+        )
+
+
+def test_receipt_timestamp_must_be_parseable_utc():
+    receipt, _ = signed_receipt()
+    receipt["issued_at"] = "not-a-timestampZ"
+    with pytest.raises(TransparencyLogError, match="ISO-8601"):
+        publication_receipt_digest(receipt)
+
+
+def test_receipt_expected_binding_inputs_are_validated():
+    receipt, public = signed_receipt()
+    trusted = {"log-prod": {"log-key-v1": public}}
+    with pytest.raises(TransparencyLogError, match="expected_manifest"):
+        verify_publication_receipt(
+            receipt, trusted_log_keys=trusted, expected_log_id="log-prod",
+            expected_manifest_sha256="NOT-A-DIGEST", expected_epoch=7,
         )
 
 
