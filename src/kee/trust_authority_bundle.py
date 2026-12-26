@@ -240,6 +240,7 @@ class VerifiedTrustStateBundle:
     policy_sha256: str
     log_key_registry_sha256: str
     arca_id: str
+    arca_key_id: str
     arca_epoch: int
     arca_manifest_sha256: str
     issued_at: str
@@ -317,7 +318,8 @@ def verify_trust_state_bundle(
         policy_id=value["policy_id"], policy_sequence=value["policy_sequence"],
         policy_sha256=value["policy_sha256"],
         log_key_registry_sha256=value["log_key_registry_sha256"],
-        arca_id=value["arca_id"], arca_epoch=value["arca_epoch"],
+        arca_id=value["arca_id"], arca_key_id=value["arca_key_id"],
+        arca_epoch=value["arca_epoch"],
         arca_manifest_sha256=value["arca_manifest_sha256"],
         issued_at=value["issued_at"], expires_at=value["expires_at"],
         scope_id=value["scope"]["scope_id"],
