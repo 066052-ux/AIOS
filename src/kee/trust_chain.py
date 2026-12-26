@@ -16,6 +16,11 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from kee.anchor_protocol import canonical_json, strict_json_loads, AnchorProtocolError
+from kee.trust_authority_bundle import (
+    VerifiedTrustStateBundle,
+    parse_trust_state_bundle,
+    verify_trust_state_bundle,
+)
 
 ITA_AUTHORIZATION_PROTOCOL = "kee.trust.ita.authority_authorization.v1"
 ROOT_OF_ROOTS_DOMAIN = b"KEE:TRUST:ROOT_OF_ROOTS:V1\0"
@@ -260,10 +265,68 @@ def verify_ita_authority_authorization(
     )
 
 
+
+@dataclass(frozen=True, slots=True)
+class VerifiedTrustChainBootstrap:
+    """Root-anchored ITA authorization plus its authenticated trust bundle."""
+
+    authority: VerifiedITAAuthority
+    bundle: VerifiedTrustStateBundle
+
+
+def verify_root_anchored_trust_bundle(
+    bundle_bytes: bytes | str,
+    bundle_signature: str,
+    authorization: Mapping[str, object] | bytes | str,
+    authorization_signatures: Sequence[Mapping[str, object]],
+    *,
+    trust_anchor: RootOfRootsTrustAnchor,
+    expected_ita_id: str,
+    expected_authority_key_id: str,
+    required_scope_id: str,
+    verification_time: str,
+    previous_bundle_generation: int = 0,
+    previous_bundle_sha256: str | None = None,
+) -> VerifiedTrustChainBootstrap:
+    """Authenticate the ITA key from the pinned root, then verify its bundle.
+
+    Bundle and authorization must be canonical signed payloads. The caller
+    supplies the Root-of-Roots anchor and previous bundle high-water out of band.
+    This does not verify Root-of-Roots rotations or later trust layers.
+    """
+    authority = verify_ita_authority_authorization(
+        authorization,
+        authorization_signatures,
+        trust_anchor=trust_anchor,
+        expected_ita_id=expected_ita_id,
+        expected_authority_key_id=expected_authority_key_id,
+        required_scope_id=required_scope_id,
+        verification_time=verification_time,
+    )
+    bundle = parse_trust_state_bundle(bundle_bytes)
+    if bundle["root_of_roots_generation"] != trust_anchor.generation:
+        raise TrustChainError("bundle Root-of-Roots generation mismatch")
+    if bundle["root_of_roots_sha256"] != trust_anchor.pinned_sha256:
+        raise TrustChainError("bundle Root-of-Roots digest mismatch")
+    if bundle["scope"]["scope_id"] != authority.scope_id:
+        raise TrustChainError("bundle scope does not match ITA authorization scope")
+    verified_bundle = verify_trust_state_bundle(
+        bundle,
+        bundle_signature,
+        expected_ita_id=authority.ita_id,
+        expected_authority_key_id=authority.authority_key_id,
+        pinned_authority_public_key=authority.public_key,
+        previous_generation=previous_bundle_generation,
+        previous_bundle_sha256=previous_bundle_sha256,
+        verification_time=verification_time,
+    )
+    return VerifiedTrustChainBootstrap(authority=authority, bundle=verified_bundle)
+
+
 __all__ = [
     "ITA_AUTHORIZATION_PROTOCOL", "RootOfRootsTrustAnchor",
-    "VerifiedITAAuthority", "TrustChainError", "root_of_roots_digest",
+    "VerifiedITAAuthority", "VerifiedTrustChainBootstrap", "TrustChainError", "root_of_roots_digest",
     "validate_ita_authorization", "ita_authorization_digest",
     "ita_authorization_signing_digest", "parse_ita_authorization",
-    "verify_ita_authority_authorization",
+    "verify_ita_authority_authorization", "verify_root_anchored_trust_bundle",
 ]
