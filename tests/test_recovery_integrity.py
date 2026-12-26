@@ -51,7 +51,7 @@ def kwargs():
       required_replica_ids=["r1"],replica_evidence=[replica],
       expected_shard_ids=["shard-1"],shard_evidence=[shard],
       audit_evidence={"chain":"proof"},
-      recovery_receipt={"status":"completed","post_state_digest":signed["manifest_sha256"]},
+      recovery_receipt={"status":"completed","checkpoint_manifest_sha256":signed["manifest_sha256"],"post_state_digest":"9"*64},
       rto_seconds=30,rpo_seconds=5,rto_target_seconds=60,rpo_target_seconds=10,
       minimum_replica_quorum=1)
 
