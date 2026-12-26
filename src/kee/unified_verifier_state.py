@@ -166,6 +166,44 @@ class UnifiedVerifierStateStore:
         return VerifierStateHead(*row)
 
     @staticmethod
+    def _record_from_history_row(row: tuple[object, ...]) -> VerifierStateRecord:
+        (domain, subject_id, sequence, object_hash, evidence_hash, predecessor_hash,
+         scope, object_raw, evidence_raw, profile, accepted_at) = row
+        candidate = VerifierStateCandidate(
+            domain=domain, subject_id=subject_id, sequence=sequence,
+            predecessor_sha256=predecessor_hash, scope=scope,
+            canonical_object=bytes(object_raw), canonical_evidence=bytes(evidence_raw),
+            verification_profile=profile,
+        )
+        if candidate.object_sha256 != object_hash or candidate.evidence_sha256 != evidence_hash:
+            raise UnifiedVerifierStateError("persisted state record digest mismatch")
+        return VerifierStateRecord(candidate=candidate, accepted_at=accepted_at)
+
+    @classmethod
+    def _load_current_records(cls, db: sqlite3.Connection) -> dict[tuple[str, str], VerifierStateRecord]:
+        rows = db.execute(
+            "SELECT domain, subject_id, sequence, object_sha256, evidence_sha256, "
+            "predecessor_sha256, scope, canonical_object, canonical_evidence, "
+            "verification_profile, accepted_at FROM verifier_state_history "
+            "ORDER BY domain, subject_id, sequence"
+        ).fetchall()
+        records: dict[tuple[str, str], VerifierStateRecord] = {}
+        for row in rows:
+            records[(row[0], row[1])] = cls._record_from_history_row(row)
+        return records
+
+    @classmethod
+    def _load_record_at(cls, db: sqlite3.Connection, key: tuple[str, str], sequence: int) -> VerifierStateRecord | None:
+        row = db.execute(
+            "SELECT domain, subject_id, sequence, object_sha256, evidence_sha256, "
+            "predecessor_sha256, scope, canonical_object, canonical_evidence, "
+            "verification_profile, accepted_at FROM verifier_state_history "
+            "WHERE domain=? AND subject_id=? AND sequence=?",
+            (key[0], key[1], sequence),
+        ).fetchone()
+        return cls._record_from_history_row(row) if row is not None else None
+
+    @staticmethod
     def _validate_persisted_state(db: sqlite3.Connection) -> None:
         """Fail closed if persisted history, digests, links or heads disagree."""
         history_rows = db.execute(
@@ -369,16 +407,31 @@ class UnifiedVerifierStateStore:
                                 raise UnifiedVerifierStateError(
                                     "persisted retry predecessor snapshot is invalid"
                                 ) from exc
+                    retry_records = dict(current_records)
+                    for item, _current, _previous_json in retry_items:
+                        key = (item.domain, item.subject_id)
+                        if item.sequence == 1:
+                            retry_records.pop(key, None)
+                        else:
+                            previous_record = self._load_record_at(db, key, item.sequence - 1)
+                            if previous_record is None:
+                                raise UnifiedVerifierStateError(
+                                    "retry predecessor record is missing from persisted history"
+                                )
+                            retry_records[key] = previous_record
                     retry_context = VerifierValidationContext(
-                        heads=MappingProxyType(retry_heads), batch=batch
+                        heads=MappingProxyType(retry_heads), batch=batch,
+                        records=MappingProxyType(retry_records),
                     )
                     for item, _current, _previous_json in retry_items:
                         validators[item.domain](item, retry_context)
                     db.commit()
                     return tuple(heads[(item.domain, item.subject_id)] for item in batch)
 
+                current_records = self._load_current_records(db)
                 context = VerifierValidationContext(
-                    heads=MappingProxyType(dict(heads)), batch=batch
+                    heads=MappingProxyType(dict(heads)), batch=batch,
+                    records=MappingProxyType(dict(current_records)),
                 )
                 for item, current, previous_json in new_items:
                     validators[item.domain](item, context)
@@ -424,6 +477,7 @@ class UnifiedVerifierStateStore:
 
 __all__ = [
     "STATE_DOMAINS", "UnifiedVerifierStateError", "UnifiedVerifierStateConflict",
-    "VerifierStateHead", "VerifierStateCandidate", "VerifierValidationContext",
+    "VerifierStateHead", "VerifierStateCandidate", "VerifierStateRecord",
+    "VerifierValidationContext",
     "UnifiedVerifierStateStore",
 ]
