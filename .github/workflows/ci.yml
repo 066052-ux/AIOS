@@ -52,4 +52,4 @@ jobs:
       - run: python -m pip install --upgrade pip
       - run: python -m pip install -e ".[dev]"
       - run: pytest -q
-# M052 F7D approver root rotation validation
+# M052 F7D approver root rotation validation (post-fix)
