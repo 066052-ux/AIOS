@@ -1321,6 +1321,7 @@ __all__ = [
     "ARCA_AUTHORIZATION_PROTOCOL", "ARCA_PUBLICATION_EVIDENCE_PROTOCOL",
     "ARCA_PUBLICATION_EVIDENCE_V2_PROTOCOL", "ARCA_RETENTION_ATTESTATION_PROTOCOL",
     "VerifiedARCAAuthority", "VerifiedARCAEvidence", "VerifiedRetentionAttestation",
+    "VerifiedBundleRevocationStatus", "enforce_bundle_revocations",
     "verify_arca_authority_authorization", "arca_publication_evidence_digest",
     "arca_receipt_object_digest", "retention_attestation_signing_digest",
     "verify_arca_evidence_for_policy",
