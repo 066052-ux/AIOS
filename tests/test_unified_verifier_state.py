@@ -160,3 +160,99 @@ def test_restart_preserves_heads_and_history(tmp_path):
     reopened = UnifiedVerifierStateStore(path)
     assert reopened.get(item.domain, item.subject_id).object_sha256 == item.object_sha256
     assert len(reopened.history(item.domain, item.subject_id)) == 1
+
+
+
+def test_mixed_retry_and_new_batch_is_rejected_before_callbacks(tmp_path):
+    store = UnifiedVerifierStateStore(tmp_path / "state.db")
+    first = candidate("root_of_roots")
+    store.accept_batch([first], validators=validators(), verification_time=NOW)
+    second = candidate("ita_authorization")
+    calls = []
+    checks = {domain: (lambda item, context: calls.append(item.domain)) for domain in STATE_DOMAINS}
+    with pytest.raises(UnifiedVerifierStateConflict, match="mixed retry"):
+        store.accept_batch([first, second], validators=checks, verification_time=NOW)
+    assert calls == []
+    assert store.get("root_of_roots", "primary").sequence == 1
+    assert store.get("ita_authorization", "primary") is None
+
+
+def test_multi_domain_retry_uses_one_coherent_predecessor_snapshot(tmp_path):
+    store = UnifiedVerifierStateStore(tmp_path / "state.db")
+    batch1 = [candidate(domain) for domain in sorted(STATE_DOMAINS)]
+    store.accept_batch(batch1, validators=validators(), verification_time=NOW)
+    batch2 = [
+        candidate(item.domain, sequence=2, previous=item.object_sha256, value="two")
+        for item in batch1
+    ]
+    store.accept_batch(batch2, validators=validators(), verification_time=NOW)
+    observed = []
+    checks = {
+        domain: (lambda item, context: observed.append(
+            (item.domain, frozenset((d, h.sequence) for (d, _s), h in context.heads.items()))
+        ))
+        for domain in STATE_DOMAINS
+    }
+    store.accept_batch(batch2, validators=checks, verification_time="2026-12-26T13:00:00Z")
+    assert len(observed) == 6
+    assert len({snapshot for _domain, snapshot in observed}) == 1
+    assert {sequence for _domain, sequence in observed[0][1]} == {1}
+
+
+def test_persisted_object_tampering_fails_closed_before_callback(tmp_path):
+    import sqlite3
+    path = tmp_path / "state.db"
+    store = UnifiedVerifierStateStore(path)
+    item = candidate("root_of_roots")
+    store.accept_batch([item], validators=validators(), verification_time=NOW)
+    with sqlite3.connect(path) as db:
+        db.execute(
+            "UPDATE verifier_state_history SET canonical_object=? WHERE domain=? AND subject_id=?",
+            (canonical_json({"tampered": True}), item.domain, item.subject_id),
+        )
+        db.commit()
+    calls = []
+    checks = {domain: (lambda candidate, context: calls.append(candidate.domain)) for domain in STATE_DOMAINS}
+    with pytest.raises(UnifiedVerifierStateError, match="digest mismatch"):
+        store.accept_batch(
+            [candidate("ita_authorization")], validators=checks, verification_time=NOW
+        )
+    assert calls == []
+
+
+def test_persisted_head_history_mismatch_fails_closed(tmp_path):
+    import sqlite3
+    path = tmp_path / "state.db"
+    store = UnifiedVerifierStateStore(path)
+    item = candidate("root_of_roots")
+    store.accept_batch([item], validators=validators(), verification_time=NOW)
+    with sqlite3.connect(path) as db:
+        db.execute(
+            "UPDATE verifier_state_heads SET sequence=2 WHERE domain=? AND subject_id=?",
+            (item.domain, item.subject_id),
+        )
+        db.commit()
+    with pytest.raises(UnifiedVerifierStateError, match="head does not match"):
+        store.accept_batch(
+            [candidate("ita_authorization")], validators=validators(), verification_time=NOW
+        )
+
+
+def test_persisted_history_gap_fails_closed(tmp_path):
+    import sqlite3
+    path = tmp_path / "state.db"
+    store = UnifiedVerifierStateStore(path)
+    first = candidate("root_of_roots")
+    store.accept_batch([first], validators=validators(), verification_time=NOW)
+    second = candidate("root_of_roots", sequence=2, previous=first.object_sha256, value="two")
+    store.accept_batch([second], validators=validators(), verification_time=NOW)
+    with sqlite3.connect(path) as db:
+        db.execute(
+            "DELETE FROM verifier_state_history WHERE domain=? AND subject_id=? AND sequence=1",
+            (first.domain, first.subject_id),
+        )
+        db.commit()
+    with pytest.raises(UnifiedVerifierStateError, match="sequence is discontinuous"):
+        store.accept_batch(
+            [candidate("ita_authorization")], validators=validators(), verification_time=NOW
+        )
