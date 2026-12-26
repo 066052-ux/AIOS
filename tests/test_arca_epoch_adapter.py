@@ -304,3 +304,470 @@ def test_composes_verified_dependencies_and_accepts_exact_tree_head(monkeypatch)
     )
     assert result.object_sha256 == arca_candidate.object_sha256
     assert result.domain == "arca_epoch"
+
+
+def _crypto_key(seed):
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    private = Ed25519PrivateKey.from_private_bytes(bytes([seed]) * 32)
+    public = private.public_key().public_bytes(
+        encoding=serialization.Encoding.Raw,
+        format=serialization.PublicFormat.Raw,
+    )
+    return private, public
+
+
+def _real_genesis_fixture():
+    from hashlib import sha256
+    from types import MappingProxyType
+
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    from kee.anti_rollback import create_manifest, manifest_digest
+    from kee.approver_root_rotation import approver_root_digest, approver_root_signing_digest
+    from kee.ita_authorization_adapter import (
+        ITA_AUTHORIZATION_EVIDENCE_PROTOCOL,
+        ITA_AUTHORIZATION_PROFILE,
+    )
+    from kee.root_of_roots_rotation import (
+        ROOT_OF_ROOTS_ROTATION_PROTOCOL,
+        root_of_roots_keyset_digest,
+        root_of_roots_signing_digest,
+    )
+    from kee.transparency_log import (
+        RECEIPT_PROTOCOL, log_leaf_hash, publication_receipt_digest,
+    )
+    from kee.transparency_trust_policy import (
+        TRUST_POLICY_PROTOCOL, trust_policy_digest,
+        trust_policy_signing_digest,
+    )
+    from kee.trust_authority_bundle import (
+        TRUST_BUNDLE_PROTOCOL, trust_state_bundle_signing_digest,
+    )
+    from kee.trust_chain import (
+        ARCA_AUTHORIZATION_PROTOCOL, ARCA_AUTHORIZATION_SIGNATURE_DOMAIN,
+        ARCA_PUBLICATION_EVIDENCE_PROTOCOL, arca_publication_evidence_digest,
+    )
+    from kee.approver_root_adapter import (
+        APPROVER_ROOT_EVIDENCE_PROTOCOL, APPROVER_ROOT_PROFILE,
+    )
+    from kee.trust_policy_adapter import TRUST_POLICY_EVIDENCE_PROTOCOL, TRUST_POLICY_PROFILE
+    from kee.transparency_tree_head_adapter import (
+        TREE_HEAD_EVIDENCE_PROTOCOL, TREE_HEAD_PROFILE, TREE_HEAD_PROTOCOL,
+        tree_head_receipt_digest,
+    )
+    from kee.unified_verifier_state import VerifierStateRecord
+
+    # Root-of-Roots accepted record and v2 ITA authorization.
+    genesis_root_private, genesis_root_public = _crypto_key(0x41)
+    genesis_root_private_b, genesis_root_public_b = _crypto_key(0x42)
+    active_root_private, active_root_public = _crypto_key(0x51)
+    active_root_private_b, active_root_public_b = _crypto_key(0x52)
+    ita_private, ita_public = _crypto_key(0x53)
+    genesis_root_keys = {
+        "genesis-a": genesis_root_public,
+        "genesis-b": genesis_root_public_b,
+    }
+    active_root_keys = {
+        "ita-root-a": active_root_public,
+        "ita-root-b": active_root_public_b,
+    }
+    root_transition = {
+        "protocol": ROOT_OF_ROOTS_ROTATION_PROTOCOL,
+        "root_id": "root-prod",
+        "sequence": 1,
+        "previous_transition_sha256": None,
+        "issued_at": "2026-12-26T09:00:00Z",
+        "expires_at": "2027-01-26T00:00:00Z",
+        "old_root_sha256": root_of_roots_keyset_digest(genesis_root_keys),
+        "new_root_threshold": 2,
+        "new_signers": [
+            {"root_signer_id": name, "public_key": public.hex()}
+            for name, public in sorted(active_root_keys.items())
+        ],
+    }
+    root_digest = root_of_roots_signing_digest(root_transition)
+    root_signatures = [
+        {"role": "old", "root_signer_id": "genesis-a",
+         "signature": genesis_root_private.sign(root_digest).hex()},
+        {"role": "old", "root_signer_id": "genesis-b",
+         "signature": genesis_root_private_b.sign(root_digest).hex()},
+        {"role": "new", "root_signer_id": "ita-root-a",
+         "signature": active_root_private.sign(root_digest).hex()},
+        {"role": "new", "root_signer_id": "ita-root-b",
+         "signature": active_root_private_b.sign(root_digest).hex()},
+    ]
+    root_candidate = VerifierStateCandidate(
+        domain="root_of_roots", subject_id="root-prod", sequence=1,
+        predecessor_sha256=None, scope="global",
+        canonical_object=canonical_json(root_transition),
+        canonical_evidence=canonical_json({
+            "protocol": "kee.trust.root_of_roots.evidence.v1",
+            "signatures": root_signatures, "history": [],
+        }),
+        verification_profile="root-of-roots-v1",
+    )
+    root_record_value = VerifierStateRecord(root_candidate, "2026-12-26T09:30:00Z")
+
+    authorization = {
+        "protocol": "kee.trust.ita.authorization.v2",
+        "ita_id": "ita-prod",
+        "authority_key_id": "ita-key-v1",
+        "public_key": ita_public.hex(),
+        "not_before": "2026-01-01T00:00:00Z",
+        "not_after": "2027-01-01T00:00:00Z",
+        "revoked_at": None,
+        "scope_id": "production",
+        "root_generation": 2,
+        "root_sha256": root_of_roots_keyset_digest(active_root_keys),
+        "authorization_generation": 1,
+        "previous_authorization_sha256": None,
+    }
+    from kee.trust_chain import ita_authorization_signing_digest
+    auth_digest = ita_authorization_signing_digest(authorization)
+    ita_signatures = [
+        {"root_signer_id": "ita-root-a", "signature": active_root_private.sign(auth_digest).hex()},
+        {"root_signer_id": "ita-root-b", "signature": active_root_private_b.sign(auth_digest).hex()},
+    ]
+    ita_candidate = VerifierStateCandidate(
+        domain="ita_authorization", subject_id="ita-prod", sequence=1,
+        predecessor_sha256=None, scope="production",
+        canonical_object=canonical_json(authorization),
+        canonical_evidence=canonical_json({
+            "protocol": ITA_AUTHORIZATION_EVIDENCE_PROTOCOL,
+            "signatures": ita_signatures,
+        }),
+        verification_profile=ITA_AUTHORIZATION_PROFILE,
+    )
+    ita_record_value = VerifierStateRecord(ita_candidate, "2026-12-26T09:45:00Z")
+    ita_inputs = {
+        "ita_id": "ita-prod",
+        "authority_key_id": "ita-key-v1",
+        "scope_id": "production",
+        "root_of_roots_trust_inputs": {
+            "root_id": "root-prod",
+            "scope": "global",
+            "initial_signer_keys": genesis_root_keys,
+            "initial_root_threshold": 2,
+            "initial_generation": 1,
+            "minimum_threshold": 2,
+        },
+    }
+
+    # Accepted Approver Root and signed Trust Policy.
+    approver_genesis = {f"g-{i}": _crypto_key(seed)[1] for i, seed in enumerate((0x11, 0x12, 0x13))}
+    approver_genesis_private = {f"g-{i}": _crypto_key(seed)[0] for i, seed in enumerate((0x11, 0x12, 0x13))}
+    approver_current = {f"c-{i}": _crypto_key(seed)[1] for i, seed in enumerate((0x21, 0x22, 0x23))}
+    approver_current_private = {f"c-{i}": _crypto_key(seed)[0] for i, seed in enumerate((0x21, 0x22, 0x23))}
+    root_transition_value = {
+        "protocol": "kee.trust.approver_root.rotation.v1",
+        "policy_id": "policy-prod",
+        "sequence": 1,
+        "previous_transition_sha256": None,
+        "issued_at": "2026-12-26T09:00:00Z",
+        "expires_at": "2027-01-26T00:00:00Z",
+        "old_root_sha256": approver_root_digest(approver_genesis),
+        "new_root_threshold": 2,
+        "new_approvers": [
+            {"approver_id": name, "public_key": public.hex()}
+            for name, public in sorted(approver_current.items())
+        ],
+    }
+    from kee.approver_root_rotation import APPROVER_ROOT_ROTATION_PROTOCOL
+    root_transition_value["protocol"] = APPROVER_ROOT_ROTATION_PROTOCOL
+    root_signing = approver_root_signing_digest(root_transition_value)
+    root_rotation_signatures = (
+        [{"role": "old", "approver_id": name,
+          "signature": approver_genesis_private[name].sign(root_signing).hex()}
+         for name in sorted(approver_genesis_private)[:2]]
+        + [{"role": "new", "approver_id": name,
+            "signature": approver_current_private[name].sign(root_signing).hex()}
+           for name in sorted(approver_current_private)[:2]]
+    )
+    approver_candidate = VerifierStateCandidate(
+        domain="approver_root", subject_id="policy-prod", sequence=1,
+        predecessor_sha256=None, scope="production",
+        canonical_object=canonical_json(root_transition_value),
+        canonical_evidence=canonical_json({
+            "protocol": APPROVER_ROOT_EVIDENCE_PROTOCOL,
+            "signatures": root_rotation_signatures, "history": [],
+        }),
+        verification_profile=APPROVER_ROOT_PROFILE,
+    )
+    approver_record_value = VerifierStateRecord(approver_candidate, "2026-12-26T09:30:00Z")
+    approver_pins = {
+        "policy_id": "policy-prod",
+        "initial_approver_keys": approver_genesis,
+        "initial_root_threshold": 2,
+        "initial_generation": 1,
+        "minimum_threshold": 2,
+    }
+
+    log_private, log_public = _crypto_key(0x01)
+    arca_private, arca_public = _crypto_key(0x72)
+    policy = {
+        "protocol": TRUST_POLICY_PROTOCOL,
+        "policy_id": "policy-prod",
+        "sequence": 1,
+        "previous_policy_sha256": None,
+        "issued_at": "2026-12-26T10:00:00Z",
+        "expires_at": "2027-01-26T00:00:00Z",
+        "approver_threshold": 2,
+        "log_keys": [{
+            "log_id": "log-prod", "key_id": "log-key-1",
+            "public_key": log_public.hex(),
+            "not_before": "2026-01-01T00:00:00Z",
+            "not_after": "2027-01-01T00:00:00Z",
+            "revoked_at": None,
+        }],
+    }
+    policy_signing = trust_policy_signing_digest(policy)
+    policy_signatures = [
+        {"approver_id": name,
+         "signature": approver_current_private[name].sign(policy_signing).hex()}
+        for name in sorted(approver_current_private)[:2]
+    ]
+    approver_sha = approver_root_digest(approver_current)
+    policy_evidence = {
+        "protocol": TRUST_POLICY_EVIDENCE_PROTOCOL,
+        "signatures": policy_signatures,
+        "history": [],
+        "approver_root_generation": 2,
+        "approver_root_sha256": approver_sha,
+    }
+    policy_candidate = VerifierStateCandidate(
+        domain="trust_policy", subject_id="policy-prod", sequence=1,
+        predecessor_sha256=None, scope="production",
+        canonical_object=canonical_json(policy),
+        canonical_evidence=canonical_json(policy_evidence),
+        verification_profile=TRUST_POLICY_PROFILE,
+    )
+    policy_record_value = VerifierStateRecord(policy_candidate, "2026-12-26T10:30:00Z")
+    policy_inputs = {
+        "policy_id": "policy-prod",
+        "scope": "production",
+        "minimum_policy_approver_threshold": 2,
+        "approver_root": approver_pins,
+    }
+
+    # ARCA Manifest, snapshot, receipt and ARCA authorization.
+    scope = {
+        "scope_id": "production",
+        "complete": True,
+        "tenant_streams": [{"tenant_ref": "tenant-a", "stream_ref": "stream-a"}],
+    }
+    entries = [{
+        "tenant_ref": "tenant-a",
+        "stream_ref": "stream-a",
+        "anchor_sequence": 1,
+        "witness_sequence": 1,
+        "checkpoint_sha256": "aa" * 32,
+        "anchor_receipt_sha256": "bb" * 32,
+        "witness_record_sha256": "cc" * 32,
+        "peer_head_sequence": 1,
+        "peer_head_sha256": "dd" * 32,
+        "quorum_verified": True,
+        "unresolved_conflict_count": 0,
+        "conflict_set_sha256": None,
+        "observation_generation": 1,
+        "observation_ledger_sha256": "ee" * 32,
+        "last_reconciliation_epoch": 1,
+    }]
+    manifest = create_manifest(
+        checkpoint_authority_id="arca-prod",
+        authority_key_id="arca-key-v1",
+        epoch=1,
+        previous_manifest_sha256=None,
+        created_at="2026-12-26T11:00:00Z",
+        policy_id="policy-prod",
+        scope=scope,
+        entries=entries,
+        witness_membership_digest="f1" * 32,
+        verifier_set_digest="f2" * 32,
+        software_protocol_versions={"kee": "m052-f7d-v1"},
+    )
+    manifest_sha = manifest_digest(manifest)
+    signed_manifest = {
+        "manifest": manifest,
+        "signature_hex": arca_private.sign(bytes.fromhex(manifest_sha)).hex(),
+        "manifest_sha256": manifest_sha,
+    }
+    leaf = {
+        "protocol": RECEIPT_PROTOCOL,
+        "log_id": "log-prod",
+        "manifest_sha256": manifest_sha,
+        "epoch": 1,
+    }
+    receipt = {
+        "protocol": RECEIPT_PROTOCOL,
+        "log_id": "log-prod",
+        "manifest_sha256": manifest_sha,
+        "epoch": 1,
+        "leaf_index": 0,
+        "tree_size": 1,
+        "tree_root_sha256": log_leaf_hash(leaf).hex(),
+        "issued_at": "2026-12-26T11:05:00Z",
+        "log_key_id": "log-key-1",
+        "inclusion_proof": [],
+        "signature": "00" * 64,
+    }
+    receipt["signature"] = log_private.sign(publication_receipt_digest(receipt)).hex()
+    publication = {
+        "protocol": ARCA_PUBLICATION_EVIDENCE_PROTOCOL,
+        "receipt": receipt,
+        "consistency_proof": [],
+    }
+    publication_sha = arca_publication_evidence_digest(publication)
+
+    arca_authorization = {
+        "protocol": ARCA_AUTHORIZATION_PROTOCOL,
+        "ita_id": "ita-prod",
+        "authority_key_id": "ita-key-v1",
+        "arca_id": "arca-prod",
+        "arca_key_id": "arca-key-v1",
+        "public_key": arca_public.hex(),
+        "policy_id": "policy-prod",
+        "scope_id": "production",
+        "not_before": "2026-01-01T00:00:00Z",
+        "not_after": "2027-01-01T00:00:00Z",
+        "revoked_at": None,
+    }
+    arca_auth_signature = ita_private.sign(
+        sha256(ARCA_AUTHORIZATION_SIGNATURE_DOMAIN + canonical_json(arca_authorization)).digest()
+    ).hex()
+
+    # Bundle commits to the active roots, policy and ARCA epoch.
+    from kee.trust_authority_bundle import TRUST_BUNDLE_PROTOCOL
+    bundle = {
+        "protocol": TRUST_BUNDLE_PROTOCOL,
+        "schema_version": 1,
+        "ita_id": "ita-prod",
+        "authority_key_id": "ita-key-v1",
+        "generation": 1,
+        "previous_bundle_sha256": None,
+        "root_of_roots_generation": 2,
+        "root_of_roots_sha256": root_of_roots_keyset_digest(active_root_keys),
+        "approver_root_generation": 2,
+        "approver_root_sha256": approver_sha,
+        "policy_id": "policy-prod",
+        "policy_sequence": 1,
+        "policy_sha256": trust_policy_digest(policy),
+        "log_key_registry_sha256": transparency_log_key_registry_digest(policy),
+        "arca_id": "arca-prod",
+        "arca_key_id": "arca-key-v1",
+        "arca_epoch": 1,
+        "arca_manifest_sha256": manifest_sha,
+        "arca_publication_evidence_sha256": publication_sha,
+        "issued_at": "2026-12-26T11:00:00Z",
+        "expires_at": "2027-01-26T00:00:00Z",
+        "scope": scope,
+        "algorithms": {
+            "digest": "SHA-256",
+            "signature": "Ed25519",
+            "canonicalization": "kee-canonical-json-v1",
+        },
+        "revocations": [],
+        "audit_change_sha256": "77" * 32,
+    }
+    bundle_signature = ita_private.sign(trust_state_bundle_signing_digest(bundle)).hex()
+
+    tree_object = {
+        "protocol": TREE_HEAD_PROTOCOL,
+        "log_id": "log-prod",
+        "sequence": 1,
+        "previous_tree_head_sha256": None,
+        "tree_size": 1,
+        "tree_root_sha256": receipt["tree_root_sha256"],
+        "log_key_id": "log-key-1",
+        "manifest_epoch": 1,
+        "manifest_sha256": manifest_sha,
+        "receipt_sha256": tree_head_receipt_digest(receipt),
+        "policy_id": "policy-prod",
+        "policy_sha256": trust_policy_digest(policy),
+        "scope": "production",
+    }
+    tree_candidate_value = VerifierStateCandidate(
+        domain="transparency_tree_head", subject_id="log-prod", sequence=1,
+        predecessor_sha256=None, scope="production",
+        canonical_object=canonical_json(tree_object),
+        canonical_evidence=canonical_json({
+            "protocol": TREE_HEAD_EVIDENCE_PROTOCOL,
+            "receipt": receipt, "consistency_proof": [],
+        }),
+        verification_profile=TREE_HEAD_PROFILE,
+    )
+    arca_object = {
+        "protocol": ARCA_EPOCH_PROTOCOL,
+        "arca_id": "arca-prod",
+        "epoch": 1,
+        "previous_manifest_sha256": None,
+        "manifest_sha256": manifest_sha,
+        "publication_evidence_sha256": publication_sha,
+        "bundle_generation": 1,
+        "bundle_sha256": trust_state_bundle_digest(bundle),
+        "policy_id": "policy-prod",
+        "policy_sequence": 1,
+        "policy_sha256": trust_policy_digest(policy),
+        "scope_id": "production",
+        "log_id": "log-prod",
+        "log_key_id": "log-key-1",
+        "tree_size": 1,
+        "tree_root_sha256": receipt["tree_root_sha256"],
+        "tree_head_object_sha256": tree_candidate_value.object_sha256,
+    }
+    arca_evidence = {
+        "protocol": ARCA_EPOCH_EVIDENCE_PROTOCOL,
+        "trust_bundle": bundle,
+        "trust_bundle_signature": bundle_signature,
+        "arca_authorization": arca_authorization,
+        "arca_authorization_signature": arca_auth_signature,
+        "signed_manifest": signed_manifest,
+        "snapshot_entries": entries,
+        "publication_evidence": publication,
+    }
+    arca_candidate = VerifierStateCandidate(
+        domain="arca_epoch", subject_id="arca-prod", sequence=1,
+        predecessor_sha256=None, scope="production",
+        canonical_object=canonical_json(arca_object),
+        canonical_evidence=canonical_json(arca_evidence),
+        verification_profile=ARCA_EPOCH_PROFILE,
+    )
+
+    records = {
+        ("root_of_roots", "root-prod"): root_record_value,
+        ("ita_authorization", "ita-prod"): ita_record_value,
+        ("approver_root", "policy-prod"): approver_record_value,
+        ("trust_policy", "policy-prod"): policy_record_value,
+    }
+    validation_context = VerifierValidationContext(
+        heads=MappingProxyType({}),
+        batch=(arca_candidate, tree_candidate_value),
+        records=MappingProxyType(records),
+    )
+    trust_inputs = {
+        "arca_id": "arca-prod",
+        "expected_log_id": "log-prod",
+        "ita": ita_inputs,
+        "approver_root": approver_pins,
+        "policy": policy_inputs,
+        "tree_head": {
+            "expected_log_id": "log-prod",
+            "bootstrap_authorized": True,
+            "policy_trust_inputs": policy_inputs,
+        },
+    }
+    return arca_candidate, validation_context, trust_inputs, tree_candidate_value
+
+
+def test_real_cryptographic_genesis_arca_epoch_and_tree_head_are_accepted():
+    candidate_value, validation_context, trust_inputs, tree_candidate_value = _real_genesis_fixture()
+    result = verify_arca_epoch_candidate(
+        candidate_value,
+        validation_context,
+        trust_inputs,
+        "2026-12-27T00:00:00Z",
+    )
+    assert result.domain == "arca_epoch"
+    assert result.object_sha256 == candidate_value.object_sha256
+    assert tree_candidate_value.subject_id == "log-prod"
