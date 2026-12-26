@@ -13,7 +13,7 @@ from kee.unified_verifier_state import (
 )
 
 NOW = "2026-12-27T00:00:00Z"
-SNAPSHOT_DOMAIN = b"KEE:M052:F7E:C:VERIFIER_STATE_SNAPSHOT:V1\\0"
+SNAPSHOT_DOMAIN = b"KEE:M052:F7E:C:VERIFIER_STATE_SNAPSHOT:V1\0"
 
 
 def make_candidate(domain: str, sequence: int, previous: str | None) -> VerifierStateCandidate:
