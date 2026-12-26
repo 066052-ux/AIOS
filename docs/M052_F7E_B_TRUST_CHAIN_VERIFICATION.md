@@ -150,6 +150,22 @@ Fixed v2 evidence-envelope digest vector:
 
 Important boundary: a valid signature authenticates the retention authority's claim; it does not prove that WORM/retention-lock controls are actually enforced or that the authority is administratively independent. Accordingly, `retention_attestation_verified` may be true while `retention_proven` remains false. Independent operational audit and production retention controls remain required.
 
+## 2E. Implemented reference slice: authenticated bundle revocations
+
+The final ARCA verification step now applies the authenticated bundle's revocation list to active identities in the reconstructed chain. A matching revocation with `revoked_at <= verification_time` fails closed; a matching future revocation is reported but is not yet effective.
+
+Object ID mapping is explicit:
+- `ita_authority_key`: ITA `authority_key_id`.
+- `root_of_roots_key`: root signer identity.
+- `approver_key`: approver identity.
+- `trust_policy`: `policy_id`.
+- `transparency_log_key`: composite `log_id:key_id`.
+- `arca_key`: ARCA `arca_key_id`.
+
+The verifier retains and checks all signer identities observed in Root-of-Roots and approver-root rotation histories, plus the policy approvers and the active ITA/ARCA/log identities. `verify_arca_evidence_for_policy(...)` invokes this check before returning `VerifiedARCAEvidence`; the result includes `VerifiedBundleRevocationStatus` with evaluation counts and any matched future revocations.
+
+This is current-chain revocation enforcement. It does not replace independent revocation distribution, emergency recovery, or persistent high-water; those still require protected state and operational procedures.
+
 ## 3. Verification stages
 
 Stages execute in this order. A failure terminates verification without producing a verified result.
