@@ -41,7 +41,6 @@ class LeaseGrant:
     lease_id: str
     owner_id: str
     owner_region: str
-    target_region: str
     drill_id: str
     idempotency_key: str
     fencing_token: int
