@@ -103,6 +103,7 @@ def root_record():
 
 
 def policy_and_record(root, current_private):
+    _log_private, log_public = key(0x01)
     policy = {
         "protocol": TRUST_POLICY_PROTOCOL,
         "policy_id": "policy-prod",
