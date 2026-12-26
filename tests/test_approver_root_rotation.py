@@ -141,7 +141,7 @@ def test_new_root_must_have_disjoint_key_material_and_canonical_order():
     overlapping = dict(new)
     overlapping = {"new-a": old["old-a"], **new}
     item = transition(old, overlapping)
-    with pytest.raises(ApproverRootRotationError, match="distinct from current root"):
+    with pytest.raises(ApproverRootRotationError, match="distinct from the current root"):
         verify(item, [], old)
     unsorted = transition(old, new)
     unsorted["new_approvers"].reverse()
