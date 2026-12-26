@@ -791,3 +791,35 @@ def test_real_arca_genesis_rejects_missing_same_batch_tree_head():
             trust_inputs,
             "2026-12-27T00:00:00Z",
         )
+
+
+def test_real_arca_genesis_accepts_same_batch_ita_and_policy_candidates():
+    from types import MappingProxyType
+
+    candidate_value, validation_context, trust_inputs, tree_candidate_value = _real_genesis_fixture()
+    ita_record = validation_context.records[("ita_authorization", "ita-prod")]
+    policy_record = validation_context.records[("trust_policy", "policy-prod")]
+    records = {
+        key: value for key, value in validation_context.records.items()
+        if key not in {
+            ("ita_authorization", "ita-prod"),
+            ("trust_policy", "policy-prod"),
+        }
+    }
+    same_batch_context = VerifierValidationContext(
+        heads=validation_context.heads,
+        batch=(
+            candidate_value,
+            tree_candidate_value,
+            ita_record.candidate,
+            policy_record.candidate,
+        ),
+        records=MappingProxyType(records),
+    )
+    result = verify_arca_epoch_candidate(
+        candidate_value,
+        same_batch_context,
+        trust_inputs,
+        "2026-12-27T00:00:00Z",
+    )
+    assert result.object_sha256 == candidate_value.object_sha256
