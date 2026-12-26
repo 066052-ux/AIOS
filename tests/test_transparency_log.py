@@ -21,7 +21,7 @@ from kee.anchor_protocol import canonical_json
 
 
 def node(left, right):
-    return sha256(b"\\x01" + left + right).digest()
+    return sha256(b"\x01" + left + right).digest()
 
 
 def test_inclusion_proof_single_leaf_and_manifest_binding():
@@ -29,7 +29,7 @@ def test_inclusion_proof_single_leaf_and_manifest_binding():
             "manifest_sha256": "a" * 64, "epoch": 1}
     root = log_leaf_hash(leaf)
     assert verify_inclusion_proof(root, 0, 1, [], root.hex())
-    assert not verify_inclusion_proof(b"\\x01" * 32, 0, 1, [], root.hex())
+    assert not verify_inclusion_proof(b"\x01" * 32, 0, 1, [], root.hex())
     with pytest.raises(TransparencyLogError, match="leaf_index"):
         verify_inclusion_proof(root, 1, 1, [], root.hex())
 
@@ -46,8 +46,8 @@ def test_inclusion_proof_two_leaf_tree():
 
 
 def test_consistency_proof_growth_and_rollback_detection():
-    old = b"\\x11" * 32
-    added = b"\\x22" * 32
+    old = b"\x11" * 32
+    added = b"\x22" * 32
     new = node(old, added)
     assert verify_consistency_proof(1, 2, old.hex(), new.hex(), [added.hex()])
     assert verify_consistency_proof(1, 1, old.hex(), old.hex(), [])
@@ -58,7 +58,7 @@ def test_consistency_proof_growth_and_rollback_detection():
 
 
 def signed_receipt():
-    private = Ed25519PrivateKey.from_private_bytes(b"\\x31" * 32)
+    private = Ed25519PrivateKey.from_private_bytes(b"\x31" * 32)
     leaf = {"protocol": RECEIPT_PROTOCOL, "log_id": "log-prod",
             "manifest_sha256": "c" * 64, "epoch": 7}
     root = log_leaf_hash(leaf).hex()
