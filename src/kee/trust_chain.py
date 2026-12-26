@@ -1,9 +1,9 @@
 """F7E-B root-anchored ITA and approver-root verification primitives.
 
 This reference verifier authenticates the ITA key from an external
-Root-of-Roots pin and can independently reconstruct the approver-root chain.
-Trust-policy verification is bound to that reconstructed root; ARCA evidence
-and persistent verifier state remain separate implementation stages.
+Root-of-Roots pin, reconstructs the approver-root chain, verifies its signed
+trust policy and log-key registry, and validates supplied ARCA publication
+evidence. Retention and independent persistent high-water remain separate.
 """
 from __future__ import annotations
 
@@ -661,6 +661,9 @@ class VerifiedARCAAuthority:
     authorization_sha256: str
     policy_id: str
     scope_id: str
+    not_before: str
+    not_after: str | None
+    revoked_at: str | None
 
 
 def verify_arca_authority_authorization(
@@ -727,6 +730,8 @@ def verify_arca_authority_authorization(
         arca_id=value["arca_id"], arca_key_id=value["arca_key_id"],
         public_key=bytes.fromhex(public_key_hex), authorization_sha256=digest,
         policy_id=value["policy_id"], scope_id=value["scope_id"],
+        not_before=value["not_before"], not_after=value["not_after"],
+        revoked_at=value["revoked_at"],
     )
 
 
@@ -821,6 +826,20 @@ def verify_arca_evidence_for_policy(
         raise TrustChainError("ARCA manifest epoch does not match authenticated bundle")
     if manifest["policy_id"] != verified_policy.policy.policy_id:
         raise TrustChainError("ARCA manifest policy identity mismatch")
+    manifest_created = _timestamp(manifest["created_at"], "ARCA manifest created_at")
+    now = _timestamp(verification_time, "verification_time")
+    if manifest_created > now:
+        raise TrustChainError("ARCA manifest is dated in the future")
+    if manifest_created < _timestamp(arca_authority.not_before, "ARCA authorization not_before"):
+        raise TrustChainError("ARCA manifest predates authority-key validity")
+    if arca_authority.not_after is not None and manifest_created >= _timestamp(
+        arca_authority.not_after, "ARCA authorization not_after"
+    ):
+        raise TrustChainError("ARCA manifest was created after authority-key expiry")
+    if arca_authority.revoked_at is not None and manifest_created >= _timestamp(
+        arca_authority.revoked_at, "ARCA authorization revoked_at"
+    ):
+        raise TrustChainError("ARCA manifest was created after authority-key revocation")
     expected_scope = {
         "scope_id": bundle.scope_id,
         "complete": bundle.scope_complete,
@@ -863,6 +882,12 @@ def verify_arca_evidence_for_policy(
         )
     except TransparencyLogError as exc:
         raise TrustChainError(f"ARCA publication receipt rejected: {exc}") from exc
+
+    receipt_issued = _timestamp(receipt_payload["issued_at"], "ARCA receipt issued_at")
+    if receipt_issued > now:
+        raise TrustChainError("ARCA publication receipt is dated in the future")
+    if receipt_issued < manifest_created:
+        raise TrustChainError("ARCA publication receipt predates the signed manifest")
 
     consistency_verified = False
     proof = evidence["consistency_proof"]
