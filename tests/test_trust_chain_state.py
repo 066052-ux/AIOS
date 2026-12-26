@@ -38,6 +38,7 @@ def first_candidate(initial):
         log_tree_root_sha256="66" * 32,
         consistency_verified=True,
         updated_at="2026-12-26T11:00:00Z",
+        previous_state_sha256=initial.state_sha256,
     )
 
 
@@ -58,6 +59,7 @@ def second_candidate(current):
         log_tree_root_sha256="67" * 32,
         consistency_verified=True,
         updated_at="2026-12-26T12:00:00Z",
+        previous_state_sha256=current.state_sha256,
     )
 
 
