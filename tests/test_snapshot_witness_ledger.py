@@ -1,0 +1,192 @@
+from __future__ import annotations
+
+from hashlib import sha256
+import sqlite3
+
+import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+from kee.anchor_protocol import canonical_json
+from kee.unified_verifier_state import VerifierStateHead
+from kee.verifier_snapshot_witness import (
+    SnapshotWitnessPolicy,
+    create_snapshot_attestation,
+    snapshot_digest,
+    verified_heads_digest,
+)
+from kee.snapshot_witness_ledger import (
+    SnapshotWitnessLedgerConflict,
+    SnapshotWitnessLedgerError,
+    SQLiteSnapshotWitnessLedger,
+)
+
+NOW = "2026-12-27T00:00:00Z"
+SNAPSHOT_DOMAIN = b"KEE:M052:F7E:C:VERIFIER_STATE_SNAPSHOT:V1\\0"
+
+
+class Signer:
+    def __init__(self, key_id, private_key):
+        self.key_id = key_id
+        self.private_key = private_key
+
+    def sign_digest(self, digest):
+        return self.private_key.sign(digest)
+
+
+def setup_trust():
+    private = {
+        witness_id: Ed25519PrivateKey.generate()
+        for witness_id in ("witness-a", "witness-b", "witness-c")
+    }
+    public = {
+        witness_id: {
+            "key-v1": key.public_key().public_bytes(
+                encoding=serialization.Encoding.Raw,
+                format=serialization.PublicFormat.Raw,
+            )
+        }
+        for witness_id, key in private.items()
+    }
+    policy = SnapshotWitnessPolicy("ledger-policy-v1", 2, public)
+    signers = {name: Signer("key-v1", key) for name, key in private.items()}
+    return policy, signers
+
+
+def make_snapshot(generation):
+    heads = [
+        {
+            "domain": domain, "subject_id": "production", "sequence": generation,
+            "object_sha256": (str(generation) if domain == "arca_epoch" else str(generation + 3)) * 64,
+            "predecessor_sha256": None if generation == 1 else ("a" if domain == "arca_epoch" else "b") * 64,
+            "scope": "ledger-test", "accepted_at": NOW,
+            "verification_profile": "test-v1",
+        }
+        for domain in ("arca_epoch", "transparency_tree_head")
+    ]
+    payload = {
+        "format": "kee.m052.f7e.c.verifier-state-snapshot.v1",
+        "created_at": NOW, "records": [], "heads": heads,
+    }
+    return canonical_json({
+        "payload": payload,
+        "snapshot_sha256": sha256(SNAPSHOT_DOMAIN + canonical_json(payload)).hexdigest(),
+    })
+
+
+def make_heads(generation):
+    return tuple(
+        VerifierStateHead(
+            domain=domain, subject_id="production", sequence=generation,
+            object_sha256=(str(generation) if domain == "arca_epoch" else str(generation + 3)) * 64,
+            predecessor_sha256=None if generation == 1 else ("a" if domain == "arca_epoch" else "b") * 64,
+            scope="ledger-test", accepted_at=NOW, verification_profile="test-v1",
+        )
+        for domain in ("arca_epoch", "transparency_tree_head")
+    )
+
+
+def make_attestations(snapshot, generation, previous, policy, signers):
+    heads = make_heads(generation)
+    return [
+        create_snapshot_attestation(
+            snapshot, heads, policy_id=policy.policy_id,
+            witness_id=witness_id, signer=signer,
+            generation=generation, previous_attestation_sha256=previous,
+            issued_at=NOW,
+        )
+        for witness_id, signer in list(signers.items())[:2]
+    ]
+
+
+def accept(ledger, snapshot, generation, previous, policy, signers):
+    return ledger.accept_quorum(
+        scope_id="prod-cluster-a",
+        attestations=make_attestations(snapshot, generation, previous, policy, signers),
+        policy=policy,
+        expected_snapshot_sha256=snapshot_digest(snapshot),
+        expected_verified_heads_sha256=verified_heads_digest(make_heads(generation)),
+        accepted_at=NOW,
+    )
+
+
+def test_ledger_accepts_monotonic_quorum_chain_and_recovers_history(tmp_path):
+    policy, signers = setup_trust()
+    ledger = SQLiteSnapshotWitnessLedger(tmp_path / "witness.db")
+    first = accept(ledger, make_snapshot(1), 1, None, policy, signers)
+    second = accept(
+        ledger, make_snapshot(2), 2, first["certificate_sha256"], policy, signers
+    )
+
+    recovered = SQLiteSnapshotWitnessLedger(tmp_path / "witness.db").get_history("prod-cluster-a")
+    assert first["status"] == "accepted"
+    assert second["status"] == "accepted"
+    assert [item["generation"] for item in recovered] == [1, 2]
+    assert recovered[1]["previous_certificate_sha256"] == first["certificate_sha256"]
+
+
+def test_ledger_exact_retry_is_idempotent(tmp_path):
+    policy, signers = setup_trust()
+    ledger = SQLiteSnapshotWitnessLedger(tmp_path / "witness.db")
+    snapshot = make_snapshot(1)
+    first = accept(ledger, snapshot, 1, None, policy, signers)
+    retry = accept(ledger, snapshot, 1, None, policy, signers)
+
+    assert first["status"] == "accepted"
+    assert retry["status"] == "already_accepted"
+    assert len(ledger.get_history("prod-cluster-a")) == 1
+
+
+def test_ledger_rejects_same_generation_equivocation(tmp_path):
+    policy, signers = setup_trust()
+    ledger = SQLiteSnapshotWitnessLedger(tmp_path / "witness.db")
+    accept(ledger, make_snapshot(1), 1, None, policy, signers)
+    forked = make_snapshot(2)
+
+    with pytest.raises(SnapshotWitnessLedgerConflict, match="same witness generation"):
+        accept(ledger, forked, 1, None, policy, signers)
+
+
+def test_ledger_rejects_generation_gap_and_bad_predecessor(tmp_path):
+    policy, signers = setup_trust()
+    ledger = SQLiteSnapshotWitnessLedger(tmp_path / "witness.db")
+    with pytest.raises(SnapshotWitnessLedgerConflict, match="generation gap"):
+        accept(ledger, make_snapshot(2), 2, None, policy, signers)
+
+    first = accept(ledger, make_snapshot(1), 1, None, policy, signers)
+    with pytest.raises(SnapshotWitnessLedgerConflict, match="predecessor fork"):
+        accept(ledger, make_snapshot(2), 2, "f" * 64, policy, signers)
+    assert len(ledger.get_history("prod-cluster-a")) == 1
+
+
+def test_ledger_detects_persisted_certificate_tampering(tmp_path):
+    policy, signers = setup_trust()
+    path = tmp_path / "witness.db"
+    ledger = SQLiteSnapshotWitnessLedger(path)
+    accept(ledger, make_snapshot(1), 1, None, policy, signers)
+
+    with sqlite3.connect(path) as db:
+        db.execute(
+            "UPDATE snapshot_witness_history SET canonical_certificate=? WHERE scope_id=?",
+            (b'{"tampered":true}', "prod-cluster-a"),
+        )
+        db.commit()
+
+    with pytest.raises(SnapshotWitnessLedgerError, match="persisted quorum certificate is invalid"):
+        ledger.get_history("prod-cluster-a")
+
+
+def test_ledger_rejects_untrusted_or_insufficient_witness_evidence(tmp_path):
+    policy, signers = setup_trust()
+    ledger = SQLiteSnapshotWitnessLedger(tmp_path / "witness.db")
+    snapshot = make_snapshot(1)
+    only_one = make_attestations(snapshot, 1, None, policy, signers)[:1]
+
+    with pytest.raises(SnapshotWitnessLedgerError, match="quorum verification failed"):
+        ledger.accept_quorum(
+            scope_id="prod-cluster-a", attestations=only_one,
+            policy=policy, expected_snapshot_sha256=snapshot_digest(snapshot),
+            expected_verified_heads_sha256=verified_heads_digest(make_heads(1)),
+            accepted_at=NOW,
+        )
+    assert ledger.get_history("prod-cluster-a") == ()
