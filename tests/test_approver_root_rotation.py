@@ -139,7 +139,7 @@ def test_duplicate_signatures_unknown_signers_and_tampering_fail_closed():
 def test_new_root_must_have_disjoint_key_material_and_canonical_order():
     old, new, private = roots()
     overlapping = dict(new)
-    overlapping["new-old-a"] = old["old-a"]
+    overlapping = {"new-a": old["old-a"], **new}
     item = transition(old, overlapping)
     with pytest.raises(ApproverRootRotationError, match="distinct from current root"):
         verify(item, [], old)
