@@ -151,7 +151,7 @@ def test_exact_transition_retry_is_reverified_and_idempotent(tmp_path):
 
 def test_same_sequence_fork_and_rollback_are_rejected_without_mutation(tmp_path):
     store = RootOfRootsStateStore(tmp_path / "root-state.db")
-    old_private, old_keys, _, _, first, first_signatures = setup_roots()
+    old_private, old_keys, new_private, new_keys, first, first_signatures = setup_roots()
     store.accept_transition(
         first, first_signatures, expected_root_id="root-prod",
         verification_time="2026-12-26T12:00:00Z",
@@ -177,7 +177,7 @@ def test_same_sequence_fork_and_rollback_are_rejected_without_mutation(tmp_path)
         new_keys, third_keys, sequence=2,
         previous=root_of_roots_transition_digest(first),
     )
-    second_signatures = make_signatures(second, setup_roots()[2], third_private)
+    second_signatures = make_signatures(second, new_private, third_private)
     store.accept_transition(
         second, second_signatures, expected_root_id="root-prod",
         verification_time="2026-12-26T12:00:00Z",
