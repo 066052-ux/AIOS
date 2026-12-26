@@ -165,6 +165,69 @@ class UnifiedVerifierStateStore:
     def _head_from_row(row: tuple[object, ...]) -> VerifierStateHead:
         return VerifierStateHead(*row)
 
+    @staticmethod
+    def _validate_persisted_state(db: sqlite3.Connection) -> None:
+        """Fail closed if persisted history, digests, links or heads disagree."""
+        history_rows = db.execute(
+            "SELECT domain, subject_id, sequence, object_sha256, evidence_sha256, "
+            "predecessor_sha256, scope, canonical_object, canonical_evidence, "
+            "verification_profile, accepted_at, previous_head_json "
+            "FROM verifier_state_history ORDER BY domain, subject_id, sequence"
+        ).fetchall()
+        grouped: dict[tuple[str, str], list[tuple[object, ...]]] = {}
+        for row in history_rows:
+            key = (row[0], row[1])
+            grouped.setdefault(key, []).append(row)
+
+        latest: dict[tuple[str, str], VerifierStateHead] = {}
+        for (domain, subject_id), rows in grouped.items():
+            previous: VerifierStateHead | None = None
+            for expected_sequence, row in enumerate(rows, start=1):
+                (row_domain, row_subject, sequence, object_hash, evidence_hash,
+                 predecessor_hash, scope, object_raw, evidence_raw, profile,
+                 accepted_at, previous_head_json) = row
+                if row_domain not in STATE_DOMAINS or not isinstance(row_subject, str) or not row_subject:
+                    raise UnifiedVerifierStateError("persisted history contains an invalid identity")
+                if sequence != expected_sequence:
+                    raise UnifiedVerifierStateError("persisted history sequence is discontinuous")
+                if predecessor_hash != (previous.object_sha256 if previous else None):
+                    raise UnifiedVerifierStateError("persisted history predecessor chain is inconsistent")
+                _canonical_json_bytes(object_raw, "persisted canonical_object")
+                _canonical_json_bytes(evidence_raw, "persisted canonical_evidence")
+                calculated_object = sha256(_OBJECT_DOMAIN + object_raw).hexdigest()
+                calculated_evidence = sha256(_EVIDENCE_DOMAIN + evidence_raw).hexdigest()
+                if object_hash != calculated_object or evidence_hash != calculated_evidence:
+                    raise UnifiedVerifierStateError("persisted history digest mismatch")
+                _utc(accepted_at, "persisted accepted_at")
+                expected_previous = None
+                if previous is not None:
+                    expected_previous = canonical_json({
+                        "domain": previous.domain, "subject_id": previous.subject_id,
+                        "sequence": previous.sequence, "object_sha256": previous.object_sha256,
+                        "predecessor_sha256": previous.predecessor_sha256,
+                        "scope": previous.scope, "accepted_at": previous.accepted_at,
+                        "verification_profile": previous.verification_profile,
+                    })
+                if previous_head_json != expected_previous:
+                    raise UnifiedVerifierStateError("persisted historical predecessor snapshot mismatch")
+                previous = VerifierStateHead(
+                    row_domain, row_subject, sequence, object_hash, predecessor_hash,
+                    scope, accepted_at, profile
+                )
+            if previous is not None:
+                latest[(domain, subject_id)] = previous
+
+        head_rows = db.execute(
+            "SELECT domain, subject_id, sequence, object_sha256, predecessor_sha256, "
+            "scope, accepted_at, verification_profile FROM verifier_state_heads"
+        ).fetchall()
+        stored_heads = {(row[0], row[1]): VerifierStateHead(*row) for row in head_rows}
+        if stored_heads.keys() != latest.keys():
+            raise UnifiedVerifierStateError("persisted heads and history identities disagree")
+        for key, head in stored_heads.items():
+            if head != latest[key]:
+                raise UnifiedVerifierStateError("persisted head does not match latest history")
+
     def get(self, domain: str, subject_id: str) -> VerifierStateHead | None:
         if domain not in STATE_DOMAINS or not isinstance(subject_id, str) or not subject_id:
             raise UnifiedVerifierStateError("invalid state lookup key")
@@ -230,16 +293,18 @@ class UnifiedVerifierStateStore:
             db.execute("PRAGMA synchronous=FULL")
             db.execute("BEGIN IMMEDIATE")
             try:
+                self._validate_persisted_state(db)
                 rows = db.execute(
                     "SELECT domain, subject_id, sequence, object_sha256, predecessor_sha256, "
                     "scope, accepted_at, verification_profile FROM verifier_state_heads"
                 ).fetchall()
                 heads = {(row[0], row[1]): self._head_from_row(row) for row in rows}
-                context = VerifierValidationContext(
-                    heads=MappingProxyType(dict(heads)), batch=batch
-                )
                 operations: list[tuple[VerifierStateCandidate, VerifierStateHead | None, bytes | None]] = []
-                all_retries = True
+                retry_items: list[tuple[VerifierStateCandidate, VerifierStateHead, bytes | None]] = []
+                new_items: list[tuple[VerifierStateCandidate, VerifierStateHead | None, bytes | None]] = []
+
+                # Classify the entire batch before invoking any verifier callback.
+                # This prevents mixed retry/new batches from receiving incoherent contexts.
                 for item in batch:
                     key = (item.domain, item.subject_id)
                     current = heads.get(key)
@@ -247,8 +312,10 @@ class UnifiedVerifierStateStore:
                     if current is None:
                         if item.sequence != 1 or item.predecessor_sha256 is not None:
                             raise UnifiedVerifierStateConflict("genesis must be sequence 1 with no predecessor")
-                        all_retries = False
-                    elif item.sequence == current.sequence:
+                        new_items.append((item, None, None))
+                        continue
+
+                    if item.sequence == current.sequence:
                         hist = db.execute(
                             "SELECT object_sha256, evidence_sha256, predecessor_sha256, scope, "
                             "canonical_object, canonical_evidence, verification_profile, previous_head_json "
@@ -262,45 +329,60 @@ class UnifiedVerifierStateStore:
                         if (obj_hash != item.object_sha256 or evidence_hash != item.evidence_sha256
                                 or prev_hash != item.predecessor_sha256 or scope != item.scope
                                 or obj_raw != item.canonical_object or evidence_raw != item.canonical_evidence
-                                or profile != item.verification_profile):
+                                or profile != item.verification_profile
+                                or current.object_sha256 != obj_hash):
                             raise UnifiedVerifierStateConflict("same-sequence equivocation detected")
-                        if previous_json is not None:
-                            prev = strict_json_loads(previous_json)
-                            retry_heads = dict(heads)
-                            retry_heads[key] = VerifierStateHead(**prev)
-                            retry_context = VerifierValidationContext(
-                                heads=MappingProxyType(retry_heads), batch=batch
-                            )
-                        else:
-                            retry_heads = dict(heads)
-                            retry_heads.pop(key, None)
-                            retry_context = VerifierValidationContext(
-                                heads=MappingProxyType(retry_heads), batch=batch
-                            )
-                        validators[item.domain](item, retry_context)
-                        operations.append((item, current, previous_json))
+                        retry_items.append((item, current, previous_json))
                         continue
-                    else:
-                        all_retries = False
-                        if item.sequence < current.sequence:
-                            raise UnifiedVerifierStateConflict("state rollback detected")
-                        if item.sequence != current.sequence + 1:
-                            raise UnifiedVerifierStateConflict("state sequence gap detected")
-                        if item.predecessor_sha256 != current.object_sha256:
-                            raise UnifiedVerifierStateConflict("predecessor digest mismatch")
-                        previous_json = canonical_json({
-                            "domain": current.domain, "subject_id": current.subject_id,
-                            "sequence": current.sequence, "object_sha256": current.object_sha256,
-                            "predecessor_sha256": current.predecessor_sha256,
-                            "scope": current.scope, "accepted_at": current.accepted_at,
-                            "verification_profile": current.verification_profile,
-                        })
-                    validators[item.domain](item, context)
-                    operations.append((item, current, previous_json))
 
-                if all_retries:
+                    if item.sequence < current.sequence:
+                        raise UnifiedVerifierStateConflict("state rollback detected")
+                    if item.sequence != current.sequence + 1:
+                        raise UnifiedVerifierStateConflict("state sequence gap detected")
+                    if item.predecessor_sha256 != current.object_sha256:
+                        raise UnifiedVerifierStateConflict("predecessor digest mismatch")
+                    previous_json = canonical_json({
+                        "domain": current.domain, "subject_id": current.subject_id,
+                        "sequence": current.sequence, "object_sha256": current.object_sha256,
+                        "predecessor_sha256": current.predecessor_sha256,
+                        "scope": current.scope, "accepted_at": current.accepted_at,
+                        "verification_profile": current.verification_profile,
+                    })
+                    new_items.append((item, current, previous_json))
+
+                if retry_items and new_items:
+                    raise UnifiedVerifierStateConflict("mixed retry and new candidates are not allowed")
+
+                if retry_items:
+                    retry_heads = dict(heads)
+                    for item, _current, previous_json in retry_items:
+                        key = (item.domain, item.subject_id)
+                        if previous_json is None:
+                            retry_heads.pop(key, None)
+                        else:
+                            try:
+                                previous_record = strict_json_loads(previous_json)
+                                if canonical_json(previous_record) != previous_json:
+                                    raise ValueError("non-canonical predecessor snapshot")
+                                retry_heads[key] = VerifierStateHead(**previous_record)
+                            except (AnchorProtocolError, TypeError, ValueError) as exc:
+                                raise UnifiedVerifierStateError(
+                                    "persisted retry predecessor snapshot is invalid"
+                                ) from exc
+                    retry_context = VerifierValidationContext(
+                        heads=MappingProxyType(retry_heads), batch=batch
+                    )
+                    for item, _current, _previous_json in retry_items:
+                        validators[item.domain](item, retry_context)
                     db.commit()
                     return tuple(heads[(item.domain, item.subject_id)] for item in batch)
+
+                context = VerifierValidationContext(
+                    heads=MappingProxyType(dict(heads)), batch=batch
+                )
+                for item, current, previous_json in new_items:
+                    validators[item.domain](item, context)
+                    operations.append((item, current, previous_json))
 
                 results: list[VerifierStateHead] = []
                 for item, current, previous_json in operations:
