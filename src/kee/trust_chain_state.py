@@ -6,6 +6,7 @@ reference adapter, not an independent trust domain or production custody.
 from __future__ import annotations
 
 from dataclasses import dataclass, asdict
+from contextlib import closing
 from datetime import datetime, timezone
 from hashlib import sha256
 from pathlib import Path
@@ -264,13 +265,17 @@ def _validate_monotonic(current: TrustChainHighWater, candidate: TrustChainHighW
             raise TrustChainStateConflictError(f"{counter_name} same-position equivocation detected")
         if new_counter > old_counter and new_digest == old_digest and old_digest is not None:
             raise TrustChainStateConflictError(f"{counter_name} advanced without a new digest")
-    if current.bundle_generation and candidate.bundle_generation != current.bundle_generation + 1:
+    if candidate.bundle_generation != current.bundle_generation + 1:
         raise TrustChainStateConflictError("bundle generation must advance exactly one step")
-    if current.policy_sequence and candidate.policy_sequence != current.policy_sequence + 1:
+    if candidate.policy_sequence != current.policy_sequence + 1:
         raise TrustChainStateConflictError("policy sequence must advance exactly one step")
-    if current.arca_epoch and candidate.arca_epoch != current.arca_epoch + 1:
+    if candidate.arca_epoch != current.arca_epoch + 1:
         raise TrustChainStateConflictError("ARCA epoch must advance exactly one step")
 
+    old_updated = datetime.fromisoformat(current.updated_at[:-1] + "+00:00")
+    new_updated = datetime.fromisoformat(candidate.updated_at[:-1] + "+00:00")
+    if new_updated < old_updated:
+        raise TrustChainStateConflictError("trust-chain update timestamp rollback detected")
     if candidate.log_tree_size < current.log_tree_size:
         raise TrustChainStateConflictError("transparency tree-size rollback detected")
     if candidate.log_tree_size == current.log_tree_size:
@@ -294,7 +299,7 @@ class SQLiteTrustChainHighWaterStore:
         return connection
 
     def _initialize_schema(self) -> None:
-        with self._connect() as connection:
+        with closing(self._connect()) as connection:
             connection.execute("PRAGMA journal_mode = WAL")
             connection.execute(
                 """
