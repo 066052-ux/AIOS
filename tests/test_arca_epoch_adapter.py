@@ -1752,3 +1752,139 @@ def test_epoch_four_invalid_consistency_proof_preserves_epoch_three(tmp_path):
     assert store.get("transparency_tree_head", "log-prod") == prior_tree
     assert len(store.history("arca_epoch", "arca-prod")) == 3
     assert len(store.history("transparency_tree_head", "log-prod")) == 3
+
+
+def test_epoch_five_exact_retry_and_stale_or_forked_replays_are_rejected(tmp_path):
+    from dataclasses import replace
+
+    from kee.anchor_protocol import strict_json_loads
+    from kee.unified_verifier_state import (
+        UnifiedVerifierStateConflict, UnifiedVerifierStateStore,
+    )
+
+    genesis_arca, validation_context, trust_inputs, genesis_tree = _real_genesis_fixture()
+    epoch2_arca, epoch2_tree = _real_epoch_two_fixture(
+        genesis_arca, genesis_tree, trust_inputs
+    )
+    epoch3_arca, epoch3_tree = _real_epoch_three_fixture(
+        genesis_arca, genesis_tree, epoch2_arca, epoch2_tree
+    )
+    store = UnifiedVerifierStateStore(tmp_path / "epoch-five-retry-fork.db")
+    _accept_real_epoch_two_state(
+        store, genesis_arca, genesis_tree, epoch2_arca, epoch2_tree,
+        validation_context, trust_inputs,
+    )
+    store.accept_batch(
+        [epoch3_arca, epoch3_tree],
+        validators=_real_epoch_validators(
+            trust_inputs, verification_time="2026-12-27T00:05:00Z"
+        ),
+        verification_time="2026-12-27T00:05:00Z",
+    )
+    accepted_arca = [genesis_arca, epoch2_arca, epoch3_arca]
+    epoch4_arca, epoch4_tree, epoch4_time = _real_epoch_next_fixture(
+        epoch3_arca, epoch3_tree, accepted_arca,
+    )
+    store.accept_batch(
+        [epoch4_arca, epoch4_tree],
+        validators=_real_epoch_validators(trust_inputs, verification_time=epoch4_time),
+        verification_time=epoch4_time,
+    )
+    accepted_arca.append(epoch4_arca)
+    epoch5_arca, epoch5_tree, epoch5_time = _real_epoch_next_fixture(
+        epoch4_arca, epoch4_tree, accepted_arca,
+    )
+    accepted_heads = store.accept_batch(
+        [epoch5_arca, epoch5_tree],
+        validators=_real_epoch_validators(trust_inputs, verification_time=epoch5_time),
+        verification_time=epoch5_time,
+    )
+    histories_before_retry = (
+        store.history("arca_epoch", "arca-prod"),
+        store.history("transparency_tree_head", "log-prod"),
+    )
+
+    retried_heads = store.accept_batch(
+        [epoch5_arca, epoch5_tree],
+        validators=_real_epoch_validators(trust_inputs, verification_time=epoch5_time),
+        verification_time=epoch5_time,
+    )
+    assert retried_heads == accepted_heads
+    assert store.get("arca_epoch", "arca-prod").sequence == 5
+    assert store.get("transparency_tree_head", "log-prod").sequence == 5
+    assert store.history("arca_epoch", "arca-prod") == histories_before_retry[0]
+    assert store.history("transparency_tree_head", "log-prod") == histories_before_retry[1]
+
+    with pytest.raises(UnifiedVerifierStateConflict, match="rollback"):
+        store.accept_batch(
+            [epoch4_arca, epoch4_tree],
+            validators=_real_epoch_validators(trust_inputs, verification_time=epoch4_time),
+            verification_time=epoch4_time,
+        )
+
+    fork_object = strict_json_loads(epoch5_arca.canonical_object)
+    fork_object["manifest_sha256"] = "f" * 64
+    forked_arca = replace(
+        epoch5_arca, canonical_object=canonical_json(fork_object),
+    )
+    with pytest.raises(UnifiedVerifierStateConflict, match="equivocation"):
+        store.accept_batch(
+            [forked_arca, epoch5_tree],
+            validators=_real_epoch_validators(trust_inputs, verification_time=epoch5_time),
+            verification_time=epoch5_time,
+        )
+    assert store.get("arca_epoch", "arca-prod").object_sha256 == epoch5_arca.object_sha256
+    assert store.get("transparency_tree_head", "log-prod").object_sha256 == epoch5_tree.object_sha256
+    assert len(store.history("arca_epoch", "arca-prod")) == 5
+    assert len(store.history("transparency_tree_head", "log-prod")) == 5
+
+
+def test_epoch_five_invalid_consistency_proof_preserves_epoch_four(tmp_path):
+    from kee.unified_verifier_state import UnifiedVerifierStateStore
+
+    genesis_arca, validation_context, trust_inputs, genesis_tree = _real_genesis_fixture()
+    epoch2_arca, epoch2_tree = _real_epoch_two_fixture(
+        genesis_arca, genesis_tree, trust_inputs
+    )
+    epoch3_arca, epoch3_tree = _real_epoch_three_fixture(
+        genesis_arca, genesis_tree, epoch2_arca, epoch2_tree
+    )
+    store = UnifiedVerifierStateStore(tmp_path / "invalid-epoch-five.db")
+    _accept_real_epoch_two_state(
+        store, genesis_arca, genesis_tree, epoch2_arca, epoch2_tree,
+        validation_context, trust_inputs,
+    )
+    store.accept_batch(
+        [epoch3_arca, epoch3_tree],
+        validators=_real_epoch_validators(
+            trust_inputs, verification_time="2026-12-27T00:05:00Z"
+        ),
+        verification_time="2026-12-27T00:05:00Z",
+    )
+    epoch4_arca, epoch4_tree, epoch4_time = _real_epoch_next_fixture(
+        epoch3_arca, epoch3_tree, [genesis_arca, epoch2_arca, epoch3_arca],
+    )
+    store.accept_batch(
+        [epoch4_arca, epoch4_tree],
+        validators=_real_epoch_validators(trust_inputs, verification_time=epoch4_time),
+        verification_time=epoch4_time,
+    )
+    epoch5_arca, epoch5_tree, epoch5_time = _real_epoch_next_fixture(
+        epoch4_arca, epoch4_tree,
+        [genesis_arca, epoch2_arca, epoch3_arca, epoch4_arca],
+        bad_consistency=True,
+    )
+    prior_arca = store.get("arca_epoch", "arca-prod")
+    prior_tree = store.get("transparency_tree_head", "log-prod")
+
+    with pytest.raises(VerifierRegistryError, match="consistency proof"):
+        store.accept_batch(
+            [epoch5_arca, epoch5_tree],
+            validators=_real_epoch_validators(trust_inputs, verification_time=epoch5_time),
+            verification_time=epoch5_time,
+        )
+
+    assert store.get("arca_epoch", "arca-prod") == prior_arca
+    assert store.get("transparency_tree_head", "log-prod") == prior_tree
+    assert len(store.history("arca_epoch", "arca-prod")) == 4
+    assert len(store.history("transparency_tree_head", "log-prod")) == 4
