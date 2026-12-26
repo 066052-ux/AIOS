@@ -55,6 +55,8 @@ on:
       - feat/kee-m052-f7e-c-verifier-snapshot-validation
       - feat/kee-m052-f7e-c-snapshot-anti-rollback-pins
       - feat/kee-m052-f7e-c-snapshot-witness-attestations
+      - feat/kee-m052-f7e-c-witness-quorum-ledger
+      - feat/kee-m052-f7e-c-witness-quorum-ledger
       - feat/kee-m052-f7e-c-epoch-retry-fork-hardening
       - feat/kee-m052-f7e-c-rfc6962-property-tests
       - feat/kee-m052-f7e-c-arca-epoch-two

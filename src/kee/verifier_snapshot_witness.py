@@ -12,10 +12,10 @@ from typing import Mapping, Protocol, Sequence
 
 from kee.anchor_protocol import canonical_json, strict_json_loads
 
-ATTESTATION_PROTOCOL = "kee.m052.f7e.c.snapshot-witness-attestation.v1"
-ATTESTATION_DOMAIN = b"KEE:M052:F7E:C:SNAPSHOT:WITNESS:ATTESTATION:V1\0"
-QUORUM_PROTOCOL = "kee.m052.f7e.c.snapshot-witness-quorum.v1"
-QUORUM_DOMAIN = b"KEE:M052:F7E:C:SNAPSHOT:WITNESS:QUORUM:V1\0"
+ATTESTATION_PROTOCOL = "kee.m052.f7e.c.snapshot-witness-attestation.v2"
+ATTESTATION_DOMAIN = b"KEE:M052:F7E:C:SNAPSHOT:WITNESS:ATTESTATION:V2\0"
+QUORUM_PROTOCOL = "kee.m052.f7e.c.snapshot-witness-quorum.v2"
+QUORUM_DOMAIN = b"KEE:M052:F7E:C:SNAPSHOT:WITNESS:QUORUM:V2\0"
 
 
 class SnapshotWitnessError(ValueError):
@@ -153,7 +153,7 @@ def _snapshot_declared_heads_digest(snapshot: bytes) -> str:
 
 def attestation_digest(statement: Mapping[str, object]) -> bytes:
     required = {
-        "protocol", "policy_id", "witness_id", "witness_key_id",
+        "protocol", "scope_id", "policy_id", "witness_id", "witness_key_id",
         "snapshot_sha256", "verified_heads_sha256", "generation",
         "previous_attestation_sha256", "issued_at",
     }
@@ -161,7 +161,7 @@ def attestation_digest(statement: Mapping[str, object]) -> bytes:
         raise SnapshotWitnessError("attestation statement fields mismatch")
     if statement["protocol"] != ATTESTATION_PROTOCOL:
         raise SnapshotWitnessError("unsupported attestation protocol")
-    for field in ("policy_id", "witness_id", "witness_key_id"):
+    for field in ("scope_id", "policy_id", "witness_id", "witness_key_id"):
         _identifier(statement[field], field)
     for field in ("snapshot_sha256", "verified_heads_sha256"):
         _digest(statement[field], field)
@@ -177,7 +177,7 @@ def attestation_digest(statement: Mapping[str, object]) -> bytes:
 
 def create_snapshot_attestation(
     snapshot: bytes, verified_heads: Sequence[object], *,
-    policy_id: str, witness_id: str, signer: SnapshotWitnessSigner,
+    scope_id: str, policy_id: str, witness_id: str, signer: SnapshotWitnessSigner,
     generation: int, previous_attestation_sha256: str | None,
     issued_at: str,
 ) -> dict[str, object]:
@@ -190,6 +190,7 @@ def create_snapshot_attestation(
         raise SnapshotWitnessConflict("verified heads do not match snapshot-declared heads")
     statement = {
         "protocol": ATTESTATION_PROTOCOL,
+        "scope_id": scope_id,
         "policy_id": policy_id,
         "witness_id": witness_id,
         "witness_key_id": key_id,
@@ -209,6 +210,7 @@ def create_snapshot_attestation(
 def verify_snapshot_attestation(
     signed: Mapping[str, object], *, policy: SnapshotWitnessPolicy,
     expected_snapshot_sha256: str, expected_verified_heads_sha256: str,
+    expected_scope_id: str,
 ) -> dict[str, object]:
     if not isinstance(signed, Mapping) or set(signed) != {"statement", "signature_hex"}:
         raise SnapshotWitnessError("signed attestation fields mismatch")
@@ -216,6 +218,8 @@ def verify_snapshot_attestation(
     if not isinstance(statement, Mapping):
         raise SnapshotWitnessError("statement must be an object")
     digest = attestation_digest(statement)
+    if statement["scope_id"] != expected_scope_id:
+        raise SnapshotWitnessConflict("witness attests a different scope")
     if statement["policy_id"] != policy.policy_id:
         raise SnapshotWitnessError("attestation policy mismatch")
     if statement["snapshot_sha256"] != expected_snapshot_sha256:
@@ -244,7 +248,7 @@ def verify_snapshot_attestation(
 def verify_snapshot_witness_quorum(
     attestations: Sequence[Mapping[str, object]], *,
     policy: SnapshotWitnessPolicy, expected_snapshot_sha256: str,
-    expected_verified_heads_sha256: str,
+    expected_verified_heads_sha256: str, expected_scope_id: str,
 ) -> dict[str, object]:
     if not isinstance(attestations, Sequence) or isinstance(attestations, (str, bytes)):
         raise SnapshotWitnessError("attestations must be a sequence")
@@ -258,6 +262,7 @@ def verify_snapshot_witness_quorum(
             signed, policy=policy,
             expected_snapshot_sha256=expected_snapshot_sha256,
             expected_verified_heads_sha256=expected_verified_heads_sha256,
+            expected_scope_id=expected_scope_id,
         )
         witness_id, key_id = str(statement["witness_id"]), str(statement["witness_key_id"])
         public_key = policy.trusted_keys[witness_id][key_id]
@@ -278,7 +283,8 @@ def verify_snapshot_witness_quorum(
         )
     accepted.sort(key=lambda item: str(item["statement"]["witness_id"]))
     unsigned = {
-        "protocol": QUORUM_PROTOCOL, "policy_id": policy.policy_id,
+        "protocol": QUORUM_PROTOCOL, "scope_id": expected_scope_id,
+        "policy_id": policy.policy_id,
         "snapshot_sha256": expected_snapshot_sha256,
         "verified_heads_sha256": expected_verified_heads_sha256,
         "generation": next(iter(generations)),
