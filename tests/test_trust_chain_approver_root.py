@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from hashlib import sha256
+
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 import pytest
@@ -15,7 +17,7 @@ from kee.trust_chain import TrustChainError, verify_approver_root_chain
 
 
 def key(seed: str):
-    private = Ed25519PrivateKey.from_private_bytes(seed.encode("ascii") * 32)
+    private = Ed25519PrivateKey.from_private_bytes(sha256(seed.encode("utf-8")).digest())
     public = private.public_key().public_bytes(
         encoding=serialization.Encoding.Raw,
         format=serialization.PublicFormat.Raw,
