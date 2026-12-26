@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives import serialization
 
 from kee.transparency_keys import (
     StaticTransparencyLogKeyRegistry,
@@ -11,7 +12,10 @@ from kee.transparency_keys import (
 
 
 def pub(seed: bytes) -> bytes:
-    return Ed25519PrivateKey.from_private_bytes(seed * 32).public_key().public_bytes_raw()
+    return Ed25519PrivateKey.from_private_bytes(seed * 32).public_key().public_bytes(
+        encoding=serialization.Encoding.Raw,
+        format=serialization.PublicFormat.Raw,
+    )
 
 
 def record(key_id="key-v1", seed=b"1", **kwargs):
