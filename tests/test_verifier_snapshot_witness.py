@@ -142,7 +142,7 @@ def test_snapshot_checksum_is_revalidated_before_attestation():
     with pytest.raises(SnapshotWitnessError, match="snapshot checksum mismatch"):
         create_snapshot_attestation(
             snapshot.replace(b'"records":[]', b'"records":[1]'), heads,
-            policy_id=policy.policy_id, witness_id="witness-a",
+            scope_id="test-cluster", policy_id=policy.policy_id, witness_id="witness-a",
             signer=signers["witness-a"], generation=1,
             previous_attestation_sha256=None, issued_at=NOW,
         )
