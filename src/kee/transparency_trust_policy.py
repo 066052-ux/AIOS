@@ -146,6 +146,7 @@ def verify_transparency_trust_policy(
     policy: Mapping[str, object], signatures: Sequence[Mapping[str, object]], *,
     expected_policy_id: str,
     pinned_approver_keys: Mapping[str, bytes],
+    required_approver_threshold: int = 2,
     previous_sequence: int = 0,
     previous_policy_sha256: str | None = None,
     verification_time: str,
@@ -194,7 +195,13 @@ def verify_transparency_trust_policy(
             raise TransparencyTrustPolicyError("approver public key material must be unique")
         normalized_keys[approver_id] = public_key
         seen_material.add(public_key)
-    threshold = value["approver_threshold"]
+    if (isinstance(required_approver_threshold, bool)
+            or not isinstance(required_approver_threshold, int)
+            or required_approver_threshold < 1):
+        raise TransparencyTrustPolicyError(
+            "required_approver_threshold must be an integer >= 1"
+        )
+    threshold = max(value["approver_threshold"], required_approver_threshold)
     if threshold > len(normalized_keys):
         raise TransparencyTrustPolicyError("approver threshold exceeds pinned approver set")
     if not isinstance(signatures, Sequence) or isinstance(signatures, (str, bytes)):
