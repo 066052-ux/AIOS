@@ -287,3 +287,57 @@ def test_consistency_proof_rejects_truncated_and_excess_paths():
                 old_size, new_size, old_root, new_root,
                 [item.hex() for item in proof] + ["ff" * 32],
             )
+
+
+def _inclusion_proof(index, leaves):
+    """Build an RFC 6962 inclusion path for the test tree definition above."""
+    if not 0 <= index < len(leaves):
+        raise ValueError("leaf index is outside the tree")
+    if len(leaves) == 1:
+        return []
+    split = 1 << ((len(leaves) - 1).bit_length() - 1)
+    if index < split:
+        return _inclusion_proof(index, leaves[:split]) + [_tree_hash(leaves[split:])]
+    return _inclusion_proof(index - split, leaves[split:]) + [_tree_hash(leaves[:split])]
+
+
+def test_inclusion_proofs_exhaustive_leaf_positions_through_64_leaves():
+    leaves = [
+        sha256(f"inclusion-property-leaf-{index}".encode()).digest()
+        for index in range(64)
+    ]
+    for tree_size in range(1, 65):
+        prefix = leaves[:tree_size]
+        root = _tree_hash(prefix).hex()
+        for leaf_index, leaf_hash in enumerate(prefix):
+            proof = _inclusion_proof(leaf_index, prefix)
+            assert verify_inclusion_proof(
+                leaf_hash, leaf_index, tree_size,
+                [item.hex() for item in proof], root,
+            ), (tree_size, leaf_index, len(proof))
+
+
+def test_inclusion_proofs_reject_mutated_and_truncated_paths():
+    leaves = [
+        sha256(f"inclusion-mutation-leaf-{index}".encode()).digest()
+        for index in range(33)
+    ]
+    for tree_size in [2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33]:
+        prefix = leaves[:tree_size]
+        root = _tree_hash(prefix).hex()
+        for leaf_index in sorted({0, tree_size // 2, tree_size - 1}):
+            proof = _inclusion_proof(leaf_index, prefix)
+            assert proof, (tree_size, leaf_index)
+            for node_index, original in enumerate(proof):
+                changed = bytearray(original)
+                changed[node_index % len(changed)] ^= 0x80
+                tampered = list(proof)
+                tampered[node_index] = bytes(changed)
+                assert not verify_inclusion_proof(
+                    prefix[leaf_index], leaf_index, tree_size,
+                    [item.hex() for item in tampered], root,
+                ), (tree_size, leaf_index, node_index)
+            assert not verify_inclusion_proof(
+                prefix[leaf_index], leaf_index, tree_size,
+                [item.hex() for item in proof[:-1]], root,
+            ), (tree_size, leaf_index, "truncated")
