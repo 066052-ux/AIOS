@@ -9,7 +9,11 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from kee.anchor_protocol import canonical_json
 from kee.trust_authority_bundle import TRUST_BUNDLE_PROTOCOL, trust_state_bundle_signing_digest
-from kee.approver_root_rotation import approver_root_digest\nfrom kee.root_of_roots_rotation import (\n    ROOT_OF_ROOTS_ROTATION_PROTOCOL, root_of_roots_keyset_digest,\n    root_of_roots_signing_digest,\n)
+from kee.approver_root_rotation import approver_root_digest
+from kee.root_of_roots_rotation import (
+    ROOT_OF_ROOTS_ROTATION_PROTOCOL, root_of_roots_keyset_digest,
+    root_of_roots_signing_digest,
+)
 from kee.anti_rollback import create_manifest, manifest_digest
 from kee.transparency_log import (
     RECEIPT_PROTOCOL,
@@ -29,7 +33,8 @@ from kee.trust_chain import (
     root_of_roots_digest,
     verify_ita_authority_authorization,
     verify_root_anchored_trust_bundle,
-    verify_root_anchored_trust_chain,\n    verify_rotated_root_anchored_trust_chain,
+    verify_root_anchored_trust_chain,
+    verify_rotated_root_anchored_trust_chain,
     verify_transparency_policy_for_chain,
     transparency_log_key_registry_digest,
     ARCA_AUTHORIZATION_PROTOCOL,
