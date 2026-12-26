@@ -32,12 +32,22 @@ class Signer:
         return self.private_key.sign(digest)
 
 
-def make_snapshot():
+def make_snapshot(heads=None):
+    selected = make_heads() if heads is None else heads
     payload = {
         "format": "kee.m052.f7e.c.verifier-state-snapshot.v1",
         "created_at": NOW,
         "records": [],
-        "heads": [],
+        "heads": [
+            {
+                "domain": head.domain, "subject_id": head.subject_id,
+                "sequence": head.sequence, "object_sha256": head.object_sha256,
+                "predecessor_sha256": head.predecessor_sha256, "scope": head.scope,
+                "accepted_at": head.accepted_at,
+                "verification_profile": head.verification_profile,
+            }
+            for head in selected
+        ],
     }
     return canonical_json({
         "payload": payload,
