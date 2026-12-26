@@ -155,7 +155,7 @@ def test_root_of_roots_rejects_key_reuse_across_generations():
         encoding=serialization.Encoding.Raw, format=serialization.PublicFormat.Raw
     ) for name, private in third_private.items()}
     # Re-introduce a key from the first generation under a new identity.
-    third_public["third-c"] = old_public["root-c"]
+    third_private["third-c"] = old_private["root-c"]\n    third_public["third-c"] = old_public["root-c"]
     third = transition(new_public, third_public, sequence=2,
                        previous="11" * 32)
     third_signatures = signatures(third, new_private, third_private)
