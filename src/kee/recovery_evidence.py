@@ -108,11 +108,19 @@ class RecoveryEvidenceVerifier:
         }
         if not isinstance(quorum_evidence, Mapping):
             raise RecoveryEvidenceRejected("quorum_evidence must be a mapping")
-        normalized_quorum = {
-            tuple(key.split("/", 1)): value
-            for key, value in quorum_evidence.items()
-            if isinstance(key, str) and key.count("/") == 1
-        }
+        normalized_quorum: dict[tuple[str, str], object] = {}
+        for tenant_ref, stream_map in quorum_evidence.items():
+            if not isinstance(tenant_ref, str) or not isinstance(stream_map, Mapping):
+                raise RecoveryEvidenceRejected(
+                    "quorum evidence must be nested by tenant_ref and stream_ref"
+                )
+            for stream_ref, evidence in stream_map.items():
+                if not isinstance(stream_ref, str):
+                    raise RecoveryEvidenceRejected("quorum stream_ref must be a string")
+                key = (tenant_ref, stream_ref)
+                if key in normalized_quorum:
+                    raise RecoveryEvidenceRejected("duplicate quorum evidence scope")
+                normalized_quorum[key] = evidence
         if set(normalized_quorum) != expected_keys:
             raise RecoveryEvidenceRejected(
                 "quorum evidence must cover every manifest stream exactly once"
