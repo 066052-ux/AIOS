@@ -99,7 +99,7 @@ def execute_authorized_recovery(*, ticket: Mapping[str, object],
         raise RecoveryOutcomeUnknown("post-execution state could not be independently verified") from exc
     if observed_post != after_digest:
         journal.record_outcome(ticket_id=ticket_id,status="unknown",outcome_digest=after_digest,detail_ref=start_ref)
-        raise RecoveryOutcomeUnknown("post-execution state does not match executor receipt")
+        raise RecoveryOutcomeUnknown("post-state digest does not match executor receipt")
     outcome_ref = result.get("outcome_ref")
     if not isinstance(outcome_ref, str) or not outcome_ref:
         journal.record_outcome(ticket_id=ticket_id,status="unknown",outcome_digest=after_digest,detail_ref=start_ref)
