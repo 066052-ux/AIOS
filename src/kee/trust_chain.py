@@ -437,6 +437,7 @@ def verify_approver_root_chain(
     expected_root_sha256: str,
     verification_time: str,
     minimum_threshold: int = 1,
+    transition_verification_times: Sequence[str] | None = None,
 ) -> VerifiedApproverRootChain:
     """Reconstruct an approver root from an out-of-band genesis pin.
 
@@ -445,6 +446,8 @@ def verify_approver_root_chain(
     starts at one; the bundle generation is initial_generation plus the
     number of accepted transitions. The caller supplies the genesis keys,
     threshold, generation, minimum threshold, and trusted verification time.
+    When supplied, transition_verification_times gives the historical
+    acceptance-time for each record in order; its length must match the chain.
     """
     if not isinstance(transition_records, Sequence) or isinstance(transition_records, (str, bytes)):
         raise TrustChainError("transition_records must be a sequence")
@@ -471,6 +474,18 @@ def verify_approver_root_chain(
         raise TrustChainError("initial approver-root threshold exceeds pinned key set")
     policy_id = _identifier(expected_policy_id, "expected_policy_id")
     _timestamp(verification_time, "verification_time")
+    if transition_verification_times is None:
+        accepted_times = [verification_time] * len(transition_records)
+    else:
+        if (not isinstance(transition_verification_times, Sequence)
+                or isinstance(transition_verification_times, (str, bytes))
+                or len(transition_verification_times) != len(transition_records)):
+            raise TrustChainError(
+                "transition_verification_times must contain one timestamp per transition"
+            )
+        accepted_times = list(transition_verification_times)
+        for index, accepted_time in enumerate(accepted_times, start=1):
+            _timestamp(accepted_time, f"transition_verification_times[{index}]")
 
     historical_key_material = set(current_keys.values())
     current_threshold = initial_root_threshold
@@ -502,7 +517,7 @@ def verify_approver_root_chain(
                 current_root_threshold=current_threshold,
                 previous_sequence=previous_sequence,
                 previous_transition_sha256=previous_digest,
-                verification_time=verification_time,
+                verification_time=accepted_times[index - 1],
             )
         except ApproverRootRotationError as exc:
             raise TrustChainError(
