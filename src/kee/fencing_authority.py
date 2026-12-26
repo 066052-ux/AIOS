@@ -6,7 +6,6 @@ or production lease storage.
 """
 from __future__ import annotations
 
-from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
@@ -166,6 +165,14 @@ def validate_lease_validation(result: object, grant: LeaseGrant) -> LeaseValidat
     _positive_int(result.authority_term, "authority_term")
     _text(result.reason_code, "reason_code")
     _text(result.proof, "proof")
+    if result.checked_at_epoch < grant.issued_at_epoch:
+        raise FencingAuthorityError("validation time precedes lease issuance")
+    if result.current_fencing_token < grant.fencing_token:
+        raise FencingAuthorityError("authority fencing token rolled back")
+    if result.lease_epoch < grant.lease_epoch:
+        raise FencingAuthorityError("authority lease epoch rolled back")
+    if result.authority_term < grant.authority_term:
+        raise FencingAuthorityError("authority term rolled back")
     if result.is_current:
         if result.reason_code != "current":
             raise FencingAuthorityError("current lease must use reason_code=current")
@@ -177,6 +184,16 @@ def validate_lease_validation(result: object, grant: LeaseGrant) -> LeaseValidat
             raise FencingAuthorityError("current lease epoch does not match grant")
     elif result.reason_code not in {"expired", "revoked", "superseded"}:
         raise FencingAuthorityError("non-current lease reason is not an authoritative terminal state")
+    elif result.reason_code in {"expired", "revoked"}:
+        if result.current_lease_id != grant.lease_id:
+            raise FencingAuthorityError("expired/revoked status is not bound to the exact lease")
+        if result.current_fencing_token != grant.fencing_token:
+            raise FencingAuthorityError("expired/revoked status token does not match the lease")
+    elif result.reason_code == "superseded":
+        if result.current_fencing_token <= grant.fencing_token:
+            raise FencingAuthorityError("superseded lease must have a higher current token")
+        if result.current_lease_id == grant.lease_id:
+            raise FencingAuthorityError("superseded lease still owns the current lease identity")
     return result
 
 
@@ -229,8 +246,12 @@ def validate_revocation(result: object, grant: LeaseGrant) -> LeaseRevocation:
     _text(result.proof, "proof")
     if result.lease_id != grant.lease_id or result.fencing_token != grant.fencing_token:
         raise FencingAuthorityError("revocation does not bind the exact lease grant")
+    if result.authority_term < grant.authority_term:
+        raise FencingAuthorityError("revocation authority term rolled back")
     if result.revoked_at_epoch < grant.issued_at_epoch:
         raise FencingAuthorityError("revocation time precedes lease issuance")
+    if result.revoked is not True:
+        raise FencingAuthorityError("authority did not confirm revocation")
     return result
 
 
