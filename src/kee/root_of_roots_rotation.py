@@ -264,6 +264,7 @@ def verify_root_of_roots_chain(
     expected_root_sha256: str,
     verification_time: str,
     minimum_threshold: int = 1,
+    transition_verification_times: Sequence[str] | None = None,
 ) -> VerifiedRootOfRootsChain:
     if not isinstance(transition_records, Sequence) or isinstance(transition_records, (str, bytes)):
         raise RootOfRootsRotationError("transition_records must be a sequence")
@@ -284,7 +285,20 @@ def verify_root_of_roots_chain(
     historical_material = set(current_keys.values())
     digests: list[str] = []
     historical_signer_ids = set(current_keys)
-    for index, (transition, signatures) in enumerate(transition_records, start=1):
+    if transition_verification_times is not None:
+        if (not isinstance(transition_verification_times, Sequence)
+                or isinstance(transition_verification_times, (str, bytes))
+                or len(transition_verification_times) != len(transition_records)):
+            raise RootOfRootsRotationError(
+                "transition_verification_times must match the transition history length"
+            )
+        verification_times = tuple(transition_verification_times)
+    else:
+        verification_times = (verification_time,) * len(transition_records)
+
+    for index, ((transition, signatures), accepted_at) in enumerate(
+        zip(transition_records, verification_times), start=1
+    ):
         try:
             verified = verify_root_of_roots_transition(
                 transition, signatures,
@@ -293,7 +307,7 @@ def verify_root_of_roots_chain(
                 current_root_threshold=current_threshold,
                 previous_sequence=previous_sequence,
                 previous_transition_sha256=previous_digest,
-                verification_time=verification_time,
+                verification_time=accepted_at,
                 minimum_threshold=minimum_threshold,
             )
         except (RootOfRootsRotationError, TypeError, ValueError) as exc:
