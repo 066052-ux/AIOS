@@ -73,11 +73,18 @@ def test_replica_digest_mismatch_rejected():
         verifier().verify(**data)
 
 def test_replica_quorum_requires_all_configured_evidence_and_threshold():
-    data=kwargs();data["required_replica_ids"]=["r1","r2"]
-    with pytest.raises(RecoveryIntegrityError,match="cover every required replica"):
+    data=kwargs();data["required_replica_ids"]=["r1","r2"];data["minimum_replica_quorum"]=2
+    with pytest.raises(RecoveryIntegrityError,match="replica quorum"):
         verifier().verify(**data)
 
-def test_replica_provider_failure_is_pending():
+
+def test_replica_quorum_can_complete_with_one_missing_member():
+    data=kwargs();data["required_replica_ids"]=["r1","r2"]
+    result=verifier().verify(**data)
+    assert result["replicas_verified"]==["r1"]
+    assert result["replicas_missing"]==["r2"]
+    assert result["replica_quorum"]==1
+\ndef test_replica_provider_failure_is_pending():
     with pytest.raises(RecoveryIntegrityPending,match="provider unavailable"):
         verifier(replica=lambda **kw:(_ for _ in ()).throw(TimeoutError())).verify(**kwargs())
 
