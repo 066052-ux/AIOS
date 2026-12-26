@@ -323,10 +323,214 @@ def verify_root_anchored_trust_bundle(
     return VerifiedTrustChainBootstrap(authority=authority, bundle=verified_bundle)
 
 
+@dataclass(frozen=True, slots=True)
+class VerifiedApproverRootChain:
+    """Approver-root snapshot reconstructed from an external genesis pin."""
+
+    policy_id: str
+    generation: int
+    root_sha256: str
+    root_threshold: int
+    approver_keys: tuple[tuple[str, bytes], ...]
+    transition_sha256s: tuple[str, ...]
+
+
+def _parse_canonical_rotation_record(raw: bytes | str, *, label: str) -> object:
+    try:
+        value = strict_json_loads(raw)
+    except (AnchorProtocolError, TypeError) as exc:
+        raise TrustChainError(f"invalid {label} JSON: {exc}") from exc
+    raw_bytes = raw.encode("utf-8") if isinstance(raw, str) else raw
+    try:
+        encoded = canonical_json(value)
+    except AnchorProtocolError as exc:
+        raise TrustChainError(f"{label} cannot be canonically encoded") from exc
+    if not isinstance(raw_bytes, bytes) or encoded != raw_bytes:
+        raise TrustChainError(f"{label} JSON is not canonical")
+    return value
+
+
+def verify_approver_root_chain(
+    transition_records: Sequence[tuple[bytes | str, bytes | str]],
+    *,
+    expected_policy_id: str,
+    initial_approver_keys: Mapping[str, bytes],
+    initial_root_threshold: int,
+    initial_generation: int,
+    expected_generation: int,
+    expected_root_sha256: str,
+    verification_time: str,
+    minimum_threshold: int = 1,
+) -> VerifiedApproverRootChain:
+    """Reconstruct an approver root from an out-of-band genesis pin.
+
+    Each record is a pair of canonical JSON byte strings: the transition
+    payload and its detached signature-record array. Transition sequence
+    starts at one; the bundle generation is initial_generation plus the
+    number of accepted transitions. The caller supplies the genesis keys,
+    threshold, generation, minimum threshold, and trusted verification time.
+    """
+    if not isinstance(transition_records, Sequence) or isinstance(transition_records, (str, bytes)):
+        raise TrustChainError("transition_records must be a sequence")
+    if (isinstance(initial_generation, bool) or not isinstance(initial_generation, int)
+            or initial_generation < 1):
+        raise TrustChainError("initial_generation must be an integer >= 1")
+    if (isinstance(expected_generation, bool) or not isinstance(expected_generation, int)
+            or expected_generation < 1):
+        raise TrustChainError("expected_generation must be an integer >= 1")
+    if (isinstance(minimum_threshold, bool) or not isinstance(minimum_threshold, int)
+            or minimum_threshold < 1):
+        raise TrustChainError("minimum_threshold must be an integer >= 1")
+    if (isinstance(initial_root_threshold, bool) or not isinstance(initial_root_threshold, int)
+            or initial_root_threshold < minimum_threshold):
+        raise TrustChainError("initial approver-root threshold is below the verifier minimum")
+    if not isinstance(initial_approver_keys, Mapping) or not initial_approver_keys:
+        raise TrustChainError("externally pinned initial approver root is required")
+    try:
+        current_keys = dict(initial_approver_keys)
+        current_digest = approver_root_digest(current_keys)
+    except ApproverRootRotationError as exc:
+        raise TrustChainError(f"invalid externally pinned approver root: {exc}") from exc
+    if initial_root_threshold > len(current_keys):
+        raise TrustChainError("initial approver-root threshold exceeds pinned key set")
+    policy_id = _identifier(expected_policy_id, "expected_policy_id")
+    _timestamp(verification_time, "verification_time")
+
+    historical_key_material = set(current_keys.values())
+    current_threshold = initial_root_threshold
+    previous_sequence = 0
+    previous_digest: str | None = None
+    verified_digests: list[str] = []
+
+    for index, record in enumerate(transition_records, start=1):
+        if not isinstance(record, (tuple, list)) or len(record) != 2:
+            raise TrustChainError(f"approver-root transition record {index} must contain payload and signatures")
+        transition_raw, signatures_raw = record
+        transition = _parse_canonical_rotation_record(
+            transition_raw, label=f"approver-root transition {index}"
+        )
+        signatures = _parse_canonical_rotation_record(
+            signatures_raw, label=f"approver-root signatures {index}"
+        )
+        if not isinstance(transition, Mapping):
+            raise TrustChainError(f"approver-root transition {index} must be an object")
+        if not isinstance(signatures, list):
+            raise TrustChainError(f"approver-root signatures {index} must be an array")
+        try:
+            verified = verify_approver_root_transition(
+                transition,
+                signatures,
+                expected_policy_id=policy_id,
+                current_approver_keys=current_keys,
+                current_root_threshold=current_threshold,
+                previous_sequence=previous_sequence,
+                previous_transition_sha256=previous_digest,
+                verification_time=verification_time,
+            )
+        except ApproverRootRotationError as exc:
+            raise TrustChainError(
+                f"approver-root transition {index} rejected: {exc}"
+            ) from exc
+
+        if verified.new_root_threshold < minimum_threshold:
+            raise TrustChainError(
+                f"approver-root transition {index} lowers threshold below verifier minimum"
+            )
+        new_keys = dict(verified.new_approver_keys)
+        if set(new_keys.values()) & historical_key_material:
+            raise TrustChainError(
+                f"approver-root transition {index} reuses key material from an earlier root generation"
+            )
+        historical_key_material.update(new_keys.values())
+        current_keys = new_keys
+        current_threshold = verified.new_root_threshold
+        current_digest = verified.new_root_sha256
+        previous_sequence = verified.sequence
+        previous_digest = verified.transition_sha256
+        verified_digests.append(verified.transition_sha256)
+
+    computed_generation = initial_generation + len(verified_digests)
+    if computed_generation != expected_generation:
+        raise TrustChainError("approver-root generation does not match reconstructed rotation chain")
+    if current_digest != _digest(expected_root_sha256, "expected_root_sha256"):
+        raise TrustChainError("approver-root digest does not match reconstructed rotation chain")
+
+    return VerifiedApproverRootChain(
+        policy_id=policy_id,
+        generation=computed_generation,
+        root_sha256=current_digest,
+        root_threshold=current_threshold,
+        approver_keys=tuple(sorted(current_keys.items())),
+        transition_sha256s=tuple(verified_digests),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class VerifiedRootAnchoredTrustChain:
+    """ITA-authenticated bundle plus an independently reconstructed approver root."""
+
+    bootstrap: VerifiedTrustChainBootstrap
+    approver_root: VerifiedApproverRootChain
+
+
+def verify_root_anchored_trust_chain(
+    bundle_bytes: bytes | str,
+    bundle_signature: str,
+    authorization: Mapping[str, object] | bytes | str,
+    authorization_signatures: Sequence[Mapping[str, object]],
+    transition_records: Sequence[tuple[bytes | str, bytes | str]],
+    *,
+    trust_anchor: RootOfRootsTrustAnchor,
+    expected_ita_id: str,
+    expected_authority_key_id: str,
+    required_scope_id: str,
+    verification_time: str,
+    initial_approver_keys: Mapping[str, bytes],
+    initial_root_threshold: int,
+    initial_approver_root_generation: int,
+    minimum_approver_root_threshold: int = 1,
+    previous_bundle_generation: int = 0,
+    previous_bundle_sha256: str | None = None,
+) -> VerifiedRootAnchoredTrustChain:
+    """Verify the ITA bootstrap and bind the bundle to a reconstructed approver root.
+
+    The approver-root genesis keys/threshold/generation are external verifier
+    inputs. The bundle's approver_root_sha256 and generation are commitments
+    only; neither can establish its own trust anchor.
+    """
+    bootstrap = verify_root_anchored_trust_bundle(
+        bundle_bytes,
+        bundle_signature,
+        authorization,
+        authorization_signatures,
+        trust_anchor=trust_anchor,
+        expected_ita_id=expected_ita_id,
+        expected_authority_key_id=expected_authority_key_id,
+        required_scope_id=required_scope_id,
+        verification_time=verification_time,
+        previous_bundle_generation=previous_bundle_generation,
+        previous_bundle_sha256=previous_bundle_sha256,
+    )
+    approver_root = verify_approver_root_chain(
+        transition_records,
+        expected_policy_id=bootstrap.bundle.policy_id,
+        initial_approver_keys=initial_approver_keys,
+        initial_root_threshold=initial_root_threshold,
+        initial_generation=initial_approver_root_generation,
+        expected_generation=bootstrap.bundle.approver_root_generation,
+        expected_root_sha256=bootstrap.bundle.approver_root_sha256,
+        verification_time=verification_time,
+        minimum_threshold=minimum_approver_root_threshold,
+    )
+    return VerifiedRootAnchoredTrustChain(
+        bootstrap=bootstrap, approver_root=approver_root
+    )
+
+
 __all__ = [
     "ITA_AUTHORIZATION_PROTOCOL", "RootOfRootsTrustAnchor",
-    "VerifiedITAAuthority", "VerifiedTrustChainBootstrap", "TrustChainError", "root_of_roots_digest",
+    "VerifiedITAAuthority", "VerifiedTrustChainBootstrap", "VerifiedApproverRootChain",\n    "VerifiedRootAnchoredTrustChain", "TrustChainError", "root_of_roots_digest",
     "validate_ita_authorization", "ita_authorization_digest",
     "ita_authorization_signing_digest", "parse_ita_authorization",
-    "verify_ita_authority_authorization", "verify_root_anchored_trust_bundle",
+    "verify_ita_authority_authorization", "verify_root_anchored_trust_bundle",\n    "verify_approver_root_chain", "verify_root_anchored_trust_chain",
 ]
