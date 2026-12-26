@@ -413,7 +413,7 @@ def _real_genesis_fixture():
     root_record_value = VerifierStateRecord(root_candidate, "2026-12-26T09:30:00Z")
 
     authorization = {
-        "protocol": "kee.trust.ita.authorization.v2",
+        "protocol": ITA_AUTHORIZATION_V2_PROTOCOL,
         "ita_id": "ita-prod",
         "authority_key_id": "ita-key-v1",
         "public_key": ita_public.hex(),
@@ -426,7 +426,7 @@ def _real_genesis_fixture():
         "authorization_generation": 1,
         "previous_authorization_sha256": None,
     }
-    from kee.trust_chain import ita_authorization_signing_digest
+    from kee.trust_chain import ITA_AUTHORIZATION_V2_PROTOCOL, ita_authorization_signing_digest
     auth_digest = ita_authorization_signing_digest(authorization)
     ita_signatures = [
         {"root_signer_id": "ita-root-a", "signature": active_root_private.sign(auth_digest).hex()},
