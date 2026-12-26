@@ -45,3 +45,12 @@ The transaction coordinator now validates the complete persisted history before 
 Retry handling classifies the whole batch before callbacks. Mixed retry/new batches fail closed before any callback is invoked. An all-retry batch reconstructs one coherent predecessor-head snapshot for every retried member and passes that same immutable snapshot to every callback.
 
 These checks detect accidental or unauthorized database modification relative to the locally stored digests and chain. They do not provide an external trust anchor or protect against an attacker able to rewrite the entire SQLite database and all corresponding records. SQLite remains a local reference adapter.
+
+
+## Phase 2C — transaction-bound accepted record snapshots
+
+`VerifierValidationContext` now exposes an immutable `records` mapping alongside heads and the full candidate batch. Each record carries the exact accepted canonical object, canonical evidence, sequence, predecessor, scope, verification profile and acceptance timestamp.
+
+For a new batch, callbacks receive the current accepted records visible under the active SQLite write transaction. For an all-retry batch, the coordinator reconstructs the same predecessor snapshot for every retried member, including the previous accepted record bytes; genesis retries correctly remove that domain from the predecessor snapshot.
+
+This is necessary for domain verifiers that must validate a rotation against the actual previously accepted keyset or policy, rather than relying on a caller-maintained mutable cache. It is still only transaction-local context: domain-specific adapters must independently pin genesis trust inputs out of band and verify the complete candidate envelope.
