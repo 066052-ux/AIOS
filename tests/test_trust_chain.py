@@ -608,7 +608,7 @@ def _build_arca_evidence_fixture():
         "revoked_at": None,
     }
     arca_auth_signature = ita_private.sign(
-        __import__("hashlib").sha256(
+        sha256(
             ARCA_AUTHORIZATION_SIGNATURE_DOMAIN + canonical_json(arca_authorization)
         ).digest()
     ).hex()
