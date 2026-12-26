@@ -1,4 +1,6 @@
 from __future__ import annotations
+from concurrent.futures import ThreadPoolExecutor
+import sqlite3
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 import pytest
@@ -96,6 +98,51 @@ def test_invalid_signature_or_missing_bootstrap_root_does_not_write(tmp_path):
     with pytest.raises(ValueError,match="initial pinned approver root"):
         accept(store,item,signatures(item,op,np))
     assert store.history(item["policy_id"])==()
+
+
+def test_concurrent_conflicting_genesis_rotations_accept_exactly_one(tmp_path):
+    old, op = keyset("old", (b"a", b"b", b"c"))
+    new_a, np_a = keyset("new-a", (b"x", b"y", b"z"))
+    new_b, np_b = keyset("new-b", (b"q", b"r", b"s"))
+    store = ApproverRootStateStore(tmp_path / "concurrent.db")
+    first = transition(old, new_a)
+    second = transition(old, new_b)
+    jobs = [
+        (first, signatures(first, op, np_a)),
+        (second, signatures(second, op, np_b)),
+    ]
+    def submit(item):
+        transition_value, signature_value = item
+        try:
+            accept(store, transition_value, signature_value, initial=(old, op))
+            return "accepted"
+        except ApproverRootStateConflictError:
+            return "conflict"
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(submit, jobs))
+    assert sorted(results) == ["accepted", "conflict"]
+    assert store.get(first["policy_id"]).sequence == 1
+    assert len(store.history(first["policy_id"])) == 1
+
+
+def test_corrupt_persisted_root_fails_closed(tmp_path):
+    old, op = keyset("old", (b"a", b"b", b"c"))
+    mid, mp = keyset("mid", (b"x", b"y", b"z"))
+    new, np = keyset("new", (b"q", b"r", b"s"))
+    path = tmp_path / "tamper.db"
+    store = ApproverRootStateStore(path)
+    first = transition(old, mid)
+    v1 = accept(store, first, signatures(first, op, mp), initial=(old, op))
+    second = transition(mid, new, 2, v1.transition_sha256)
+    second_sigs = signatures(second, mp, np)
+    with sqlite3.connect(path) as db:
+        db.execute("UPDATE approver_root_heads SET root_json=? WHERE policy_id=?",
+                   (b'{"attacker":"00"}', first["policy_id"]))
+    with pytest.raises(ValueError, match="stored approver root is corrupt"):
+        accept(store, second, second_sigs)
+    assert store.get(first["policy_id"]).sequence == 1
+    assert len(store.history(first["policy_id"])) == 1
+
 
 def test_expired_rotation_does_not_advance_high_water(tmp_path):
     old,op=keyset("old",(b"a",b"b",b"c")); new,np=keyset("new",(b"x",b"y",b"z"))
