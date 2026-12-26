@@ -243,6 +243,7 @@ class VerifiedTrustStateBundle:
     arca_key_id: str
     arca_epoch: int
     arca_manifest_sha256: str
+    arca_publication_evidence_sha256: str
     issued_at: str
     expires_at: str
     scope_id: str
@@ -321,6 +322,7 @@ def verify_trust_state_bundle(
         arca_id=value["arca_id"], arca_key_id=value["arca_key_id"],
         arca_epoch=value["arca_epoch"],
         arca_manifest_sha256=value["arca_manifest_sha256"],
+        arca_publication_evidence_sha256=value["arca_publication_evidence_sha256"],
         issued_at=value["issued_at"], expires_at=value["expires_at"],
         scope_id=value["scope"]["scope_id"],
         scope_complete=value["scope"]["complete"],
