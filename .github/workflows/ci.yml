@@ -26,6 +26,7 @@ on:
       - feat/kee-m052-f7k-writer-fencing-e2e
       - feat/kee-m052-f7k-token-authority-contract
       - feat/kee-m052-f7k-authority-coordinator-adapter
+      - feat/kee-m052-f7k-durable-lease-evidence
   pull_request:
     branches:
       - feat/kee-m052-dr-coordinator-fencing
@@ -53,6 +54,7 @@ on:
       - feat/kee-m052-writer-fence-reference
       - feat/kee-m052-f7k-writer-fencing-e2e
       - feat/kee-m052-f7k-token-authority-contract
+      - feat/kee-m052-f7k-authority-coordinator-adapter
 
 jobs:
   test:
