@@ -839,7 +839,7 @@ def _seed_real_genesis_dependencies(store, validation_context):
     )
 
 
-def _real_epoch_validators(trust_inputs, *, fail_tree=False, verification_time=verification_time):
+def _real_epoch_validators(trust_inputs, *, fail_tree=False, verification_time="2026-12-27T00:01:00Z"):
     from kee.transparency_tree_head_adapter import verify_transparency_tree_head_candidate
 
     def verify_arca(candidate_value, validation_context):
