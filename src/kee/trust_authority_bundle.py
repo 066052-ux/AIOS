@@ -83,9 +83,11 @@ def _digest(value: object, field: str, *, nullable: bool = False) -> str | None:
 
 
 def _timestamp(value: object, field: str) -> datetime:
-    if (not isinstance(value, str) or not value.endswith("Z")
-            or len(value) > 27):
-        raise TrustBundleError(f"{field} must be an ISO-8601 UTC timestamp ending in Z")
+    if (not isinstance(value, str)
+            or not __import__("re").fullmatch(
+                r"\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{6})?Z", value
+            )):
+        raise TrustBundleError(f"{field} must be canonical UTC seconds or six-digit fractional seconds")
     try:
         parsed = datetime.fromisoformat(value[:-1] + "+00:00")
     except ValueError as exc:
@@ -151,7 +153,7 @@ def _validate_revocations(revocations: object) -> list[dict[str, object]]:
         if not isinstance(record, Mapping) or set(record) != _REVOCATION_FIELDS:
             raise TrustBundleError("revocation record has an invalid exact schema")
         item = dict(record)
-        if item["object_type"] not in _REVOCATION_TYPES:
+        if not isinstance(item["object_type"], str) or item["object_type"] not in _REVOCATION_TYPES:
             raise TrustBundleError("revocation object_type is unsupported")
         _identifier(item["object_id"], "revocation.object_id")
         _timestamp(item["revoked_at"], "revocation.revoked_at")
@@ -172,7 +174,7 @@ def validate_trust_state_bundle(bundle: Mapping[str, object]) -> dict[str, objec
     value = dict(bundle)
     if value["protocol"] != TRUST_BUNDLE_PROTOCOL:
         raise TrustBundleError("unsupported trust bundle protocol")
-    if value["schema_version"] != 1:
+    if isinstance(value["schema_version"], bool) or value["schema_version"] != 1:
         raise TrustBundleError("unsupported trust bundle schema version")
     for field in ("ita_id", "authority_key_id", "policy_id", "arca_id", "arca_key_id"):
         _identifier(value[field], field)
@@ -257,6 +259,7 @@ def verify_trust_state_bundle(
     signature: str,
     *,
     expected_ita_id: str,
+    expected_authority_key_id: str,
     pinned_authority_public_key: bytes,
     previous_generation: int = 0,
     previous_bundle_sha256: str | None = None,
@@ -273,6 +276,9 @@ def verify_trust_state_bundle(
     expected_ita_id = _identifier(expected_ita_id, "expected_ita_id")
     if value["ita_id"] != expected_ita_id:
         raise TrustBundleError("unexpected ITA identity")
+    expected_authority_key_id = _identifier(expected_authority_key_id, "expected_authority_key_id")
+    if value["authority_key_id"] != expected_authority_key_id:
+        raise TrustBundleError("unexpected ITA authority key identity")
     if not isinstance(pinned_authority_public_key, bytes) or len(pinned_authority_public_key) != 32:
         raise TrustBundleError("pinned ITA Ed25519 public key must be 32 bytes")
     if (isinstance(previous_generation, bool) or not isinstance(previous_generation, int)
