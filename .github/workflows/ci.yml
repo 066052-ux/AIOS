@@ -57,6 +57,8 @@ on:
       - feat/kee-m052-f7e-c-snapshot-witness-attestations
       - feat/kee-m052-f7e-c-witness-quorum-ledger
       - fix/kee-m052-f7e-c-ledger-signature-revalidation
+      - fix/kee-m052-f7e-c-ledger-signature-revalidation
+      - feat/kee-m052-f7e-c-witness-key-lifecycle
       - feat/kee-m052-f7e-c-witness-quorum-ledger
       - feat/kee-m052-f7e-c-epoch-retry-fork-hardening
       - feat/kee-m052-f7e-c-rfc6962-property-tests
