@@ -23,7 +23,7 @@ from kee.verifier_registry import VerifiedDomainState, VerifierRegistryError
 ROOT_OF_ROOTS_EVIDENCE_PROTOCOL = "kee.trust.root_of_roots.evidence.v1"
 ROOT_OF_ROOTS_PROFILE = "root-of-roots-v1"
 _EVIDENCE_FIELDS = frozenset({"protocol", "signatures", "history"})
-_HISTORY_FIELDS = frozenset({"transition", "signatures"})
+_HISTORY_FIELDS = frozenset({"transition", "signatures", "accepted_at"})
 
 
 def _parse_canonical(raw: bytes, label: str) -> Any:
@@ -119,6 +119,7 @@ def verify_root_of_roots_candidate(
         if not isinstance(tail, Mapping) or set(tail) != _HISTORY_FIELDS:
             raise VerifierRegistryError("last Root-of-Roots history record has invalid schema")
         if (canonical_json(tail["transition"]) != prior.canonical_object
+                or tail["accepted_at"] != predecessor.accepted_at
                 or canonical_json({
                     "protocol": ROOT_OF_ROOTS_EVIDENCE_PROTOCOL,
                     "signatures": tail["signatures"],
@@ -140,7 +141,9 @@ def verify_root_of_roots_candidate(
             for index, record in enumerate(history, start=1):
                 if not isinstance(record, Mapping) or set(record) != _HISTORY_FIELDS:
                     raise VerifierRegistryError(f"history record {index} has invalid exact schema")
-                if not isinstance(record["transition"], Mapping) or not isinstance(record["signatures"], list):
+                if (not isinstance(record["transition"], Mapping)
+                        or not isinstance(record["signatures"], list)
+                        or not isinstance(record["accepted_at"], str)):
                     raise VerifierRegistryError(f"history record {index} is malformed")
                 normalized_history.append((record["transition"], record["signatures"]))
             last_transition = history[-1]["transition"]
@@ -161,6 +164,9 @@ def verify_root_of_roots_candidate(
                 expected_root_sha256=current_digest,
                 verification_time=verification_time,
                 minimum_threshold=minimum_threshold,
+                transition_verification_times=tuple(
+                    record["accepted_at"] for record in history
+                ),
             )
             current_keys = dict(reconstructed.signer_keys)
             current_threshold = reconstructed.root_threshold
