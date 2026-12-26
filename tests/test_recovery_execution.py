@@ -60,7 +60,11 @@ def test_journal_provider_outage_blocks_executor():
  assert not calls
 def test_start_audit_failure_blocks_executor():
  class Broken:
-  def append(self,event):raise RuntimeError("offline")
+  def __init__(self):self.calls=0
+  def append(self,event):
+   self.calls+=1
+   if self.calls==2:raise RuntimeError("offline")
+   return f"audit-{self.calls}"
  calls=[];j=Journal()
  with pytest.raises(RecoveryExecutionError,match="start audit unavailable"):
   run(audit=Broken(),journal=j,executor=lambda **kw:calls.append(kw))
