@@ -9,6 +9,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from kee.anchor_protocol import canonical_json
 from kee.trust_authority_bundle import TRUST_BUNDLE_PROTOCOL, trust_state_bundle_signing_digest
+from kee.approver_root_rotation import approver_root_digest
 from kee.trust_chain import (
     ITA_AUTHORIZATION_PROTOCOL,
     RootOfRootsTrustAnchor,
@@ -17,6 +18,7 @@ from kee.trust_chain import (
     root_of_roots_digest,
     verify_ita_authority_authorization,
     verify_root_anchored_trust_bundle,
+    verify_root_anchored_trust_chain,
 )
 
 
@@ -276,4 +278,60 @@ def test_root_anchored_verifier_rejects_bundle_signed_by_unrelated_key():
             trust_anchor=anchor, expected_ita_id="ita-prod",
             expected_authority_key_id="ita-key-v3", required_scope_id="production",
             verification_time="2026-12-26T12:00:00Z",
+        )
+
+
+def test_root_anchored_chain_binds_bundle_to_external_approver_root_genesis():
+    anchor, authorization, signatures, _ = fixture()
+    approver_a, approver_pub_a = key(0x61)
+    approver_b, approver_pub_b = key(0x62)
+    pinned_approver_root = {
+        "approver-a": approver_pub_a,
+        "approver-b": approver_pub_b,
+    }
+    bundle = bundle_for_root(anchor)
+    bundle["approver_root_generation"] = 1
+    bundle["approver_root_sha256"] = approver_root_digest(pinned_approver_root)
+    ita_private = Ed25519PrivateKey.from_private_bytes(bytes([0x51]) * 32)
+    raw_bundle = canonical_json(bundle)
+    bundle_signature = ita_private.sign(trust_state_bundle_signing_digest(bundle)).hex()
+
+    verified = verify_root_anchored_trust_chain(
+        raw_bundle, bundle_signature, canonical_json(authorization), signatures, [],
+        trust_anchor=anchor, expected_ita_id="ita-prod",
+        expected_authority_key_id="ita-key-v3", required_scope_id="production",
+        verification_time="2026-12-26T12:00:00Z",
+        initial_approver_keys=pinned_approver_root,
+        initial_root_threshold=2,
+        initial_approver_root_generation=1,
+        minimum_approver_root_threshold=2,
+    )
+    assert verified.bootstrap.bundle.approver_root_sha256 == approver_root_digest(pinned_approver_root)
+    assert verified.approver_root.root_sha256 == approver_root_digest(pinned_approver_root)
+    assert verified.approver_root.generation == 1
+    assert dict(verified.approver_root.approver_keys) == pinned_approver_root
+
+
+def test_root_anchored_chain_rejects_bundle_self_asserted_approver_root():
+    anchor, authorization, signatures, _ = fixture()
+    _, approver_pub_a = key(0x61)
+    _, approver_pub_b = key(0x62)
+    pinned_approver_root = {"approver-a": approver_pub_a, "approver-b": approver_pub_b}
+    bundle = bundle_for_root(anchor)
+    bundle["approver_root_generation"] = 1
+    bundle["approver_root_sha256"] = "22" * 32
+    ita_private = Ed25519PrivateKey.from_private_bytes(bytes([0x51]) * 32)
+    raw_bundle = canonical_json(bundle)
+    bundle_signature = ita_private.sign(trust_state_bundle_signing_digest(bundle)).hex()
+
+    with pytest.raises(TrustChainError, match="approver-root digest"):
+        verify_root_anchored_trust_chain(
+            raw_bundle, bundle_signature, canonical_json(authorization), signatures, [],
+            trust_anchor=anchor, expected_ita_id="ita-prod",
+            expected_authority_key_id="ita-key-v3", required_scope_id="production",
+            verification_time="2026-12-26T12:00:00Z",
+            initial_approver_keys=pinned_approver_root,
+            initial_root_threshold=2,
+            initial_approver_root_generation=1,
+            minimum_approver_root_threshold=2,
         )
