@@ -859,9 +859,7 @@ def enforce_bundle_revocations(
     active_objects = {
         "ita_authority_key": {authority.authority_key_id},
         "root_of_roots_key": set(authority.root_signer_ids),
-        "approver_key": {
-            set(chain.approver_root.signer_ids)
-        } | set(verified_policy.policy.approver_ids),
+        "approver_key": set(chain.approver_root.signer_ids) | set(verified_policy.policy.approver_ids),
         "trust_policy": {verified_policy.policy.policy_id},
         "transparency_log_key": {f"{_identifier(log_id, 'log_id')}:{_identifier(log_key_id, 'log_key_id')}"},
         "arca_key": {_identifier(arca_key_id, "arca_key_id")},
