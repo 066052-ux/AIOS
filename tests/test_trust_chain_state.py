@@ -209,3 +209,18 @@ def test_initialization_is_explicit_and_idempotent(tmp_path):
     different = replace(initial, log_tree_root_sha256="aa" * 32)
     with pytest.raises(TrustChainStateConflictError, match="initialized differently"):
         store.initialize(different)
+
+
+def test_candidate_must_bind_to_exact_current_snapshot_even_with_matching_cas(tmp_path):
+    store = SQLiteTrustChainHighWaterStore(tmp_path / "high-water.sqlite")
+    initial = empty_state()
+    store.initialize(initial)
+    detached_candidate = replace(
+        first_candidate(initial),
+        previous_state_sha256="aa" * 32,
+    )
+    with pytest.raises(TrustChainStateConflictError, match="not verified against"):
+        store.commit(
+            detached_candidate,
+            expected_current_sha256=initial.state_sha256,
+        )
