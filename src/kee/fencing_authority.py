@@ -30,7 +30,6 @@ class LeaseRequest:
     scope: FencingScope
     owner_id: str
     owner_region: str
-    target_region: str
     drill_id: str
     idempotency_key: str
     ttl_seconds: int
@@ -127,12 +126,10 @@ def validate_lease_request(request: object) -> LeaseRequest:
     if not isinstance(request, LeaseRequest):
         raise FencingAuthorityError("request must be a LeaseRequest")
     validate_scope(request.scope)
-    for field in ("owner_id", "owner_region", "target_region", "drill_id",
+    for field in ("owner_id", "owner_region", "drill_id",
                   "idempotency_key"):
         _text(getattr(request, field), field)
     _positive_int(request.ttl_seconds, "ttl_seconds")
-    if request.owner_region == request.target_region:
-        raise FencingAuthorityError("owner and target regions must differ")
     return request
 
 
@@ -140,16 +137,13 @@ def validate_lease_grant(grant: object) -> LeaseGrant:
     if not isinstance(grant, LeaseGrant):
         raise FencingAuthorityError("authority must return a LeaseGrant")
     validate_scope(grant.scope)
-    for field in ("lease_id", "owner_id", "owner_region", "target_region",
-                  "drill_id", "idempotency_key", "proof"):
+    for field in ("lease_id", "owner_id", "owner_region", "drill_id", "idempotency_key", "proof"):
         _text(getattr(grant, field), field)
     for field in ("fencing_token", "lease_epoch", "owner_generation",
                   "authority_term", "issued_at_epoch", "expires_at_epoch"):
         _positive_int(getattr(grant, field), field)
     if grant.expires_at_epoch <= grant.issued_at_epoch:
         raise FencingAuthorityError("lease expiry must follow issue time")
-    if grant.owner_region == grant.target_region:
-        raise FencingAuthorityError("owner and target regions must differ")
     return grant
 
 
