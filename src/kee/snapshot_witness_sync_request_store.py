@@ -162,6 +162,23 @@ class SQLiteSnapshotWitnessSyncRequestStore:
         with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
             try:
+                # Older application processes may still insert rows without
+                # the indexed timestamp column. Repair a bounded number before
+                # selecting expired rows so rolling upgrades cannot strand
+                # NULL-timestamp records outside the retention index.
+                legacy_rows = db.execute(
+                    "SELECT message_id, received_at FROM processed_sync_requests "
+                    "WHERE received_at_us IS NULL ORDER BY message_id LIMIT ?",
+                    (batch_size,),
+                ).fetchall()
+                db.executemany(
+                    "UPDATE processed_sync_requests SET received_at_us=? "
+                    "WHERE message_id=? AND received_at_us IS NULL",
+                    (
+                        (_epoch_microseconds(_utc(received_at, "received_at")), message_id)
+                        for message_id, received_at in legacy_rows
+                    ),
+                )
                 expired_ids = [
                     row[0]
                     for row in db.execute(
