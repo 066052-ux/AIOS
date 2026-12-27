@@ -791,3 +791,93 @@ def test_migrated_store_initialization_does_not_wait_for_writer_lock(tmp_path):
         pytest.fail("initializer process did not exit")
     assert child.exitcode == 0
     assert outcome == {"status": "initialized"}
+
+
+def _initialize_request_store_concurrently(database, start_barrier, results):
+    try:
+        start_barrier.wait(timeout=15)
+        SQLiteSnapshotWitnessSyncRequestStore(database)
+        results.put({"status": "initialized"})
+    except Exception as exc:
+        results.put({"error": repr(exc)})
+        raise
+
+
+def test_concurrent_legacy_initializers_serialize_and_complete_migration(tmp_path):
+    import multiprocessing
+    import sqlite3
+
+    database = str(tmp_path / "concurrent-legacy-migration.db")
+    row_count = 750
+    received_at = "2026-12-27T00:00:00.654321Z"
+    with sqlite3.connect(database) as db:
+        db.execute("""CREATE TABLE processed_sync_requests (
+            message_id TEXT PRIMARY KEY,
+            sender_node_id TEXT NOT NULL,
+            cluster_id TEXT NOT NULL,
+            scope_id TEXT NOT NULL,
+            issued_at TEXT NOT NULL,
+            received_at TEXT NOT NULL,
+            message_sha256 TEXT NOT NULL,
+            response_json TEXT NOT NULL
+        )""")
+        db.executemany(
+            "INSERT INTO processed_sync_requests VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                (
+                    f"concurrent-legacy-{index:05d}", "node-a", CLUSTER, SCOPE,
+                    "2026-12-27T00:00:00Z", received_at, "digest", "{}",
+                )
+                for index in range(row_count)
+            ),
+        )
+
+    context = multiprocessing.get_context("spawn")
+    start_barrier = context.Barrier(3)
+    results = context.Queue()
+    workers = [
+        context.Process(
+            target=_initialize_request_store_concurrently,
+            args=(database, start_barrier, results),
+        )
+        for _ in range(2)
+    ]
+    for worker in workers:
+        worker.start()
+
+    try:
+        # Release both initializers together so their schema checks and
+        # BEGIN IMMEDIATE migration paths contend on the same legacy database.
+        start_barrier.wait(timeout=15)
+        for worker in workers:
+            worker.join(timeout=20)
+        for worker in workers:
+            if worker.is_alive():
+                pytest.fail("concurrent legacy initializer did not finish")
+        assert [worker.exitcode for worker in workers] == [0, 0]
+        outcomes = [results.get(timeout=5) for _ in workers]
+        assert outcomes == [
+            {"status": "initialized"},
+            {"status": "initialized"},
+        ]
+    finally:
+        for worker in workers:
+            if worker.is_alive():
+                worker.terminate()
+                worker.join(timeout=5)
+
+    with sqlite3.connect(database) as db:
+        count, min_timestamp, max_timestamp, null_count = db.execute(
+            "SELECT COUNT(*), MIN(received_at_us), MAX(received_at_us), "
+            "SUM(received_at_us IS NULL) FROM processed_sync_requests"
+        ).fetchone()
+        index_columns = [
+            row[2] for row in db.execute(
+                "PRAGMA index_info(idx_processed_sync_requests_received_at_us)"
+            ).fetchall()
+        ]
+
+    assert count == row_count
+    assert min_timestamp == max_timestamp == 1798329600654321
+    assert null_count == 0
+    assert index_columns == ["received_at_us", "message_id"]
