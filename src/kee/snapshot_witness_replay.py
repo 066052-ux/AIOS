@@ -52,10 +52,11 @@ class SQLiteSnapshotWitnessReplayStore:
     """
 
     def __init__(self, database: str | Path):
-        self.database = str(database)
-        if self.database == ":memory:":
+        if str(database) == ":memory:":
             raise ValueError("snapshot witness replay store requires file-backed SQLite")
-        Path(self.database).expanduser().resolve().parent.mkdir(parents=True, exist_ok=True)
+        database_path = Path(database).expanduser().resolve()
+        database_path.parent.mkdir(parents=True, exist_ok=True)
+        self.database = str(database_path)
         with closing(self._connect()) as db:
             db.execute("""CREATE TABLE IF NOT EXISTS received_sync_messages (
                 message_id TEXT PRIMARY KEY,
@@ -173,10 +174,6 @@ class SQLiteSnapshotWitnessReplayStore:
 
         issued = _utc(statement["issued_at"], "issued_at")
         age = (receiver_time - issued).total_seconds()
-        if age > max_age_seconds:
-            raise SnapshotWitnessReplayError("sync message is stale")
-        if age < -max_future_skew_seconds:
-            raise SnapshotWitnessReplayError("sync message issued_at is too far in the future")
 
         message_id = _identifier(statement["message_id"], "message_id")
         sender = _identifier(statement["sender_node_id"], "sender_node_id")
@@ -209,6 +206,17 @@ class SQLiteSnapshotWitnessReplayStore:
                         "request_id": request_id, "message_sha256": digest,
                         "statement": statement,
                     }
+
+                # Freshness and pending-request expiry are checked only when
+                # first reserving a message. An authenticated exact retry of
+                # a previously reserved message must remain recoverable after
+                # a process outage that exceeds either time window.
+                if age > max_age_seconds:
+                    raise SnapshotWitnessReplayError("sync message is stale")
+                if age < -max_future_skew_seconds:
+                    raise SnapshotWitnessReplayError(
+                        "sync message issued_at is too far in the future"
+                    )
 
                 if message_type == "sync_response":
                     pending = db.execute(
