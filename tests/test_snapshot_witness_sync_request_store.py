@@ -243,3 +243,56 @@ def test_invalid_signature_does_not_reserve_request_message_id(tmp_path):
     accepted = process(store, request, sender, lambda: {"response": "valid"})
     assert accepted["status"] == "accepted"
     assert accepted["response"] == {"response": "valid"}
+
+
+
+def _crash_request_builder_process(database, request, trusted_public_key):
+    import os
+
+    store = SQLiteSnapshotWitnessSyncRequestStore(database)
+    store.get_or_create_response(
+        request,
+        trusted_node_keys={"node-a": trusted_public_key},
+        expected_cluster_id=CLUSTER,
+        expected_scope_id=SCOPE,
+        expected_recipient_node_id="node-b",
+        now=NOW,
+        build_response=lambda: os._exit(23),
+    )
+
+
+def test_process_crash_during_builder_rolls_back_request_transaction(tmp_path):
+    import multiprocessing
+
+    sender = NodeSigner("node-a")
+    request = make_request(sender)
+    database = str(tmp_path / "crash-recovery.db")
+    SQLiteSnapshotWitnessSyncRequestStore(database)
+
+    context = multiprocessing.get_context("spawn")
+    child = context.Process(
+        target=_crash_request_builder_process,
+        args=(database, request, sender.public_bytes),
+    )
+    child.start()
+    child.join(timeout=15)
+    if child.is_alive():
+        child.terminate()
+        child.join(timeout=5)
+        pytest.fail("request builder child process did not terminate")
+    assert child.exitcode == 23
+
+    recovered_store = SQLiteSnapshotWitnessSyncRequestStore(database)
+    recovered = recovered_store.get_or_create_response(
+        request,
+        trusted_node_keys={"node-a": sender.public_bytes},
+        expected_cluster_id=CLUSTER,
+        expected_scope_id=SCOPE,
+        expected_recipient_node_id="node-b",
+        now=NOW,
+        build_response=lambda: {"response": "recovered-after-process-crash"},
+    )
+    assert recovered["status"] == "accepted"
+    assert recovered["response"] == {
+        "response": "recovered-after-process-crash"
+    }
