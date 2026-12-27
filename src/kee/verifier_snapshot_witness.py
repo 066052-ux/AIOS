@@ -86,6 +86,32 @@ class SnapshotWitnessPolicy:
         object.__setattr__(self, "revoked_keys", MappingProxyType(revoked_copy))
 
 
+def snapshot_witness_policy_digest(policy: SnapshotWitnessPolicy) -> str:
+    """Return a content-addressed fingerprint for an immutable witness policy."""
+    if not isinstance(policy, SnapshotWitnessPolicy):
+        raise SnapshotWitnessError("policy must be a SnapshotWitnessPolicy")
+    canonical_policy = {
+        "format": "kee.m052.f7e.c.snapshot-witness-policy.v1",
+        "policy_id": policy.policy_id,
+        "threshold": policy.threshold,
+        "trusted_keys": {
+            witness_id: {
+                key_id: public_key.hex()
+                for key_id, public_key in sorted(versions.items())
+            }
+            for witness_id, versions in sorted(policy.trusted_keys.items())
+        },
+        "revoked_keys": {
+            witness_id: dict(sorted(versions.items()))
+            for witness_id, versions in sorted(policy.revoked_keys.items())
+        },
+    }
+    return sha256(
+        b"KEE:M052:F7E:C:SNAPSHOT:WITNESS:POLICY:V1\\0"
+        + canonical_json(canonical_policy)
+    ).hexdigest()
+
+
 def _digest(value: object, field: str, *, nullable: bool = False) -> None:
     if nullable and value is None:
         return
@@ -314,6 +340,7 @@ def verify_snapshot_witness_quorum(
     unsigned = {
         "protocol": QUORUM_PROTOCOL, "scope_id": expected_scope_id,
         "policy_id": policy.policy_id,
+        "policy_sha256": snapshot_witness_policy_digest(policy),
         "snapshot_sha256": expected_snapshot_sha256,
         "verified_heads_sha256": expected_verified_heads_sha256,
         "generation": next(iter(generations)),
@@ -329,7 +356,8 @@ def verify_snapshot_witness_quorum(
 
 __all__ = [
     "ATTESTATION_PROTOCOL", "SnapshotWitnessError", "SnapshotWitnessConflict",
-    "SnapshotWitnessPolicy", "snapshot_digest", "verified_heads_digest",
+    "SnapshotWitnessPolicy", "snapshot_witness_policy_digest",
+    "snapshot_digest", "verified_heads_digest",
     "create_snapshot_attestation", "verify_snapshot_attestation",
     "verify_snapshot_witness_quorum",
 ]
