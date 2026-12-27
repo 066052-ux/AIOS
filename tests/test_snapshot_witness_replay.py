@@ -235,3 +235,139 @@ def test_replay_store_expands_home_directory(monkeypatch, tmp_path):
 
     assert store.database == str(tmp_path / "replay.db")
     assert (tmp_path / "replay.db").is_file()
+
+
+def _insert_inbox_row(db, *, message_id, message_type="sync_request",
+                      request_id=None, received_at=NOW, status="accepted"):
+    db.execute(
+        "INSERT INTO received_sync_messages "
+        "(message_id, sender_node_id, message_type, request_id, cluster_id, "
+        "scope_id, issued_at, received_at, message_sha256, status) "
+        "VALUES (?, 'node-a', ?, ?, ?, ?, ?, ?, ?, ?)",
+        (message_id, message_type, request_id, CLUSTER, SCOPE, NOW,
+         received_at, "a" * 64, status),
+    )
+
+
+def test_received_cleanup_deletes_only_old_terminal_rows_in_bounded_batches(tmp_path):
+    import sqlite3
+
+    store = SQLiteSnapshotWitnessReplayStore(tmp_path / "inbox-cleanup.db")
+    with sqlite3.connect(store.database) as db:
+        _insert_inbox_row(db, message_id="old-accepted",
+                          received_at="2026-12-26T23:00:00Z", status="accepted")
+        _insert_inbox_row(db, message_id="old-rejected",
+                          received_at="2026-12-26T22:00:00Z", status="rejected")
+        _insert_inbox_row(db, message_id="boundary",
+                          received_at=NOW, status="accepted")
+        _insert_inbox_row(db, message_id="processing",
+                          received_at="2026-12-26T20:00:00Z", status="processing")
+
+    assert store.delete_received_before(NOW, batch_size=1) == 1
+    assert store.delete_received_before(NOW, batch_size=1) == 1
+    assert store.delete_received_before(NOW, batch_size=1) == 0
+    with sqlite3.connect(store.database) as db:
+        remaining = dict(db.execute(
+            "SELECT message_id, status FROM received_sync_messages"
+        ).fetchall())
+    assert remaining == {"boundary": "accepted", "processing": "processing"}
+
+
+def test_received_cleanup_uses_parsed_utc_timestamps_for_fractional_boundary(tmp_path):
+    import sqlite3
+
+    store = SQLiteSnapshotWitnessReplayStore(tmp_path / "fractional-cleanup.db")
+    with sqlite3.connect(store.database) as db:
+        _insert_inbox_row(
+            db, message_id="before",
+            received_at="2026-12-26T23:59:59.999999Z",
+        )
+        _insert_inbox_row(db, message_id="at-cutoff", received_at=NOW)
+
+    assert store.delete_received_before(NOW, batch_size=10) == 1
+    with sqlite3.connect(store.database) as db:
+        assert db.execute(
+            "SELECT message_id FROM received_sync_messages"
+        ).fetchall() == [("at-cutoff",)]
+
+
+def test_pending_cleanup_respects_strict_grace_and_processing_response_reference(tmp_path):
+    import sqlite3
+
+    store = SQLiteSnapshotWitnessReplayStore(tmp_path / "pending-cleanup.db")
+    for request_id, expires_at in (
+        ("old", "2026-12-26T23:58:00Z"),
+        ("boundary", "2026-12-26T23:59:00Z"),
+        ("processing-ref", "2026-12-26T23:57:00Z"),
+    ):
+        store.register_pending_request(
+            request_id=request_id, peer_node_id="node-b",
+            cluster_id=CLUSTER, scope_id=SCOPE,
+            created_at="2026-12-26T23:00:00Z", expires_at=expires_at,
+        )
+    with sqlite3.connect(store.database) as db:
+        _insert_inbox_row(
+            db, message_id="response-processing",
+            message_type="sync_response", request_id="processing-ref",
+            received_at="2026-12-26T23:00:00Z", status="processing",
+        )
+
+    assert store.delete_expired_pending_requests(
+        NOW, grace_seconds=60, batch_size=10
+    ) == 1
+    with sqlite3.connect(store.database) as db:
+        remaining = {
+            row[0] for row in db.execute(
+                "SELECT request_id FROM pending_sync_requests"
+            ).fetchall()
+        }
+    assert remaining == {"boundary", "processing-ref"}
+
+    with sqlite3.connect(store.database) as db:
+        db.execute(
+            "UPDATE received_sync_messages SET status='accepted' "
+            "WHERE message_id='response-processing'"
+        )
+    assert store.delete_expired_pending_requests(
+        NOW, grace_seconds=60, batch_size=10
+    ) == 1
+    with sqlite3.connect(store.database) as db:
+        assert db.execute(
+            "SELECT request_id FROM pending_sync_requests"
+        ).fetchall() == [("boundary",)]
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"grace_seconds": -1, "batch_size": 10},
+        {"grace_seconds": True, "batch_size": 10},
+        {"grace_seconds": 0, "batch_size": 0},
+        {"grace_seconds": 0, "batch_size": True},
+    ],
+)
+def test_pending_cleanup_rejects_invalid_bounds(tmp_path, kwargs):
+    store = SQLiteSnapshotWitnessReplayStore(tmp_path / "invalid-pending-cleanup.db")
+    with pytest.raises(SnapshotWitnessReplayError):
+        store.delete_expired_pending_requests(NOW, **kwargs)
+
+
+def test_retention_cleanup_rolls_back_when_delete_trigger_fails(tmp_path):
+    import sqlite3
+
+    store = SQLiteSnapshotWitnessReplayStore(tmp_path / "cleanup-rollback.db")
+    with sqlite3.connect(store.database) as db:
+        _insert_inbox_row(
+            db, message_id="old",
+            received_at="2026-12-26T23:00:00Z", status="accepted",
+        )
+        db.execute(
+            "CREATE TRIGGER fail_inbox_cleanup BEFORE DELETE ON received_sync_messages "
+            "BEGIN SELECT RAISE(ABORT, 'injected cleanup failure'); END"
+        )
+    with pytest.raises(sqlite3.IntegrityError, match="injected cleanup failure"):
+        store.delete_received_before(NOW, batch_size=10)
+    with sqlite3.connect(store.database) as db:
+        assert db.execute(
+            "SELECT message_id FROM received_sync_messages"
+        ).fetchall() == [("old",)]
