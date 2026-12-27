@@ -1,0 +1,139 @@
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
+
+import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+from kee.snapshot_witness_replay import SnapshotWitnessReplayError
+from kee.snapshot_witness_sync import create_sync_message, _message_digest
+from kee.snapshot_witness_sync_request_store import (
+    SQLiteSnapshotWitnessSyncRequestStore,
+)
+
+NOW = "2026-12-27T00:00:00Z"
+CLUSTER = "request-replay-cluster"
+SCOPE = "request-replay-scope"
+
+
+class NodeSigner:
+    def __init__(self, node_id):
+        self.node_id = node_id
+        self.private_key = Ed25519PrivateKey.generate()
+
+    def sign_digest(self, digest):
+        return self.private_key.sign(digest)
+
+    @property
+    def public_bytes(self):
+        return self.private_key.public_key().public_bytes(
+            encoding=serialization.Encoding.Raw,
+            format=serialization.PublicFormat.Raw,
+        )
+
+
+def make_request(signer):
+    return create_sync_message(
+        message_type="sync_request",
+        cluster_id=CLUSTER,
+        scope_id=SCOPE,
+        recipient_node_id="node-b",
+        signer=signer,
+        issued_at=NOW,
+        payload={"known_generation": 0, "known_certificate_sha256": None},
+    )
+
+
+def process(store, request, signer, callback):
+    return store.get_or_create_response(
+        request,
+        trusted_node_keys={"node-a": signer.public_bytes},
+        expected_cluster_id=CLUSTER,
+        expected_scope_id=SCOPE,
+        expected_recipient_node_id="node-b",
+        now=NOW,
+        build_response=callback,
+    )
+
+
+def test_duplicate_request_returns_exact_persisted_response_after_restart(tmp_path):
+    sender = NodeSigner("node-a")
+    request = make_request(sender)
+    response = {"statement": {"message_id": "stable-response"}, "signature_hex": "a" * 128}
+    calls = []
+    store = SQLiteSnapshotWitnessSyncRequestStore(tmp_path / "requests.db")
+
+    first = process(store, request, sender, lambda: calls.append("built") or response)
+    restarted = SQLiteSnapshotWitnessSyncRequestStore(tmp_path / "requests.db")
+    second = process(restarted, request, sender, lambda: calls.append("rebuilt") or {})
+
+    assert first == {"status": "accepted", "message_id": request["statement"]["message_id"],
+                     "response": response}
+    assert second == {"status": "already_processed",
+                      "message_id": request["statement"]["message_id"],
+                      "response": response}
+    assert calls == ["built"]
+
+
+def test_concurrent_duplicate_requests_build_only_one_response(tmp_path):
+    sender = NodeSigner("node-a")
+    request = make_request(sender)
+    store_path = tmp_path / "requests.db"
+    response = {"response": "same"}
+    calls = []
+
+    def deliver(_):
+        store = SQLiteSnapshotWitnessSyncRequestStore(store_path)
+
+        def build():
+            calls.append(1)
+            return response
+
+        return process(store, request, sender, build)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(deliver, range(2)))
+
+    assert sorted(result["status"] for result in results) == [
+        "accepted", "already_processed"
+    ]
+    assert all(result["response"] == response for result in results)
+    assert len(calls) == 1
+
+
+def test_same_request_message_id_with_different_signed_content_is_equivocation(tmp_path):
+    sender = NodeSigner("node-a")
+    request = make_request(sender)
+    store = SQLiteSnapshotWitnessSyncRequestStore(tmp_path / "requests.db")
+    process(store, request, sender, lambda: {"response": "first"})
+
+    conflicting_statement = {
+        **request["statement"],
+        "payload": {"known_generation": 1, "known_certificate_sha256": sha256(b"x").hexdigest()},
+    }
+    conflicting = {
+        "statement": conflicting_statement,
+        "signature_hex": sender.sign_digest(_message_digest(conflicting_statement)).hex(),
+    }
+
+    with pytest.raises(SnapshotWitnessReplayError, match="message_id equivocation"):
+        process(store, conflicting, sender, lambda: {"response": "second"})
+
+
+def test_stale_or_future_requests_are_rejected_before_persistence(tmp_path):
+    sender = NodeSigner("node-a")
+    store = SQLiteSnapshotWitnessSyncRequestStore(tmp_path / "requests.db")
+    stale_statement = {**make_request(sender)["statement"], "issued_at": "2026-12-26T23:00:00Z"}
+    stale = {"statement": stale_statement,
+             "signature_hex": sender.sign_digest(_message_digest(stale_statement)).hex()}
+
+    with pytest.raises(SnapshotWitnessReplayError, match="sync message is stale"):
+        process(store, stale, sender, lambda: {"response": "never"})
+
+    future_statement = {**make_request(sender)["statement"], "issued_at": "2026-12-27T00:01:00Z"}
+    future = {"statement": future_statement,
+              "signature_hex": sender.sign_digest(_message_digest(future_statement)).hex()}
+    with pytest.raises(SnapshotWitnessReplayError, match="too far in the future"):
+        process(store, future, sender, lambda: {"response": "never"})
