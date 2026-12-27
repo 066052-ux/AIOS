@@ -89,6 +89,7 @@ on:
       - feat/kee-m052-failure-hardening
       - feat/kee-m052-https-e2e-v3
       - main
+      - feat/kee-m052-f7e-d-witness-sync-executor
       - feat/kee-m052-protocol-primitives
       - docs/kee-m052-remote-anchor-service-contract
       - feat/kee-m052-anchor-http-server
