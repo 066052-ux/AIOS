@@ -10,7 +10,10 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from kee.anchor_protocol import canonical_json
 from kee.snapshot_witness_ledger import SQLiteSnapshotWitnessLedger
-from kee.snapshot_witness_replay import SQLiteSnapshotWitnessReplayStore
+from kee.snapshot_witness_replay import (
+    SnapshotWitnessReplayError,
+    SQLiteSnapshotWitnessReplayStore,
+)
 from kee.snapshot_witness_sync_runtime import (
     SnapshotWitnessSyncRuntimeError,
     apply_sync_response,
@@ -359,3 +362,63 @@ def test_node_restart_preserves_replay_protection_for_accepted_response(tmp_path
         "message_id": response["statement"]["message_id"],
     }
     assert chain(ledgers["node-c"], policy) == accepted_chain
+
+
+def test_tampered_node_response_is_rejected_without_consuming_valid_request(tmp_path):
+    policy, witnesses, nodes, ledgers, replay = make_world(tmp_path)
+    add_generation(ledgers["node-a"], 1, None, policy, witnesses, "canonical")
+
+    request = create_sync_request(
+        signer=nodes["node-c"],
+        peer_node_id="node-a",
+        cluster_id=CLUSTER,
+        scope_id=SCOPE,
+        ledger=ledgers["node-c"],
+        policy=policy,
+        replay_store=replay["node-c"],
+        issued_at=NOW,
+        expires_at="2026-12-27T00:05:00Z",
+    )
+    response = build_sync_response(
+        signed_request=request,
+        trusted_node_keys={"node-c": nodes["node-c"].public_bytes},
+        local_node_id="node-a",
+        signer=nodes["node-a"],
+        cluster_id=CLUSTER,
+        scope_id=SCOPE,
+        ledger=ledgers["node-a"],
+        policy=policy,
+        issued_at=NOW,
+    )
+    tampered = dict(response)
+    signature = tampered["signature_hex"]
+    tampered["signature_hex"] = ("0" if signature[0] != "0" else "1") + signature[1:]
+
+    with pytest.raises(SnapshotWitnessReplayError, match="signature verification failed"):
+        apply_sync_response(
+            signed_response=tampered,
+            trusted_node_keys={"node-a": nodes["node-a"].public_bytes},
+            local_node_id="node-c",
+            cluster_id=CLUSTER,
+            scope_id=SCOPE,
+            now=NOW,
+            ledger=ledgers["node-c"],
+            policy=policy,
+            replay_store=replay["node-c"],
+        )
+
+    # Authentication failure happens before inbox reservation; the legitimate
+    # signed response can still satisfy the same durable pending request.
+    accepted = apply_sync_response(
+        signed_response=response,
+        trusted_node_keys={"node-a": nodes["node-a"].public_bytes},
+        local_node_id="node-c",
+        cluster_id=CLUSTER,
+        scope_id=SCOPE,
+        now=NOW,
+        ledger=ledgers["node-c"],
+        policy=policy,
+        replay_store=replay["node-c"],
+    )
+    assert accepted["status"] == "accepted"
+    assert chain(ledgers["node-c"], policy) == chain(ledgers["node-a"], policy)
