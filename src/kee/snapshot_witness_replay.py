@@ -1,9 +1,4 @@
-"""Durable replay protection for signed snapshot-witness sync envelopes.
-
-Freshness is evaluated against a receiver-supplied clock. The sender's signed
-issued_at is never treated as trusted time. Pending outbound requests are
-persisted so responses can be correlated exactly once across process restarts.
-"""
+"""Durable replay protection and crash-recoverable processing for witness sync."""
 from __future__ import annotations
 
 from contextlib import closing
@@ -14,14 +9,11 @@ import sqlite3
 from typing import Mapping
 
 from kee.anchor_protocol import canonical_json
-from kee.snapshot_witness_sync import (
-    SnapshotWitnessSyncError,
-    verify_sync_message,
-)
+from kee.snapshot_witness_sync import SnapshotWitnessSyncError, verify_sync_message
 
 
 class SnapshotWitnessReplayError(ValueError):
-    """A replayed, stale, unsolicited, or inconsistently correlated sync message."""
+    """A replayed, stale, unsolicited, or inconsistently correlated message."""
 
 
 def _utc(value: object, field: str) -> datetime:
@@ -43,8 +35,21 @@ def _identifier(value: object, field: str) -> str:
     return value
 
 
+def _digest(value: object, field: str, *, nullable: bool = False) -> None:
+    if nullable and value is None:
+        return
+    if (not isinstance(value, str) or len(value) != 64
+            or any(char not in "0123456789abcdef" for char in value)):
+        raise SnapshotWitnessReplayError(f"{field} must be lowercase SHA-256 hex")
+
+
 class SQLiteSnapshotWitnessReplayStore:
-    """File-backed durable replay and one-time response-correlation store."""
+    """File-backed replay inbox and pending outbound-request store.
+
+    Message reservation and completion are separate so a caller can validate
+    and commit a quorum certificate before consuming its response correlation.
+    A process crash leaves a processing row that can safely be retried.
+    """
 
     def __init__(self, database: str | Path):
         self.database = str(database)
@@ -61,16 +66,40 @@ class SQLiteSnapshotWitnessReplayStore:
                 scope_id TEXT NOT NULL,
                 issued_at TEXT NOT NULL,
                 received_at TEXT NOT NULL,
-                message_sha256 TEXT NOT NULL
+                message_sha256 TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'accepted'
             )""")
+            columns = {row[1] for row in db.execute(
+                "PRAGMA table_info(received_sync_messages)"
+            ).fetchall()}
+            if "status" not in columns:
+                db.execute(
+                    "ALTER TABLE received_sync_messages "
+                    "ADD COLUMN status TEXT NOT NULL DEFAULT 'accepted'"
+                )
             db.execute("""CREATE TABLE IF NOT EXISTS pending_sync_requests (
                 request_id TEXT PRIMARY KEY,
                 peer_node_id TEXT NOT NULL,
                 cluster_id TEXT NOT NULL,
                 scope_id TEXT NOT NULL,
                 created_at TEXT NOT NULL,
-                expires_at TEXT NOT NULL
+                expires_at TEXT NOT NULL,
+                known_generation INTEGER NOT NULL DEFAULT 0,
+                known_certificate_sha256 TEXT
             )""")
+            pending_columns = {row[1] for row in db.execute(
+                "PRAGMA table_info(pending_sync_requests)"
+            ).fetchall()}
+            if "known_generation" not in pending_columns:
+                db.execute(
+                    "ALTER TABLE pending_sync_requests "
+                    "ADD COLUMN known_generation INTEGER NOT NULL DEFAULT 0"
+                )
+            if "known_certificate_sha256" not in pending_columns:
+                db.execute(
+                    "ALTER TABLE pending_sync_requests "
+                    "ADD COLUMN known_certificate_sha256 TEXT"
+                )
             db.commit()
 
     def _connect(self) -> sqlite3.Connection:
@@ -83,8 +112,9 @@ class SQLiteSnapshotWitnessReplayStore:
     def register_pending_request(
         self, *, request_id: str, peer_node_id: str, cluster_id: str,
         scope_id: str, created_at: str, expires_at: str,
+        known_generation: int = 0, known_certificate_sha256: str | None = None,
     ) -> None:
-        """Persist an outbound request message_id before sending it to the peer."""
+        """Persist a locally signed outbound request before transmitting it."""
         request = _identifier(request_id, "request_id")
         peer = _identifier(peer_node_id, "peer_node_id")
         cluster = _identifier(cluster_id, "cluster_id")
@@ -93,14 +123,22 @@ class SQLiteSnapshotWitnessReplayStore:
         expires = _utc(expires_at, "expires_at")
         if expires <= created:
             raise SnapshotWitnessReplayError("pending request expiry must follow creation")
+        if (isinstance(known_generation, bool) or not isinstance(known_generation, int)
+                or known_generation < 0):
+            raise SnapshotWitnessReplayError("known_generation must be a non-negative integer")
+        _digest(known_certificate_sha256, "known_certificate_sha256", nullable=True)
+        if (known_generation == 0) != (known_certificate_sha256 is None):
+            raise SnapshotWitnessReplayError("known generation and certificate hash disagree")
         with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
             try:
                 db.execute(
                     "INSERT INTO pending_sync_requests "
-                    "(request_id, peer_node_id, cluster_id, scope_id, created_at, expires_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?)",
-                    (request, peer, cluster, scope, created_at, expires_at),
+                    "(request_id, peer_node_id, cluster_id, scope_id, created_at, expires_at, "
+                    "known_generation, known_certificate_sha256) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (request, peer, cluster, scope, created_at, expires_at,
+                     known_generation, known_certificate_sha256),
                 )
                 db.commit()
             except sqlite3.IntegrityError as exc:
@@ -110,29 +148,22 @@ class SQLiteSnapshotWitnessReplayStore:
                 db.rollback()
                 raise
 
-    def accept_message(
+    def begin_receive(
         self, signed: Mapping[str, object], *,
         trusted_node_keys: Mapping[str, bytes],
-        expected_cluster_id: str,
-        expected_scope_id: str,
-        expected_recipient_node_id: str,
-        now: str,
-        max_age_seconds: int = 300,
-        max_future_skew_seconds: int = 30,
+        expected_cluster_id: str, expected_scope_id: str,
+        expected_recipient_node_id: str, now: str,
+        max_age_seconds: int = 300, max_future_skew_seconds: int = 30,
     ) -> dict[str, object]:
-        """Verify, freshness-check, and durably consume a signed message exactly once."""
-        if (isinstance(max_age_seconds, bool) or not isinstance(max_age_seconds, int)
-                or max_age_seconds < 0):
-            raise SnapshotWitnessReplayError("max_age_seconds must be a non-negative integer")
-        if (isinstance(max_future_skew_seconds, bool)
-                or not isinstance(max_future_skew_seconds, int)
-                or max_future_skew_seconds < 0):
-            raise SnapshotWitnessReplayError("max_future_skew_seconds must be a non-negative integer")
+        """Authenticate and reserve an inbox message; safe to retry after a crash."""
+        for value, name in ((max_age_seconds, "max_age_seconds"),
+                            (max_future_skew_seconds, "max_future_skew_seconds")):
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise SnapshotWitnessReplayError(f"{name} must be a non-negative integer")
         receiver_time = _utc(now, "now")
         try:
             statement = verify_sync_message(
-                signed,
-                trusted_node_keys=trusted_node_keys,
+                signed, trusted_node_keys=trusted_node_keys,
                 expected_cluster_id=expected_cluster_id,
                 expected_scope_id=expected_scope_id,
                 expected_recipient_node_id=expected_recipient_node_id,
@@ -156,39 +187,72 @@ class SQLiteSnapshotWitnessReplayStore:
         with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
             try:
-                if db.execute(
-                    "SELECT 1 FROM received_sync_messages WHERE message_id=?", (message_id,)
-                ).fetchone():
-                    raise SnapshotWitnessReplayError("sync message replay detected")
+                existing = db.execute(
+                    "SELECT message_sha256, status FROM received_sync_messages WHERE message_id=?",
+                    (message_id,),
+                ).fetchone()
+                if existing is not None:
+                    old_digest, status = existing
+                    if old_digest != digest:
+                        raise SnapshotWitnessReplayError(
+                            "message_id equivocation: same ID has different signed content"
+                        )
+                    if status == "accepted":
+                        db.commit()
+                        return {"status": "already_accepted", "message_id": message_id}
+                    if status == "rejected":
+                        raise SnapshotWitnessReplayError("previously rejected sync message")
+                    db.commit()
+                    return {
+                        "status": "processing", "message_id": message_id,
+                        "message_type": message_type, "sender_node_id": sender,
+                        "request_id": request_id, "message_sha256": digest,
+                        "statement": statement,
+                    }
 
                 if message_type == "sync_response":
                     pending = db.execute(
-                        "SELECT peer_node_id, cluster_id, scope_id, expires_at "
-                        "FROM pending_sync_requests WHERE request_id=?",
-                        (request_id,),
+                        "SELECT peer_node_id, cluster_id, scope_id, expires_at, "
+                        "known_generation, known_certificate_sha256 "
+                        "FROM pending_sync_requests WHERE request_id=?", (request_id,)
                     ).fetchone()
                     if pending is None:
-                        raise SnapshotWitnessReplayError("unsolicited or already consumed sync response")
-                    peer, cluster, scope, expires_at = pending
+                        raise SnapshotWitnessReplayError(
+                            "unsolicited or already consumed sync response"
+                        )
+                    peer, cluster, scope, expires_at, known_generation, known_hash = pending
                     if (sender != peer or cluster != statement["cluster_id"]
                             or scope != statement["scope_id"]):
-                        raise SnapshotWitnessReplayError("sync response does not match pending request")
+                        raise SnapshotWitnessReplayError(
+                            "sync response does not match pending request"
+                        )
                     if receiver_time > _utc(expires_at, "pending expires_at"):
                         raise SnapshotWitnessReplayError("sync response arrived after request expiry")
+                    payload = statement["payload"]
+                    if payload["from_generation"] != known_generation:
+                        raise SnapshotWitnessReplayError(
+                            "sync response does not start at requested generation"
+                        )
+                    if payload["certificates"]:
+                        first_certificate = payload["certificates"][0].get("certificate")
+                        if not isinstance(first_certificate, Mapping):
+                            raise SnapshotWitnessReplayError("sync response certificate envelope is invalid")
+                        if first_certificate.get("previous_attestation_sha256") != known_hash:
+                            raise SnapshotWitnessReplayError(
+                                "sync response does not extend requested certificate head"
+                            )
+                    elif payload["to_generation"] != known_generation:
+                        raise SnapshotWitnessReplayError("empty sync response generation mismatch")
 
                 db.execute(
                     "INSERT INTO received_sync_messages "
                     "(message_id, sender_node_id, message_type, request_id, cluster_id, "
-                    "scope_id, issued_at, received_at, message_sha256) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "scope_id, issued_at, received_at, message_sha256, status) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'processing')",
                     (message_id, sender, message_type, request_id,
                      statement["cluster_id"], statement["scope_id"],
                      statement["issued_at"], now, digest),
                 )
-                if message_type == "sync_response":
-                    db.execute(
-                        "DELETE FROM pending_sync_requests WHERE request_id=?", (request_id,)
-                    )
                 db.commit()
             except sqlite3.IntegrityError as exc:
                 db.rollback()
@@ -198,13 +262,76 @@ class SQLiteSnapshotWitnessReplayStore:
                 raise
 
         return {
-            "status": "accepted",
-            "message_id": message_id,
-            "message_type": message_type,
-            "sender_node_id": sender,
-            "request_id": request_id,
-            "message_sha256": digest,
+            "status": "processing", "message_id": message_id,
+            "message_type": message_type, "sender_node_id": sender,
+            "request_id": request_id, "message_sha256": digest,
+            "statement": statement,
         }
+
+    def complete_receive(self, message_id: str) -> None:
+        """Mark a reserved message accepted after its application-level work commits."""
+        identifier = _identifier(message_id, "message_id")
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                row = db.execute(
+                    "SELECT message_type, request_id, status FROM received_sync_messages "
+                    "WHERE message_id=?", (identifier,)
+                ).fetchone()
+                if row is None:
+                    raise SnapshotWitnessReplayError("cannot complete an unreserved message")
+                message_type, request_id, status = row
+                if status == "accepted":
+                    db.commit()
+                    return
+                if status != "processing":
+                    raise SnapshotWitnessReplayError("only processing messages can be completed")
+                db.execute(
+                    "UPDATE received_sync_messages SET status='accepted' WHERE message_id=?",
+                    (identifier,),
+                )
+                if message_type == "sync_response":
+                    db.execute(
+                        "DELETE FROM pending_sync_requests WHERE request_id=?", (request_id,)
+                    )
+                db.commit()
+            except Exception:
+                db.rollback()
+                raise
+
+    def reject_receive(self, message_id: str) -> None:
+        """Permanently reject a cryptographically authenticated but invalid message."""
+        identifier = _identifier(message_id, "message_id")
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                row = db.execute(
+                    "SELECT status FROM received_sync_messages WHERE message_id=?",
+                    (identifier,),
+                ).fetchone()
+                if row is None:
+                    raise SnapshotWitnessReplayError("cannot reject an unreserved message")
+                if row[0] == "accepted":
+                    raise SnapshotWitnessReplayError("accepted message cannot be rejected")
+                db.execute(
+                    "UPDATE received_sync_messages SET status='rejected' WHERE message_id=?",
+                    (identifier,),
+                )
+                db.commit()
+            except Exception:
+                db.rollback()
+                raise
+
+    def accept_message(self, signed: Mapping[str, object], **kwargs: object) -> dict[str, object]:
+        """Compatibility helper for messages whose application work is envelope-only."""
+        result = self.begin_receive(signed, **kwargs)
+        if result["status"] == "already_accepted":
+            raise SnapshotWitnessReplayError("sync message replay detected")
+        self.complete_receive(str(result["message_id"]))
+        return {
+            key: value for key, value in result.items()
+            if key not in {"statement"}
+        } | {"status": "accepted"}
 
 
 __all__ = ["SnapshotWitnessReplayError", "SQLiteSnapshotWitnessReplayStore"]
