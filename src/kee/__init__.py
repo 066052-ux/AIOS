@@ -18,6 +18,7 @@ from .feedback import validate_task_outcome, record_task_feedback
 from .scheduler import KnowledgeEvolutionScheduler
 from .retention_policy import RetentionPolicy, RetentionPolicyError, RetentionCutoffs
 from .retention_maintenance import RetentionMaintenanceError, run_retention_maintenance
+from .retention_audit import RetentionAuditError, SQLiteRetentionAuditStore, run_retention_maintenance_with_audit
 
 __all__ = [
     "KEEEngine", "KEERequest", "KEEError", "TaskType",
@@ -31,4 +32,5 @@ __all__ = [
     "KnowledgeEvolutionScheduler",
     "RetentionPolicy", "RetentionPolicyError", "RetentionCutoffs",
     "RetentionMaintenanceError", "run_retention_maintenance",
+    "RetentionAuditError", "SQLiteRetentionAuditStore", "run_retention_maintenance_with_audit",
 ]
