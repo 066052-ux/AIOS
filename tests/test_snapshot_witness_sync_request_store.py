@@ -374,6 +374,7 @@ def test_concurrent_duplicate_requests_across_processes_build_one_response(tmp_p
 def test_explicit_retention_cleanup_deletes_only_records_before_utc_cutoff(tmp_path):
     sender = NodeSigner("node-a")
     first_request = make_request(sender)
+    boundary_request = make_request(sender)
     second_request = make_request(sender)
     store = SQLiteSnapshotWitnessSyncRequestStore(tmp_path / "retention.db")
 
@@ -381,23 +382,32 @@ def test_explicit_retention_cleanup_deletes_only_records_before_utc_cutoff(tmp_p
         store, first_request, sender, lambda: {"response": "first"},
         now="2026-12-27T00:00:00.100000Z",
     )
+    boundary = process(
+        store, boundary_request, sender, lambda: {"response": "boundary"},
+        now="2026-12-27T00:00:00.500000Z",
+    )
     second = process(
         store, second_request, sender, lambda: {"response": "second"},
         now="2026-12-27T00:00:00.900000Z",
     )
-    assert first["status"] == second["status"] == "accepted"
+    assert first["status"] == boundary["status"] == second["status"] == "accepted"
 
-    deleted = store.delete_processed_before("2026-12-27T00:00:00.500000Z")
+    cutoff = "2026-12-27T00:00:00.500000Z"
+    deleted = store.delete_processed_before(cutoff)
     assert deleted == 1
+    assert store.delete_processed_before(cutoff) == 0
 
-    # The request at the cutoff's later side remains protected and replays
-    # its original response without invoking the new builder.
-    replay = process(
-        store, second_request, sender, lambda: {"response": "rebuilt"},
-        now="2026-12-27T00:00:00.900000Z",
-    )
-    assert replay["status"] == "already_processed"
-    assert replay["response"] == {"response": "second"}
+    # A row exactly at the cutoff and newer rows remain protected.
+    for request, response in (
+        (boundary_request, {"response": "boundary"}),
+        (second_request, {"response": "second"}),
+    ):
+        replay = process(
+            store, request, sender, lambda: {"response": "rebuilt"},
+            now="2026-12-27T00:00:00.900000Z",
+        )
+        assert replay["status"] == "already_processed"
+        assert replay["response"] == response
 
     # The earlier record was deliberately purged; its old request is now
     # rejected by first-delivery freshness checks rather than replayed.
