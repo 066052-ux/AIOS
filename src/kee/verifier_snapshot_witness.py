@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from hashlib import sha256
 from typing import Mapping, Protocol, Sequence
+from types import MappingProxyType
 
 from kee.anchor_protocol import canonical_json, strict_json_loads
 
@@ -71,6 +72,18 @@ class SnapshotWitnessPolicy:
                 if key_id not in self.trusted_keys[witness_id]:
                     raise ValueError("revocation references an unknown key version")
                 _timestamp(revoked_at, "revoked_at")
+        # frozen=True is shallow: copy and freeze both mapping levels so callers
+        # cannot mutate trusted keys or revocation cutoffs after validation.
+        trusted_copy = {
+            witness_id: MappingProxyType(dict(versions))
+            for witness_id, versions in self.trusted_keys.items()
+        }
+        revoked_copy = {
+            witness_id: MappingProxyType(dict(versions))
+            for witness_id, versions in self.revoked_keys.items()
+        }
+        object.__setattr__(self, "trusted_keys", MappingProxyType(trusted_copy))
+        object.__setattr__(self, "revoked_keys", MappingProxyType(revoked_copy))
 
 
 def _digest(value: object, field: str, *, nullable: bool = False) -> None:
