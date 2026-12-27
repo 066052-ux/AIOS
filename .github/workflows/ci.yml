@@ -76,6 +76,7 @@ on:
       - feat/kee-m052-f7e-c-verifier-context-records
   pull_request:
     branches:
+      - feat/kee-m052-f7e-d-retention-policy-v1
       - perf/kee-m052-f7e-d-index-replay-retention-v1
       - feat/kee-m052-f7e-d-retention-cleanup-index-v1
       - feat/kee-m052-f7e-c-witness-quorum-ledger
