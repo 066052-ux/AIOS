@@ -32,6 +32,12 @@ def _utc(value: object, field: str) -> datetime:
     return parsed.astimezone(timezone.utc)
 
 
+def _epoch_microseconds(value: datetime) -> int:
+    """Convert an aware UTC datetime to an exact integer timestamp."""
+    delta = value - datetime(1970, 1, 1, tzinfo=timezone.utc)
+    return (delta.days * 86400 + delta.seconds) * 1_000_000 + delta.microseconds
+
+
 class SQLiteSnapshotWitnessSyncRequestStore:
     """File-backed request deduplication with durable exact-response caching.
 
@@ -54,10 +60,49 @@ class SQLiteSnapshotWitnessSyncRequestStore:
                 scope_id TEXT NOT NULL,
                 issued_at TEXT NOT NULL,
                 received_at TEXT NOT NULL,
+                received_at_us INTEGER,
                 message_sha256 TEXT NOT NULL,
                 response_json TEXT NOT NULL
             )""")
-            db.commit()
+            # Migrate databases created before indexed retention timestamps.
+            # The migration is atomic; fetchmany bounds Python-side memory use.
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                columns = {
+                    row[1] for row in db.execute(
+                        "PRAGMA table_info(processed_sync_requests)"
+                    ).fetchall()
+                }
+                if "received_at_us" not in columns:
+                    db.execute(
+                        "ALTER TABLE processed_sync_requests "
+                        "ADD COLUMN received_at_us INTEGER"
+                    )
+                cursor = db.execute(
+                    "SELECT message_id, received_at FROM processed_sync_requests "
+                    "WHERE received_at_us IS NULL"
+                )
+                while True:
+                    batch = cursor.fetchmany(500)
+                    if not batch:
+                        break
+                    db.executemany(
+                        "UPDATE processed_sync_requests SET received_at_us=? "
+                        "WHERE message_id=?",
+                        (
+                            (_epoch_microseconds(_utc(received_at, "received_at")), message_id)
+                            for message_id, received_at in batch
+                        ),
+                    )
+                db.execute(
+                    "CREATE INDEX IF NOT EXISTS "
+                    "idx_processed_sync_requests_received_at_us "
+                    "ON processed_sync_requests(received_at_us, message_id)"
+                )
+                db.commit()
+            except Exception:
+                db.rollback()
+                raise
 
     def _connect(self) -> sqlite3.Connection:
         db = sqlite3.connect(self.database, timeout=30, isolation_level=None)
@@ -65,29 +110,30 @@ class SQLiteSnapshotWitnessSyncRequestStore:
         db.execute("PRAGMA synchronous=FULL")
         return db
 
-    def delete_processed_before(self, received_before: str) -> int:
-        """Delete cached responses received strictly before a UTC cutoff.
+    def delete_processed_before(
+        self, received_before: str, *, batch_size: int = 500
+    ) -> int:
+        """Delete at most batch_size cached responses before a UTC cutoff.
 
-        This is an explicit maintenance operation; records are never removed
-        automatically. Deleting a record also deletes its idempotency memory.
-        Callers must choose a retention horizon longer than every configured
-        request-acceptance window (including future-skew and clock-drift
-        allowances). A request replayed after its record is purged is no
-        longer protected by this store's message-ID/digest history.
+        Cleanup is explicit and bounded. Call repeatedly to drain a larger
+        backlog. Deleting a record also deletes its idempotency memory, so the
+        caller must retain records beyond all acceptance, future-skew and
+        clock-drift windows.
         """
-        cutoff = _utc(received_before, "received_before")
+        if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size <= 0:
+            raise SnapshotWitnessReplayError("batch_size must be a positive integer")
+        cutoff_us = _epoch_microseconds(_utc(received_before, "received_before"))
         with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
             try:
-                # Parse timestamps rather than relying on SQLite text ordering:
-                # accepted ISO-8601 values may use different fractional precision.
-                rows = db.execute(
-                    "SELECT message_id, received_at FROM processed_sync_requests"
-                ).fetchall()
                 expired_ids = [
-                    message_id
-                    for message_id, received_at in rows
-                    if _utc(received_at, "received_at") < cutoff
+                    row[0]
+                    for row in db.execute(
+                        "SELECT message_id FROM processed_sync_requests "
+                        "WHERE received_at_us < ? "
+                        "ORDER BY received_at_us, message_id LIMIT ?",
+                        (cutoff_us, batch_size),
+                    ).fetchall()
                 ]
                 db.executemany(
                     "DELETE FROM processed_sync_requests WHERE message_id=?",
@@ -185,8 +231,8 @@ class SQLiteSnapshotWitnessSyncRequestStore:
                 db.execute(
                     "INSERT INTO processed_sync_requests "
                     "(message_id, sender_node_id, cluster_id, scope_id, issued_at, "
-                    "received_at, message_sha256, response_json) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    "received_at, received_at_us, message_sha256, response_json) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         message_id,
                         statement["sender_node_id"],
@@ -194,6 +240,7 @@ class SQLiteSnapshotWitnessSyncRequestStore:
                         statement["scope_id"],
                         statement["issued_at"],
                         now,
+                        _epoch_microseconds(receiver_time),
                         digest,
                         response_json,
                     ),

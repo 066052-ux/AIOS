@@ -423,3 +423,73 @@ def test_retention_cleanup_requires_utc_z_cutoff(tmp_path):
 
     with pytest.raises(SnapshotWitnessReplayError, match="received_before must be UTC"):
         store.delete_processed_before("2026-12-27T00:00:00+00:00")
+
+
+
+def test_retention_cleanup_is_bounded_across_repeated_batches(tmp_path):
+    sender = NodeSigner("node-a")
+    store = SQLiteSnapshotWitnessSyncRequestStore(tmp_path / "retention-batches.db")
+    for index, received_at in enumerate((
+        "2026-12-27T00:00:00.100000Z",
+        "2026-12-27T00:00:00.200000Z",
+        "2026-12-27T00:00:00.300000Z",
+    )):
+        request = make_request(sender)
+        result = process(
+            store, request, sender, lambda: {"response": str(index)},
+            now=received_at,
+        )
+        assert result["status"] == "accepted"
+
+    cutoff = "2026-12-27T00:00:01Z"
+    assert store.delete_processed_before(cutoff, batch_size=2) == 2
+    assert store.delete_processed_before(cutoff, batch_size=2) == 1
+    assert store.delete_processed_before(cutoff, batch_size=2) == 0
+
+
+def test_retention_cleanup_migrates_legacy_request_rows(tmp_path):
+    """Backfill legacy receive timestamps before indexed cleanup is used."""
+    import sqlite3
+
+    database = tmp_path / "legacy-retention.db"
+    with sqlite3.connect(database) as db:
+        db.execute("""CREATE TABLE processed_sync_requests (
+            message_id TEXT PRIMARY KEY,
+            sender_node_id TEXT NOT NULL,
+            cluster_id TEXT NOT NULL,
+            scope_id TEXT NOT NULL,
+            issued_at TEXT NOT NULL,
+            received_at TEXT NOT NULL,
+            message_sha256 TEXT NOT NULL,
+            response_json TEXT NOT NULL
+        )""")
+        db.execute(
+            "INSERT INTO processed_sync_requests VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                "legacy-message", "node-a", CLUSTER, SCOPE,
+                "2026-12-27T00:00:00Z", "2026-12-27T00:00:00.123456Z",
+                "digest", "{}",
+            ),
+        )
+
+    store = SQLiteSnapshotWitnessSyncRequestStore(database)
+    with sqlite3.connect(database) as db:
+        indexed_time = db.execute(
+            "SELECT received_at_us FROM processed_sync_requests "
+            "WHERE message_id='legacy-message'"
+        ).fetchone()[0]
+        indexes = {
+            row[1] for row in db.execute(
+                "PRAGMA index_list(processed_sync_requests)"
+            ).fetchall()
+        }
+    assert indexed_time == 1798329600123456
+    assert "idx_processed_sync_requests_received_at_us" in indexes
+    assert store.delete_processed_before("2026-12-27T00:00:01Z") == 1
+
+
+@pytest.mark.parametrize("batch_size", [0, -1, True, 1.5, "10"])
+def test_retention_cleanup_rejects_invalid_batch_size(tmp_path, batch_size):
+    store = SQLiteSnapshotWitnessSyncRequestStore(tmp_path / "invalid-batch.db")
+    with pytest.raises(SnapshotWitnessReplayError, match="batch_size must be a positive integer"):
+        store.delete_processed_before("2026-12-27T00:00:01Z", batch_size=batch_size)
