@@ -318,7 +318,7 @@ def test_three_independent_ledgers_accept_identical_quorum_evidence(tmp_path):
         for ledger in ledgers
     ]
 
-    assert {result["certificate_sha256"] for result in results}.__len__() == 1
+    assert len({result["certificate_sha256"] for result in results}) == 1
     for ledger in ledgers:
         history = ledger.get_history("prod-cluster-a", policy=policy)
         assert len(history) == 1
