@@ -187,3 +187,8 @@ def test_runtime_response_builder_returns_same_signed_envelope_on_retry(tmp_path
     assert first["response"] == second["response"]
     assert first["response"]["statement"]["message_type"] == "sync_response"
     assert first["response"]["statement"]["request_id"] == request["statement"]["message_id"]
+
+
+def test_request_store_rejects_in_memory_database(tmp_path):
+    with pytest.raises(ValueError, match="requires file-backed SQLite"):
+        SQLiteSnapshotWitnessSyncRequestStore(":memory:")
