@@ -229,3 +229,67 @@ def test_ledger_rejects_untrusted_or_insufficient_witness_evidence(tmp_path):
             accepted_at=NOW,
         )
     assert ledger.get_history("prod-cluster-a", policy=policy) == ()
+
+
+
+def test_ledger_revalidates_each_generation_with_its_pinned_policy_version(tmp_path):
+    from kee.verifier_snapshot_witness import snapshot_witness_policy_digest
+
+    policy_v1, signers_v1 = setup_trust()
+    path = tmp_path / "versioned-witness.db"
+    ledger = SQLiteSnapshotWitnessLedger(path)
+    first = accept(ledger, make_snapshot(1), 1, None, policy_v1, signers_v1)
+
+    private_v2 = {
+        witness_id: Ed25519PrivateKey.generate()
+        for witness_id in ("witness-a", "witness-b", "witness-c")
+    }
+    trusted_v2 = {
+        witness_id: dict(versions)
+        for witness_id, versions in policy_v1.trusted_keys.items()
+    }
+    signers_v2 = {}
+    for witness_id, private_key in private_v2.items():
+        trusted_v2[witness_id]["key-v2"] = private_key.public_key().public_bytes(
+            encoding=serialization.Encoding.Raw,
+            format=serialization.PublicFormat.Raw,
+        )
+        signers_v2[witness_id] = Signer("key-v2", private_key)
+    policy_v2 = SnapshotWitnessPolicy(
+        policy_v1.policy_id,
+        policy_v1.threshold,
+        trusted_v2,
+        revoked_keys={
+            witness_id: {"key-v1": NOW}
+            for witness_id in ("witness-a", "witness-b", "witness-c")
+        },
+    )
+
+    second_snapshot = make_snapshot(2)
+    second = ledger.accept_quorum(
+        scope_id="prod-cluster-a",
+        attestations=make_attestations(
+            second_snapshot, 2, first["certificate_sha256"], policy_v2, signers_v2
+        ),
+        policy=policy_v2,
+        expected_snapshot_sha256=snapshot_digest(second_snapshot),
+        expected_verified_heads_sha256=verified_heads_digest(make_heads(2)),
+        accepted_at=NOW,
+        historical_policies={snapshot_witness_policy_digest(policy_v1): policy_v1},
+    )
+    assert second["status"] == "accepted"
+
+    # The new policy rejects generation 1's now-revoked key. Historical replay
+    # succeeds only when the exact policy fingerprint used for generation 1
+    # is supplied as an independently retained historical policy.
+    with pytest.raises(SnapshotWitnessLedgerError, match="historical witness policy is unavailable"):
+        ledger.get_history("prod-cluster-a", policy=policy_v2)
+
+    history = ledger.get_history(
+        "prod-cluster-a",
+        policy=policy_v2,
+        historical_policies={snapshot_witness_policy_digest(policy_v1): policy_v1},
+    )
+    assert [item["generation"] for item in history] == [1, 2]
+    assert history[0]["certificate"]["policy_sha256"] == snapshot_witness_policy_digest(policy_v1)
+    assert history[1]["certificate"]["policy_sha256"] == snapshot_witness_policy_digest(policy_v2)
