@@ -112,6 +112,12 @@ def create_sync_message(
             raise SnapshotWitnessSyncError("sync response requires request_id")
         request_id = _identifier(request_id, "request_id")
 
+    normalized_payload = dict(payload)
+    if message_type == "sync_response":
+        normalized_payload["certificates"] = [
+            dict(item) for item in payload["certificates"]
+        ]
+
     statement = {
         "protocol": SYNC_PROTOCOL,
         "message_id": str(uuid4()),
@@ -122,7 +128,7 @@ def create_sync_message(
         "recipient_node_id": recipient,
         "request_id": request_id,
         "issued_at": timestamp,
-        "payload": dict(payload),
+        "payload": normalized_payload,
     }
     raw = canonical_json(statement)
     if len(raw) > MAX_SYNC_MESSAGE_BYTES:
@@ -130,7 +136,10 @@ def create_sync_message(
     signature = signer.sign_digest(_message_digest(statement))
     if not isinstance(signature, bytes) or len(signature) != 64:
         raise SnapshotWitnessSyncError("node signer must return a 64-byte Ed25519 signature")
-    return {"statement": statement, "signature_hex": signature.hex()}
+    signed = {"statement": statement, "signature_hex": signature.hex()}
+    if len(canonical_json(signed)) > MAX_SYNC_MESSAGE_BYTES:
+        raise SnapshotWitnessSyncError("sync message exceeds maximum encoded size")
+    return signed
 
 
 def verify_sync_message(
@@ -197,9 +206,6 @@ def verify_sync_message(
             raise SnapshotWitnessSyncError("sync response range does not match certificate count")
         if any(not isinstance(item, Mapping) for item in certificates):
             raise SnapshotWitnessSyncError("sync response certificates must be objects")
-    raw = canonical_json(dict(statement))
-    if len(raw) > MAX_SYNC_MESSAGE_BYTES:
-        raise SnapshotWitnessSyncError("sync message exceeds maximum encoded size")
     if not isinstance(trusted_node_keys, Mapping) or not trusted_node_keys:
         raise SnapshotWitnessSyncError("trusted_node_keys must not be empty")
     seen_keys: set[bytes] = set()
@@ -216,6 +222,12 @@ def verify_sync_message(
     signature_hex = signed["signature_hex"]
     if not isinstance(signature_hex, str) or len(signature_hex) != 128:
         raise SnapshotWitnessSyncError("sync signature must be canonical 64-byte hex")
+    signed_raw = canonical_json({
+        "statement": dict(statement),
+        "signature_hex": signature_hex,
+    })
+    if len(signed_raw) > MAX_SYNC_MESSAGE_BYTES:
+        raise SnapshotWitnessSyncError("sync message exceeds maximum encoded size")
     try:
         signature = bytes.fromhex(signature_hex)
         if signature.hex() != signature_hex:

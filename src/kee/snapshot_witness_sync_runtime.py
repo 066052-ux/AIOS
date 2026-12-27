@@ -108,26 +108,52 @@ def build_sync_response(
         )
 
     batch = history[known_generation:known_generation + MAX_SYNC_CERTIFICATES]
-    certificates = [
-        {
-            "generation": item["generation"],
-            "certificate_sha256": item["certificate_sha256"],
-            "accepted_at": item["accepted_at"],
-            "certificate": item["certificate"],
-        }
-        for item in batch
-    ]
-    to_generation = known_generation + len(certificates)
-    return create_sync_message(
-        message_type="sync_response", cluster_id=cluster_id, scope_id=scope_id,
-        recipient_node_id=request["sender_node_id"], signer=signer,
-        issued_at=issued_at, request_id=request["message_id"],
-        payload={
-            "from_generation": known_generation,
-            "to_generation": to_generation,
-            "certificates": certificates,
-        },
-    )
+
+    # A certificate-count bound alone does not guarantee that the canonical
+    # envelope fits the protocol byte limit. Find the largest prefix that
+    # fits both bounds, preserving forward progress when certificates vary
+    # significantly in size.
+    low, high = 0, len(batch)
+    best_message: dict[str, object] | None = None
+    best_count = -1
+    while low <= high:
+        count = (low + high) // 2
+        certificates = [
+            {
+                "generation": item["generation"],
+                "certificate_sha256": item["certificate_sha256"],
+                "accepted_at": item["accepted_at"],
+                "certificate": item["certificate"],
+            }
+            for item in batch[:count]
+        ]
+        try:
+            candidate = create_sync_message(
+                message_type="sync_response", cluster_id=cluster_id, scope_id=scope_id,
+                recipient_node_id=request["sender_node_id"], signer=signer,
+                issued_at=issued_at, request_id=request["message_id"],
+                payload={
+                    "from_generation": known_generation,
+                    "to_generation": known_generation + count,
+                    "certificates": certificates,
+                },
+            )
+        except SnapshotWitnessSyncError as exc:
+            if "sync message exceeds maximum encoded size" not in str(exc):
+                raise SnapshotWitnessSyncRuntimeError(
+                    f"could not build sync response: {exc}"
+                ) from exc
+            high = count - 1
+        else:
+            best_message = candidate
+            best_count = count
+            low = count + 1
+
+    if best_message is None or (batch and best_count == 0):
+        raise SnapshotWitnessSyncRuntimeError(
+            "a single certificate exceeds the maximum sync message size"
+        )
+    return best_message
 
 
 def apply_sync_response(
