@@ -173,6 +173,30 @@ def verify_sync_message(
     payload = statement["payload"]
     if not isinstance(payload, Mapping):
         raise SnapshotWitnessSyncError("sync payload must be an object")
+    if statement["message_type"] == "sync_request":
+        if set(payload) != {"known_generation", "known_certificate_sha256"}:
+            raise SnapshotWitnessSyncError("sync request payload fields mismatch")
+        generation = payload["known_generation"]
+        if isinstance(generation, bool) or not isinstance(generation, int) or generation < 0:
+            raise SnapshotWitnessSyncError("known_generation must be a non-negative integer")
+        _sha256(payload["known_certificate_sha256"], "known_certificate_sha256", nullable=True)
+        if (generation == 0) != (payload["known_certificate_sha256"] is None):
+            raise SnapshotWitnessSyncError("known generation and certificate hash disagree")
+    else:
+        if set(payload) != {"from_generation", "to_generation", "certificates"}:
+            raise SnapshotWitnessSyncError("sync response payload fields mismatch")
+        start, end, certificates = (
+            payload["from_generation"], payload["to_generation"], payload["certificates"]
+        )
+        if (isinstance(start, bool) or not isinstance(start, int) or start < 0
+                or isinstance(end, bool) or not isinstance(end, int) or end < start):
+            raise SnapshotWitnessSyncError("sync response generation range is invalid")
+        if not isinstance(certificates, list) or len(certificates) > MAX_SYNC_CERTIFICATES:
+            raise SnapshotWitnessSyncError("sync response certificate count is invalid")
+        if len(certificates) != end - start:
+            raise SnapshotWitnessSyncError("sync response range does not match certificate count")
+        if any(not isinstance(item, Mapping) for item in certificates):
+            raise SnapshotWitnessSyncError("sync response certificates must be objects")
     raw = canonical_json(dict(statement))
     if len(raw) > MAX_SYNC_MESSAGE_BYTES:
         raise SnapshotWitnessSyncError("sync message exceeds maximum encoded size")
