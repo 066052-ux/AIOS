@@ -109,12 +109,6 @@ class SQLiteSnapshotWitnessSyncRequestStore:
 
         issued = _utc(statement["issued_at"], "issued_at")
         age = (receiver_time - issued).total_seconds()
-        if age > max_age_seconds:
-            raise SnapshotWitnessReplayError("sync message is stale")
-        if age < -max_future_skew_seconds:
-            raise SnapshotWitnessReplayError(
-                "sync message issued_at is too far in the future"
-            )
 
         message_id = statement["message_id"]
         digest = sha256(canonical_json(dict(signed_request))).hexdigest()
@@ -139,6 +133,16 @@ class SQLiteSnapshotWitnessSyncRequestStore:
                         "message_id": message_id,
                         "response": response,
                     }
+
+                # Freshness applies to first-time processing. An authenticated,
+                # byte-for-byte retry of a committed request must receive its
+                # cached response even after the original request window expires.
+                if age > max_age_seconds:
+                    raise SnapshotWitnessReplayError("sync message is stale")
+                if age < -max_future_skew_seconds:
+                    raise SnapshotWitnessReplayError(
+                        "sync message issued_at is too far in the future"
+                    )
 
                 response = build_response()
                 response_json = canonical_json(response).decode("utf-8")
