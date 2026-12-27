@@ -3,6 +3,7 @@ name: KEE CI
 on:
   push:
     branches:
+      - docs/kee-m052-f7e-d-replay-inbox-retention-v1
       - main
       - feat/kee-m052-durable-producer-registry
       - feat/kee-m052-https-e2e-v2
@@ -74,6 +75,7 @@ on:
       - feat/kee-m052-f7e-c-verifier-context-records
   pull_request:
     branches:
+      - feat/kee-m052-f7e-d-retention-reliability-v1
       - feat/kee-m052-f7e-d-retention-cleanup-index-v1
       - feat/kee-m052-f7e-c-witness-quorum-ledger
       - feat/kee-m052-f7e-c-snapshot-witness-attestations
