@@ -79,6 +79,7 @@ on:
       - perf/kee-m052-f7e-d-index-replay-retention-v1
       - feat/kee-m052-f7e-d-retention-cleanup-index-v1
       - feat/kee-m052-f7e-d-retention-maintenance-v1
+      - feat/kee-m052-f7e-d-retention-audit-v1
       - feat/kee-m052-f7e-c-witness-quorum-ledger
       - feat/kee-m052-f7e-c-snapshot-witness-attestations
       - feat/kee-m052-f7e-c-snapshot-anti-rollback-pins
