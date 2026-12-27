@@ -396,13 +396,13 @@ class SQLiteSnapshotWitnessReplayStore:
         with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
             try:
-                legacy_cursor = db.execute(
-                    "SELECT message_id, received_at FROM received_sync_messages "
-                    "WHERE received_at_us IS NULL "
-                    "AND status IN ('accepted', 'rejected') ORDER BY message_id"
-                )
                 while True:
-                    legacy_rows = legacy_cursor.fetchmany(500)
+                    legacy_rows = db.execute(
+                        "SELECT message_id, received_at FROM received_sync_messages "
+                        "WHERE received_at_us IS NULL "
+                        "AND status IN ('accepted', 'rejected') "
+                        "ORDER BY message_id LIMIT 500"
+                    ).fetchall()
                     if not legacy_rows:
                         break
                     db.executemany(
@@ -413,7 +413,6 @@ class SQLiteSnapshotWitnessReplayStore:
                             for message_id, received_at in legacy_rows
                         ),
                     )
-                legacy_cursor.close()
                 expired_ids = [
                     row[0] for row in db.execute(
                         "SELECT message_id FROM received_sync_messages "
@@ -458,12 +457,11 @@ class SQLiteSnapshotWitnessReplayStore:
         with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
             try:
-                legacy_cursor = db.execute(
-                    "SELECT request_id, expires_at FROM pending_sync_requests "
-                    "WHERE expires_at_us IS NULL ORDER BY request_id"
-                )
                 while True:
-                    legacy_rows = legacy_cursor.fetchmany(500)
+                    legacy_rows = db.execute(
+                        "SELECT request_id, expires_at FROM pending_sync_requests "
+                        "WHERE expires_at_us IS NULL ORDER BY request_id LIMIT 500"
+                    ).fetchall()
                     if not legacy_rows:
                         break
                     db.executemany(
@@ -474,7 +472,6 @@ class SQLiteSnapshotWitnessReplayStore:
                             for request_id, expires_at in legacy_rows
                         ),
                     )
-                legacy_cursor.close()
                 expired_ids = [
                     row[0] for row in db.execute(
                         "SELECT p.request_id FROM pending_sync_requests AS p "
