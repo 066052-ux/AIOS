@@ -295,3 +295,30 @@ def test_policy_rejects_revocation_for_unknown_key_or_invalid_timestamp():
             policy.policy_id, policy.threshold, policy.trusted_keys,
             revoked_keys={"witness-a": {"key-v1": "not-a-time"}},
         )
+
+
+def test_policy_defensively_copies_and_freezes_trust_and_revocation_mappings():
+    policy, _ = make_policy_and_signers()
+    witness_id = "witness-a"
+    source_keys = {name: dict(versions) for name, versions in policy.trusted_keys.items()}
+    source_revocations = {witness_id: {"key-v1": "2026-12-27T00:00:01Z"}}
+    frozen = SnapshotWitnessPolicy(
+        policy.policy_id, policy.threshold, source_keys,
+        revoked_keys=source_revocations,
+    )
+
+    # Mutating caller-owned dictionaries after construction cannot change policy.
+    source_keys[witness_id].clear()
+    source_revocations[witness_id].clear()
+    assert "key-v1" in frozen.trusted_keys[witness_id]
+    assert frozen.revoked_keys[witness_id]["key-v1"] == "2026-12-27T00:00:01Z"
+
+    # Neither outer nor nested policy mappings can be changed in place.
+    with pytest.raises(TypeError):
+        frozen.trusted_keys[witness_id]["key-v2"] = b"x" * 32
+    with pytest.raises(TypeError):
+        frozen.revoked_keys[witness_id]["key-v1"] = NOW
+    with pytest.raises(TypeError):
+        frozen.trusted_keys["witness-z"] = {"key-v1": b"z" * 32}
+    with pytest.raises(TypeError):
+        frozen.revoked_keys[witness_id] = {}
