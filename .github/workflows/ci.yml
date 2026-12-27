@@ -112,6 +112,7 @@ on:
       - feat/kee-m052-f7e-c-versioned-trust-policy
       - feat/kee-m052-f7e-d-witness-sync-protocol
       - feat/kee-m052-f7e-d-witness-replay-protection
+      - feat/kee-m052-f7e-d-three-node-convergence
 
 jobs:
   test:
