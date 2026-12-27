@@ -18,7 +18,7 @@ from kee.snapshot_witness_replay import (
     SnapshotWitnessReplayError,
     SQLiteSnapshotWitnessReplayStore,
 )
-from kee.snapshot_witness_sync import MAX_SYNC_CERTIFICATES, _message_digest
+from kee.snapshot_witness_sync import MAX_SYNC_CERTIFICATES, MAX_SYNC_MESSAGE_BYTES, _message_digest
 from kee.snapshot_witness_sync_runtime import (
     SnapshotWitnessSyncRuntimeError,
     apply_sync_response,
@@ -799,3 +799,76 @@ def test_sync_response_paginates_history_at_protocol_limit_and_resumes_from_new_
     )
     assert second_result["status"] == "accepted"
     assert chain(ledgers["node-c"], policy) == chain(ledgers["node-a"], policy)
+
+
+
+def test_sync_response_paginates_by_encoded_byte_limit(tmp_path):
+    policy, _, nodes, ledgers, replay = make_world(tmp_path)
+    request = create_sync_request(
+        signer=nodes["node-c"],
+        peer_node_id="node-a",
+        cluster_id=CLUSTER,
+        scope_id=SCOPE,
+        ledger=ledgers["node-c"],
+        policy=policy,
+        replay_store=replay["node-c"],
+        issued_at=NOW,
+        expires_at="2026-12-27T00:05:00Z",
+    )
+
+    class LargeCertificateHistory:
+        def __init__(self, certificate_size):
+            self.history = tuple(
+                {
+                    "generation": generation,
+                    "certificate_sha256": sha256(
+                        f"large-certificate-{generation}".encode()
+                    ).hexdigest(),
+                    "accepted_at": NOW,
+                    "certificate": {"opaque_test_payload": "x" * certificate_size},
+                }
+                for generation in (1, 2)
+            )
+
+        def get_history(self, scope_id, *, policy, historical_policies=None):
+            assert scope_id == SCOPE
+            return self.history
+
+    # Two 600 KB certificates exceed the 1 MiB envelope cap together, while
+    # either certificate fits individually. The responder must make progress
+    # with the largest fitting prefix instead of failing the entire sync.
+    response = build_sync_response(
+        signed_request=request,
+        trusted_node_keys={"node-c": nodes["node-c"].public_bytes},
+        local_node_id="node-a",
+        signer=nodes["node-a"],
+        cluster_id=CLUSTER,
+        scope_id=SCOPE,
+        ledger=LargeCertificateHistory(600_000),
+        policy=policy,
+        issued_at=NOW,
+    )
+    statement = response["statement"]
+    payload = statement["payload"]
+    assert payload["from_generation"] == 0
+    assert payload["to_generation"] == 1
+    assert len(payload["certificates"]) == 1
+    assert len(canonical_json(statement)) <= MAX_SYNC_MESSAGE_BYTES
+
+    # If even the first certificate cannot fit, fail explicitly rather than
+    # emitting an oversized envelope or silently returning an empty page.
+    with pytest.raises(
+        SnapshotWitnessSyncRuntimeError,
+        match="single certificate exceeds the maximum sync message size",
+    ):
+        build_sync_response(
+            signed_request=request,
+            trusted_node_keys={"node-c": nodes["node-c"].public_bytes},
+            local_node_id="node-a",
+            signer=nodes["node-a"],
+            cluster_id=CLUSTER,
+            scope_id=SCOPE,
+            ledger=LargeCertificateHistory(MAX_SYNC_MESSAGE_BYTES + 1),
+            policy=policy,
+            issued_at=NOW,
+        )
