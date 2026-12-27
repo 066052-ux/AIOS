@@ -549,6 +549,41 @@ def test_legacy_migration_backfills_large_history_without_losing_rows(tmp_path):
     assert null_count == 0
 
 
+def test_retention_cleanup_backfills_rows_written_by_legacy_process(tmp_path):
+    import sqlite3
+
+    database = tmp_path / "rolling-upgrade-retention.db"
+    store = SQLiteSnapshotWitnessSyncRequestStore(database)
+    legacy_received_at = "2026-12-27T00:00:00.123456Z"
+    with sqlite3.connect(database) as db:
+        # Simulate an older process that knows the original columns only.
+        db.execute(
+            "INSERT INTO processed_sync_requests "
+            "(message_id, sender_node_id, cluster_id, scope_id, issued_at, "
+            "received_at, message_sha256, response_json) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                "legacy-writer-row", "node-a", CLUSTER, SCOPE,
+                "2026-12-27T00:00:00Z", legacy_received_at, "digest", "{}",
+            ),
+        )
+        assert db.execute(
+            "SELECT received_at_us FROM processed_sync_requests "
+            "WHERE message_id='legacy-writer-row'"
+        ).fetchone()[0] is None
+
+    # The maintenance operation repairs the legacy row and then deletes it
+    # using the indexed UTC-microsecond cutoff.
+    assert store.delete_processed_before(
+        "2026-12-27T00:00:01Z", batch_size=10
+    ) == 1
+    with sqlite3.connect(database) as db:
+        assert db.execute(
+            "SELECT COUNT(*) FROM processed_sync_requests "
+            "WHERE message_id='legacy-writer-row'"
+        ).fetchone()[0] == 0
+
+
 def test_retention_cleanup_rolls_back_entire_batch_on_delete_failure(tmp_path):
     import sqlite3
 
