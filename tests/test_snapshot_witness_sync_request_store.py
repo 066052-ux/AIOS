@@ -219,6 +219,14 @@ def test_request_store_rejects_in_memory_database(tmp_path):
         SQLiteSnapshotWitnessSyncRequestStore(":memory:")
 
 
+def test_request_store_expands_home_directory(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    store = SQLiteSnapshotWitnessSyncRequestStore("~/requests.db")
+
+    assert store.database == str(tmp_path / "requests.db")
+    assert (tmp_path / "requests.db").is_file()
+
+
 def test_invalid_signature_does_not_reserve_request_message_id(tmp_path):
     sender = NodeSigner("node-a")
     request = make_request(sender)
