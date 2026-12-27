@@ -112,6 +112,12 @@ def create_sync_message(
             raise SnapshotWitnessSyncError("sync response requires request_id")
         request_id = _identifier(request_id, "request_id")
 
+    normalized_payload = dict(payload)
+    if message_type == "sync_response":
+        normalized_payload["certificates"] = [
+            dict(item) for item in payload["certificates"]
+        ]
+
     statement = {
         "protocol": SYNC_PROTOCOL,
         "message_id": str(uuid4()),
@@ -122,7 +128,7 @@ def create_sync_message(
         "recipient_node_id": recipient,
         "request_id": request_id,
         "issued_at": timestamp,
-        "payload": dict(payload),
+        "payload": normalized_payload,
     }
     raw = canonical_json(statement)
     if len(raw) > MAX_SYNC_MESSAGE_BYTES:
