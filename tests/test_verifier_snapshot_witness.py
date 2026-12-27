@@ -322,3 +322,28 @@ def test_policy_defensively_copies_and_freezes_trust_and_revocation_mappings():
         frozen.trusted_keys["witness-z"] = {"key-v1": b"z" * 32}
     with pytest.raises(TypeError):
         frozen.revoked_keys[witness_id] = {}
+
+
+
+def test_policy_fingerprint_is_canonical_and_tracks_trust_semantics():
+    from kee.verifier_snapshot_witness import snapshot_witness_policy_digest
+
+    policy, _ = make_policy_and_signers()
+    reversed_keys = {
+        witness_id: dict(reversed(list(versions.items())))
+        for witness_id, versions in reversed(list(policy.trusted_keys.items()))
+    }
+    same_policy = SnapshotWitnessPolicy(
+        policy.policy_id, policy.threshold, reversed_keys,
+        revoked_keys={
+            witness_id: dict(reversed(list(versions.items())))
+            for witness_id, versions in reversed(list(policy.revoked_keys.items()))
+        },
+    )
+    changed_policy = SnapshotWitnessPolicy(
+        policy.policy_id, policy.threshold, policy.trusted_keys,
+        revoked_keys={"witness-a": {"key-v1": "2026-12-27T00:00:01Z"}},
+    )
+
+    assert snapshot_witness_policy_digest(policy) == snapshot_witness_policy_digest(same_policy)
+    assert snapshot_witness_policy_digest(policy) != snapshot_witness_policy_digest(changed_policy)
