@@ -124,7 +124,7 @@ def test_two_of_three_independent_witness_signatures_form_snapshot_quorum():
 def test_snapshot_tampering_invalidates_attestation_binding():
     snapshot, heads = make_snapshot(), make_heads()
     policy, signers = make_policy_and_signers()
-    signed = attest(snapshot, heads, signers)[0]
+    signed = attest(snapshot, heads, policy, signers)[0]
     tampered = snapshot.replace(b'"records":[]', b'"records":[{"tampered":true}]')
 
     with pytest.raises(SnapshotWitnessConflict, match="different snapshot"):
@@ -139,7 +139,7 @@ def test_snapshot_tampering_invalidates_attestation_binding():
 def test_snapshot_checksum_is_revalidated_before_attestation():
     snapshot, heads = make_snapshot(), make_heads()
     policy, signers = make_policy_and_signers()
-    signed = attest(snapshot, heads, signers)[0]
+    signed = attest(snapshot, heads, policy, signers)[0]
     with pytest.raises(SnapshotWitnessError, match="snapshot checksum mismatch"):
         create_snapshot_attestation(
             snapshot.replace(b'"records":[]', b'"records":[1]'), heads,
@@ -153,7 +153,7 @@ def test_snapshot_checksum_is_revalidated_before_attestation():
 def test_duplicate_witness_cannot_increase_quorum():
     snapshot, heads = make_snapshot(), make_heads()
     policy, signers = make_policy_and_signers()
-    signed = attest(snapshot, heads, signers)[0]
+    signed = attest(snapshot, heads, policy, signers)[0]
     with pytest.raises(SnapshotWitnessError, match="duplicate witness identity"):
         verify_snapshot_witness_quorum(
             [signed, signed], policy=policy,
@@ -166,7 +166,7 @@ def test_duplicate_witness_cannot_increase_quorum():
 def test_witnesses_disagreeing_on_verified_state_are_rejected():
     snapshot, heads = make_snapshot(), make_heads()
     policy, signers = make_policy_and_signers()
-    signed = attest(snapshot, heads, signers)
+    signed = attest(snapshot, heads, policy, signers)
     divergent_heads = (heads[0],)
     divergent_snapshot = make_snapshot(divergent_heads)
     divergent = create_snapshot_attestation(
@@ -186,7 +186,7 @@ def test_witnesses_disagreeing_on_verified_state_are_rejected():
 def test_invalid_signature_and_untrusted_identity_fail_closed():
     snapshot, heads = make_snapshot(), make_heads()
     policy, signers = make_policy_and_signers()
-    signed = attest(snapshot, heads, signers)[0]
+    signed = attest(snapshot, heads, policy, signers)[0]
     signed["signature_hex"] = "00" * 64
     with pytest.raises(SnapshotWitnessError, match="signature verification failed"):
         verify_snapshot_attestation(
@@ -200,7 +200,7 @@ def test_invalid_signature_and_untrusted_identity_fail_closed():
 def test_quorum_threshold_is_enforced():
     snapshot, heads = make_snapshot(), make_heads()
     policy, signers = make_policy_and_signers()
-    signed = attest(snapshot, heads, signers)
+    signed = attest(snapshot, heads, policy, signers)
     with pytest.raises(SnapshotWitnessError, match="quorum not reached"):
         verify_snapshot_witness_quorum(
             signed[:1], policy=policy,
