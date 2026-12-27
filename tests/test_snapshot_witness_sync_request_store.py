@@ -715,7 +715,7 @@ def test_legacy_migration_rolls_back_schema_and_recovers_after_bad_timestamp(tmp
             ),
         )
 
-    with pytest.raises(SnapshotWitnessReplayError, match="received_at is invalid"):
+    with pytest.raises(SnapshotWitnessReplayError, match="received_at must be UTC with Z suffix"):
         SQLiteSnapshotWitnessSyncRequestStore(database)
 
     with sqlite3.connect(database) as db:
