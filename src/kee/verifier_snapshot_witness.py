@@ -13,10 +13,10 @@ from types import MappingProxyType
 
 from kee.anchor_protocol import canonical_json, strict_json_loads
 
-ATTESTATION_PROTOCOL = "kee.m052.f7e.c.snapshot-witness-attestation.v2"
-ATTESTATION_DOMAIN = b"KEE:M052:F7E:C:SNAPSHOT:WITNESS:ATTESTATION:V2\0"
-QUORUM_PROTOCOL = "kee.m052.f7e.c.snapshot-witness-quorum.v2"
-QUORUM_DOMAIN = b"KEE:M052:F7E:C:SNAPSHOT:WITNESS:QUORUM:V2\0"
+ATTESTATION_PROTOCOL = "kee.m052.f7e.c.snapshot-witness-attestation.v3"
+ATTESTATION_DOMAIN = b"KEE:M052:F7E:C:SNAPSHOT:WITNESS:ATTESTATION:V3\0"
+QUORUM_PROTOCOL = "kee.m052.f7e.c.snapshot-witness-quorum.v3"
+QUORUM_DOMAIN = b"KEE:M052:F7E:C:SNAPSHOT:WITNESS:QUORUM:V3\0"
 
 
 class SnapshotWitnessError(ValueError):
@@ -84,6 +84,32 @@ class SnapshotWitnessPolicy:
         }
         object.__setattr__(self, "trusted_keys", MappingProxyType(trusted_copy))
         object.__setattr__(self, "revoked_keys", MappingProxyType(revoked_copy))
+
+
+def snapshot_witness_policy_digest(policy: SnapshotWitnessPolicy) -> str:
+    """Return a content-addressed fingerprint for an immutable witness policy."""
+    if not isinstance(policy, SnapshotWitnessPolicy):
+        raise SnapshotWitnessError("policy must be a SnapshotWitnessPolicy")
+    canonical_policy = {
+        "format": "kee.m052.f7e.c.snapshot-witness-policy.v1",
+        "policy_id": policy.policy_id,
+        "threshold": policy.threshold,
+        "trusted_keys": {
+            witness_id: {
+                key_id: public_key.hex()
+                for key_id, public_key in sorted(versions.items())
+            }
+            for witness_id, versions in sorted(policy.trusted_keys.items())
+        },
+        "revoked_keys": {
+            witness_id: dict(sorted(versions.items()))
+            for witness_id, versions in sorted(policy.revoked_keys.items())
+        },
+    }
+    return sha256(
+        b"KEE:M052:F7E:C:SNAPSHOT:WITNESS:POLICY:V1\0"
+        + canonical_json(canonical_policy)
+    ).hexdigest()
 
 
 def _digest(value: object, field: str, *, nullable: bool = False) -> None:
@@ -176,7 +202,7 @@ def _snapshot_declared_heads_digest(snapshot: bytes) -> str:
 
 def attestation_digest(statement: Mapping[str, object]) -> bytes:
     required = {
-        "protocol", "scope_id", "policy_id", "witness_id", "witness_key_id",
+        "protocol", "scope_id", "policy_id", "policy_sha256", "witness_id", "witness_key_id",
         "snapshot_sha256", "verified_heads_sha256", "generation",
         "previous_attestation_sha256", "issued_at",
     }
@@ -186,7 +212,7 @@ def attestation_digest(statement: Mapping[str, object]) -> bytes:
         raise SnapshotWitnessError("unsupported attestation protocol")
     for field in ("scope_id", "policy_id", "witness_id", "witness_key_id"):
         _identifier(statement[field], field)
-    for field in ("snapshot_sha256", "verified_heads_sha256"):
+    for field in ("policy_sha256", "snapshot_sha256", "verified_heads_sha256"):
         _digest(statement[field], field)
     _digest(statement["previous_attestation_sha256"], "previous_attestation_sha256", nullable=True)
     generation = statement["generation"]
@@ -200,7 +226,7 @@ def attestation_digest(statement: Mapping[str, object]) -> bytes:
 
 def create_snapshot_attestation(
     snapshot: bytes, verified_heads: Sequence[object], *,
-    scope_id: str, policy_id: str, witness_id: str, signer: SnapshotWitnessSigner,
+    scope_id: str, policy_id: str, policy_sha256: str, witness_id: str, signer: SnapshotWitnessSigner,
     generation: int, previous_attestation_sha256: str | None,
     issued_at: str,
 ) -> dict[str, object]:
@@ -215,6 +241,7 @@ def create_snapshot_attestation(
         "protocol": ATTESTATION_PROTOCOL,
         "scope_id": scope_id,
         "policy_id": policy_id,
+        "policy_sha256": policy_sha256,
         "witness_id": witness_id,
         "witness_key_id": key_id,
         "snapshot_sha256": snapshot_hash,
@@ -245,6 +272,8 @@ def verify_snapshot_attestation(
         raise SnapshotWitnessConflict("witness attests a different scope")
     if statement["policy_id"] != policy.policy_id:
         raise SnapshotWitnessError("attestation policy mismatch")
+    if statement["policy_sha256"] != snapshot_witness_policy_digest(policy):
+        raise SnapshotWitnessError("attestation policy fingerprint mismatch")
     if statement["snapshot_sha256"] != expected_snapshot_sha256:
         raise SnapshotWitnessConflict("witness attests a different snapshot")
     if statement["verified_heads_sha256"] != expected_verified_heads_sha256:
@@ -314,6 +343,7 @@ def verify_snapshot_witness_quorum(
     unsigned = {
         "protocol": QUORUM_PROTOCOL, "scope_id": expected_scope_id,
         "policy_id": policy.policy_id,
+        "policy_sha256": snapshot_witness_policy_digest(policy),
         "snapshot_sha256": expected_snapshot_sha256,
         "verified_heads_sha256": expected_verified_heads_sha256,
         "generation": next(iter(generations)),
@@ -329,7 +359,8 @@ def verify_snapshot_witness_quorum(
 
 __all__ = [
     "ATTESTATION_PROTOCOL", "SnapshotWitnessError", "SnapshotWitnessConflict",
-    "SnapshotWitnessPolicy", "snapshot_digest", "verified_heads_digest",
+    "SnapshotWitnessPolicy", "snapshot_witness_policy_digest",
+    "snapshot_digest", "verified_heads_digest",
     "create_snapshot_attestation", "verify_snapshot_attestation",
     "verify_snapshot_witness_quorum",
 ]

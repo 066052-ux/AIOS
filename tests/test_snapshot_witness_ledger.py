@@ -14,6 +14,7 @@ from kee.verifier_snapshot_witness import (
     SnapshotWitnessPolicy,
     create_snapshot_attestation,
     snapshot_digest,
+    snapshot_witness_policy_digest,
     verified_heads_digest,
 )
 from kee.snapshot_witness_ledger import (
@@ -93,7 +94,7 @@ def make_attestations(snapshot, generation, previous, policy, signers):
     return [
         create_snapshot_attestation(
             snapshot, heads, scope_id="prod-cluster-a", policy_id=policy.policy_id,
-            witness_id=witness_id, signer=signer,
+            policy_sha256=snapshot_witness_policy_digest(policy), witness_id=witness_id, signer=signer,
             generation=generation, previous_attestation_sha256=previous,
             issued_at=NOW,
         )
@@ -229,3 +230,200 @@ def test_ledger_rejects_untrusted_or_insufficient_witness_evidence(tmp_path):
             accepted_at=NOW,
         )
     assert ledger.get_history("prod-cluster-a", policy=policy) == ()
+
+
+
+def test_ledger_revalidates_each_generation_with_its_pinned_policy_version(tmp_path):
+    from kee.verifier_snapshot_witness import snapshot_witness_policy_digest
+
+    policy_v1, signers_v1 = setup_trust()
+    path = tmp_path / "versioned-witness.db"
+    ledger = SQLiteSnapshotWitnessLedger(path)
+    first = accept(ledger, make_snapshot(1), 1, None, policy_v1, signers_v1)
+
+    private_v2 = {
+        witness_id: Ed25519PrivateKey.generate()
+        for witness_id in ("witness-a", "witness-b", "witness-c")
+    }
+    trusted_v2 = {
+        witness_id: dict(versions)
+        for witness_id, versions in policy_v1.trusted_keys.items()
+    }
+    signers_v2 = {}
+    for witness_id, private_key in private_v2.items():
+        trusted_v2[witness_id]["key-v2"] = private_key.public_key().public_bytes(
+            encoding=serialization.Encoding.Raw,
+            format=serialization.PublicFormat.Raw,
+        )
+        signers_v2[witness_id] = Signer("key-v2", private_key)
+    policy_v2 = SnapshotWitnessPolicy(
+        policy_v1.policy_id,
+        policy_v1.threshold,
+        trusted_v2,
+        revoked_keys={
+            witness_id: {"key-v1": NOW}
+            for witness_id in ("witness-a", "witness-b", "witness-c")
+        },
+    )
+
+    second_snapshot = make_snapshot(2)
+    second = ledger.accept_quorum(
+        scope_id="prod-cluster-a",
+        attestations=make_attestations(
+            second_snapshot, 2, first["certificate_sha256"], policy_v2, signers_v2
+        ),
+        policy=policy_v2,
+        expected_snapshot_sha256=snapshot_digest(second_snapshot),
+        expected_verified_heads_sha256=verified_heads_digest(make_heads(2)),
+        accepted_at=NOW,
+        historical_policies={snapshot_witness_policy_digest(policy_v1): policy_v1},
+    )
+    assert second["status"] == "accepted"
+
+    # The new policy rejects generation 1's now-revoked key. Historical replay
+    # succeeds only when the exact policy fingerprint used for generation 1
+    # is supplied as an independently retained historical policy.
+    with pytest.raises(SnapshotWitnessLedgerError, match="historical witness policy is unavailable"):
+        ledger.get_history("prod-cluster-a", policy=policy_v2)
+
+    history = ledger.get_history(
+        "prod-cluster-a",
+        policy=policy_v2,
+        historical_policies={snapshot_witness_policy_digest(policy_v1): policy_v1},
+    )
+    assert [item["generation"] for item in history] == [1, 2]
+    assert history[0]["certificate"]["policy_sha256"] == snapshot_witness_policy_digest(policy_v1)
+    assert history[1]["certificate"]["policy_sha256"] == snapshot_witness_policy_digest(policy_v2)
+
+
+def test_three_independent_ledgers_accept_identical_quorum_evidence(tmp_path):
+    policy, signers = setup_trust()
+    snapshot = make_snapshot(1)
+    heads = make_heads(1)
+    attestations = make_attestations(snapshot, 1, None, policy, signers)
+    ledgers = [
+        SQLiteSnapshotWitnessLedger(tmp_path / f"replica-{index}.db")
+        for index in range(3)
+    ]
+
+    results = [
+        ledger.accept_quorum(
+            scope_id="prod-cluster-a",
+            attestations=attestations,
+            policy=policy,
+            expected_snapshot_sha256=snapshot_digest(snapshot),
+            expected_verified_heads_sha256=verified_heads_digest(heads),
+            accepted_at=NOW,
+        )
+        for ledger in ledgers
+    ]
+
+    assert len({result["certificate_sha256"] for result in results}) == 1
+    for ledger in ledgers:
+        history = ledger.get_history("prod-cluster-a", policy=policy)
+        assert len(history) == 1
+        assert history[0]["certificate_sha256"] == results[0]["certificate_sha256"]
+
+
+def test_independent_ledgers_detect_conflicting_certificates_for_same_generation(tmp_path):
+    policy, signers = setup_trust()
+    first_snapshot = make_snapshot(1)
+    conflicting_snapshot = make_snapshot(1, created_at="2026-12-27T00:00:01Z")
+    first_attestations = make_attestations(first_snapshot, 1, None, policy, signers)
+    conflicting_attestations = make_attestations(
+        conflicting_snapshot, 1, None, policy, signers
+    )
+    replicas = [
+        SQLiteSnapshotWitnessLedger(tmp_path / f"fork-replica-{index}.db")
+        for index in range(2)
+    ]
+
+    for ledger, snapshot, attestations in (
+        (replicas[0], first_snapshot, first_attestations),
+        (replicas[1], conflicting_snapshot, conflicting_attestations),
+    ):
+        ledger.accept_quorum(
+            scope_id="prod-cluster-a",
+            attestations=attestations,
+            policy=policy,
+            expected_snapshot_sha256=snapshot_digest(snapshot),
+            expected_verified_heads_sha256=verified_heads_digest(make_heads(1)),
+            accepted_at=NOW,
+        )
+
+    with pytest.raises(SnapshotWitnessLedgerConflict, match="same witness generation"):
+        replicas[0].accept_quorum(
+            scope_id="prod-cluster-a",
+            attestations=conflicting_attestations,
+            policy=policy,
+            expected_snapshot_sha256=snapshot_digest(conflicting_snapshot),
+            expected_verified_heads_sha256=verified_heads_digest(make_heads(1)),
+            accepted_at=NOW,
+        )
+    with pytest.raises(SnapshotWitnessLedgerConflict, match="same witness generation"):
+        replicas[1].accept_quorum(
+            scope_id="prod-cluster-a",
+            attestations=first_attestations,
+            policy=policy,
+            expected_snapshot_sha256=snapshot_digest(first_snapshot),
+            expected_verified_heads_sha256=verified_heads_digest(make_heads(1)),
+            accepted_at=NOW,
+        )
+
+
+def test_lagging_independent_ledger_recovers_by_replaying_verified_history(tmp_path):
+    policy, signers = setup_trust()
+    source = SQLiteSnapshotWitnessLedger(tmp_path / "source.db")
+    lagging = SQLiteSnapshotWitnessLedger(tmp_path / "lagging.db")
+
+    first_snapshot = make_snapshot(1)
+    first = accept(source, first_snapshot, 1, None, policy, signers)
+    second_snapshot = make_snapshot(2)
+    second = accept(
+        source, second_snapshot, 2, first["certificate_sha256"], policy, signers
+    )
+    source_history = source.get_history("prod-cluster-a", policy=policy)
+
+    second_certificate = source_history[1]["certificate"]
+    with pytest.raises(SnapshotWitnessLedgerConflict, match="generation gap"):
+        lagging.accept_quorum(
+            scope_id="prod-cluster-a",
+            attestations=second_certificate["attestations"],
+            policy=policy,
+            expected_snapshot_sha256=second_certificate["snapshot_sha256"],
+            expected_verified_heads_sha256=second_certificate["verified_heads_sha256"],
+            accepted_at=source_history[1]["accepted_at"],
+        )
+
+    for item in source_history:
+        certificate = item["certificate"]
+        lagging.accept_quorum(
+            scope_id="prod-cluster-a",
+            attestations=certificate["attestations"],
+            policy=policy,
+            expected_snapshot_sha256=certificate["snapshot_sha256"],
+            expected_verified_heads_sha256=certificate["verified_heads_sha256"],
+            accepted_at=item["accepted_at"],
+        )
+
+    recovered = lagging.get_history("prod-cluster-a", policy=policy)
+    assert [item["generation"] for item in recovered] == [1, 2]
+    assert recovered[-1]["certificate_sha256"] == second["certificate_sha256"]
+
+
+def test_attestations_cannot_be_replayed_into_another_replica_scope(tmp_path):
+    policy, signers = setup_trust()
+    snapshot = make_snapshot(1)
+    attestations = make_attestations(snapshot, 1, None, policy, signers)
+    ledger = SQLiteSnapshotWitnessLedger(tmp_path / "scope-replica.db")
+
+    with pytest.raises(SnapshotWitnessLedgerError, match="quorum verification failed"):
+        ledger.accept_quorum(
+            scope_id="prod-cluster-b",
+            attestations=attestations,
+            policy=policy,
+            expected_snapshot_sha256=snapshot_digest(snapshot),
+            expected_verified_heads_sha256=verified_heads_digest(make_heads(1)),
+            accepted_at=NOW,
+        )
+    assert ledger.get_history("prod-cluster-b", policy=policy) == ()

@@ -32,6 +32,7 @@ on:
       - feat/kee-m052-f7e-c-verifier-registry
       - feat/kee-m052-f7e-c-history-integrity
       - docs/kee-m052-f7e-c-arca-epoch-adapter-contract
+      - fix/kee-m052-f7e-c-immutable-witness-policy
       - feat/kee-m052-f7e-c-approver-root-adapter
       - feat/kee-m052-f7e-c-ita-authorization-adapter
       - feat/kee-m052-f7e-c-verifier-context-records
@@ -58,7 +59,9 @@ on:
       - feat/kee-m052-f7e-c-witness-quorum-ledger
       - fix/kee-m052-f7e-c-ledger-signature-revalidation
       - feat/kee-m052-f7e-c-witness-key-lifecycle
+      - feat/kee-m052-f7e-c-versioned-trust-policy
       - fix/kee-m052-f7e-c-immutable-witness-policy
+      - feat/kee-m052-f7e-c-versioned-trust-policy
       - feat/kee-m052-f7e-c-witness-quorum-ledger
       - feat/kee-m052-f7e-c-epoch-retry-fork-hardening
       - feat/kee-m052-f7e-c-rfc6962-property-tests
@@ -99,6 +102,7 @@ on:
       - feat/kee-m052-f7e-c-verifier-registry
       - feat/kee-m052-f7e-c-history-integrity
       - docs/kee-m052-f7e-c-arca-epoch-adapter-contract
+      - fix/kee-m052-f7e-c-immutable-witness-policy
 
 jobs:
   test:
