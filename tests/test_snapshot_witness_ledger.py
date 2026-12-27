@@ -14,6 +14,7 @@ from kee.verifier_snapshot_witness import (
     SnapshotWitnessPolicy,
     create_snapshot_attestation,
     snapshot_digest,
+    snapshot_witness_policy_digest,
     verified_heads_digest,
 )
 from kee.snapshot_witness_ledger import (
@@ -93,7 +94,7 @@ def make_attestations(snapshot, generation, previous, policy, signers):
     return [
         create_snapshot_attestation(
             snapshot, heads, scope_id="prod-cluster-a", policy_id=policy.policy_id,
-            witness_id=witness_id, signer=signer,
+            policy_sha256=snapshot_witness_policy_digest(policy), witness_id=witness_id, signer=signer,
             generation=generation, previous_attestation_sha256=previous,
             issued_at=NOW,
         )
