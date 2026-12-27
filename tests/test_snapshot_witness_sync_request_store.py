@@ -493,3 +493,596 @@ def test_retention_cleanup_rejects_invalid_batch_size(tmp_path, batch_size):
     store = SQLiteSnapshotWitnessSyncRequestStore(tmp_path / "invalid-batch.db")
     with pytest.raises(SnapshotWitnessReplayError, match="batch_size must be a positive integer"):
         store.delete_processed_before("2026-12-27T00:00:01Z", batch_size=batch_size)
+
+
+def _retention_cleanup_after_release(database, cutoff, ready, release, results):
+    """Open the store before contention, then attempt cleanup after release."""
+    store = SQLiteSnapshotWitnessSyncRequestStore(database)
+    ready.set()
+    if not release.wait(timeout=15):
+        results.put({"error": "release event timed out"})
+        return
+    try:
+        results.put({"deleted": store.delete_processed_before(cutoff, batch_size=50)})
+    except Exception as exc:
+        results.put({"error": repr(exc)})
+        raise
+
+
+def test_legacy_migration_backfills_large_history_without_losing_rows(tmp_path):
+    import sqlite3
+
+    database = tmp_path / "large-legacy-retention.db"
+    row_count = 2500
+    received_at = "2026-12-27T00:00:00.123456Z"
+    with sqlite3.connect(database) as db:
+        db.execute("""CREATE TABLE processed_sync_requests (
+            message_id TEXT PRIMARY KEY,
+            sender_node_id TEXT NOT NULL,
+            cluster_id TEXT NOT NULL,
+            scope_id TEXT NOT NULL,
+            issued_at TEXT NOT NULL,
+            received_at TEXT NOT NULL,
+            message_sha256 TEXT NOT NULL,
+            response_json TEXT NOT NULL
+        )""")
+        db.executemany(
+            "INSERT INTO processed_sync_requests VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                (
+                    f"legacy-{index:05d}", "node-a", CLUSTER, SCOPE,
+                    "2026-12-27T00:00:00Z", received_at, "digest", "{}",
+                )
+                for index in range(row_count)
+            ),
+        )
+
+    SQLiteSnapshotWitnessSyncRequestStore(database)
+    with sqlite3.connect(database) as db:
+        count, min_timestamp, max_timestamp, null_count = db.execute(
+            "SELECT COUNT(*), MIN(received_at_us), MAX(received_at_us), "
+            "SUM(received_at_us IS NULL) FROM processed_sync_requests"
+        ).fetchone()
+
+    assert count == row_count
+    assert min_timestamp == max_timestamp == 1798329600123456
+    assert null_count == 0
+
+
+def test_retention_cleanup_backfills_rows_written_by_legacy_process(tmp_path):
+    import sqlite3
+
+    database = tmp_path / "rolling-upgrade-retention.db"
+    store = SQLiteSnapshotWitnessSyncRequestStore(database)
+    legacy_received_at = "2026-12-27T00:00:00.123456Z"
+    with sqlite3.connect(database) as db:
+        # Simulate an older process that knows the original columns only.
+        db.execute(
+            "INSERT INTO processed_sync_requests "
+            "(message_id, sender_node_id, cluster_id, scope_id, issued_at, "
+            "received_at, message_sha256, response_json) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                "legacy-writer-row", "node-a", CLUSTER, SCOPE,
+                "2026-12-27T00:00:00Z", legacy_received_at, "digest", "{}",
+            ),
+        )
+        assert db.execute(
+            "SELECT received_at_us FROM processed_sync_requests "
+            "WHERE message_id='legacy-writer-row'"
+        ).fetchone()[0] is None
+
+    # The maintenance operation repairs the legacy row and then deletes it
+    # using the indexed UTC-microsecond cutoff.
+    assert store.delete_processed_before(
+        "2026-12-27T00:00:01Z", batch_size=10
+    ) == 1
+    with sqlite3.connect(database) as db:
+        assert db.execute(
+            "SELECT COUNT(*) FROM processed_sync_requests "
+            "WHERE message_id='legacy-writer-row'"
+        ).fetchone()[0] == 0
+
+
+def test_retention_cleanup_rolls_back_legacy_backfill_on_bad_timestamp(tmp_path):
+    import sqlite3
+
+    database = tmp_path / "rolling-upgrade-bad-timestamp.db"
+    store = SQLiteSnapshotWitnessSyncRequestStore(database)
+    with sqlite3.connect(database) as db:
+        # The valid row sorts first so its backfill is attempted before the
+        # malformed row raises, proving the entire repair batch rolls back.
+        db.executemany(
+            "INSERT INTO processed_sync_requests "
+            "(message_id, sender_node_id, cluster_id, scope_id, issued_at, "
+            "received_at, message_sha256, response_json) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                (
+                    "a-valid-legacy-row", "node-a", CLUSTER, SCOPE,
+                    "2026-12-27T00:00:00Z", "2026-12-27T00:00:00.123456Z",
+                    "digest-a", "{}",
+                ),
+                (
+                    "z-invalid-legacy-row", "node-a", CLUSTER, SCOPE,
+                    "2026-12-27T00:00:00Z", "not-a-valid-utc-time",
+                    "digest-z", "{}",
+                ),
+            ],
+        )
+
+    with pytest.raises(
+        SnapshotWitnessReplayError,
+        match="received_at must be UTC with Z suffix",
+    ):
+        store.delete_processed_before("2026-12-27T00:00:01Z", batch_size=10)
+
+    with sqlite3.connect(database) as db:
+        rows = db.execute(
+            "SELECT message_id, received_at_us FROM processed_sync_requests "
+            "ORDER BY message_id"
+        ).fetchall()
+        assert rows == [
+            ("a-valid-legacy-row", None),
+            ("z-invalid-legacy-row", None),
+        ]
+
+        db.execute(
+            "UPDATE processed_sync_requests SET received_at=? "
+            "WHERE message_id=?",
+            ("2026-12-27T00:00:00.654321Z", "z-invalid-legacy-row"),
+        )
+
+    assert store.delete_processed_before(
+        "2026-12-27T00:00:01Z", batch_size=10
+    ) == 2
+    with sqlite3.connect(database) as db:
+        assert db.execute(
+            "SELECT COUNT(*) FROM processed_sync_requests"
+        ).fetchone()[0] == 0
+
+
+def test_retention_cleanup_rolls_back_entire_batch_on_delete_failure(tmp_path):
+    import sqlite3
+
+    sender = NodeSigner("node-a")
+    database = tmp_path / "cleanup-rollback.db"
+    store = SQLiteSnapshotWitnessSyncRequestStore(database)
+    for index in range(3):
+        request = make_request(sender)
+        result = process(
+            store, request, sender, lambda index=index: {"response": str(index)},
+            now=f"2026-12-27T00:00:00.00000{index}Z",
+        )
+        assert result["status"] == "accepted"
+
+    with sqlite3.connect(database) as db:
+        db.execute("""CREATE TRIGGER reject_retention_delete
+            BEFORE DELETE ON processed_sync_requests
+            BEGIN
+                SELECT RAISE(ABORT, 'injected delete failure');
+            END
+        """)
+
+    with pytest.raises(sqlite3.IntegrityError, match="injected delete failure"):
+        store.delete_processed_before("2026-12-27T00:00:01Z", batch_size=3)
+
+    with sqlite3.connect(database) as db:
+        assert db.execute(
+            "SELECT COUNT(*) FROM processed_sync_requests"
+        ).fetchone()[0] == 3
+        db.execute("DROP TRIGGER reject_retention_delete")
+
+    assert store.delete_processed_before("2026-12-27T00:00:01Z", batch_size=3) == 3
+
+
+def test_retention_cleanup_waits_for_writer_and_recovers_after_lock_release(tmp_path):
+    import multiprocessing
+    import sqlite3
+
+    sender = NodeSigner("node-a")
+    database = str(tmp_path / "cleanup-lock-recovery.db")
+    store = SQLiteSnapshotWitnessSyncRequestStore(database)
+    for index in range(2):
+        request = make_request(sender)
+        assert process(
+            store, request, sender, lambda index=index: {"response": str(index)},
+            now=f"2026-12-27T00:00:00.00000{index}Z",
+        )["status"] == "accepted"
+
+    context = multiprocessing.get_context("spawn")
+    ready = context.Event()
+    release = context.Event()
+    results = context.Queue()
+    child = context.Process(
+        target=_retention_cleanup_after_release,
+        args=(database, "2026-12-27T00:00:01Z", ready, release, results),
+    )
+    child.start()
+    assert ready.wait(timeout=10), "cleanup worker did not initialize"
+
+    with sqlite3.connect(database, timeout=5, isolation_level=None) as blocker:
+        blocker.execute("BEGIN IMMEDIATE")
+        release.set()
+        # Give the child a chance to contend for the writer lock.
+        import time
+        time.sleep(0.25)
+        blocker.commit()
+
+    child.join(timeout=15)
+    if child.is_alive():
+        child.terminate()
+        child.join(timeout=5)
+        pytest.fail("cleanup worker did not recover after writer lock release")
+
+    assert child.exitcode == 0
+    outcome = results.get(timeout=5)
+    assert outcome == {"deleted": 2}
+    with sqlite3.connect(database) as db:
+        assert db.execute(
+            "SELECT COUNT(*) FROM processed_sync_requests"
+        ).fetchone()[0] == 0
+
+
+def _crash_mid_retention_delete(database, cutoff_us, deleted, exit_code):
+    """Exit the process after DELETE but before COMMIT to simulate a crash."""
+    import os
+    import sqlite3
+
+    db = sqlite3.connect(database, isolation_level=None)
+    db.execute("BEGIN IMMEDIATE")
+    db.execute(
+        "DELETE FROM processed_sync_requests WHERE received_at_us < ?",
+        (cutoff_us,),
+    )
+    deleted.set()
+    # Deliberately bypass Python cleanup and SQLite connection close.
+    os._exit(exit_code)
+
+
+def test_retention_cleanup_recovers_after_process_crash_before_commit(tmp_path):
+    import multiprocessing
+    import sqlite3
+
+    sender = NodeSigner("node-a")
+    database = str(tmp_path / "cleanup-process-crash.db")
+    store = SQLiteSnapshotWitnessSyncRequestStore(database)
+    for index in range(2):
+        request = make_request(sender)
+        assert process(
+            store, request, sender, lambda index=index: {"response": str(index)},
+            now=f"2026-12-27T00:00:00.00000{index}Z",
+        )["status"] == "accepted"
+
+    context = multiprocessing.get_context("spawn")
+    deleted = context.Event()
+    child = context.Process(
+        target=_crash_mid_retention_delete,
+        args=(database, 1798329601000000, deleted, 23),
+    )
+    child.start()
+    assert deleted.wait(timeout=10), "child did not reach uncommitted DELETE"
+    child.join(timeout=10)
+    if child.is_alive():
+        child.terminate()
+        child.join(timeout=5)
+        pytest.fail("crash simulation child did not exit")
+
+    assert child.exitcode == 23
+    with sqlite3.connect(database) as db:
+        assert db.execute(
+            "SELECT COUNT(*) FROM processed_sync_requests"
+        ).fetchone()[0] == 2
+
+    # SQLite must have rolled back the uncommitted delete after process death.
+    assert store.delete_processed_before(
+        "2026-12-27T00:00:01Z", batch_size=2
+    ) == 2
+    with sqlite3.connect(database) as db:
+        assert db.execute(
+            "SELECT COUNT(*) FROM processed_sync_requests"
+        ).fetchone()[0] == 0
+
+
+@pytest.mark.parametrize(
+    "index_definition",
+    [
+        "CREATE UNIQUE INDEX idx_processed_sync_requests_received_at_us "
+        "ON processed_sync_requests(received_at_us, message_id)",
+        "CREATE INDEX idx_processed_sync_requests_received_at_us "
+        "ON processed_sync_requests(received_at_us, message_id) "
+        "WHERE received_at_us IS NOT NULL",
+    ],
+    ids=["unique-index", "partial-index"],
+)
+def test_migration_rebuilds_unique_or_partial_retention_index(
+    tmp_path, index_definition
+):
+    import sqlite3
+
+    database = tmp_path / "legacy-retention-invalid-index-flags.db"
+    with sqlite3.connect(database) as db:
+        db.execute("""CREATE TABLE processed_sync_requests (
+            message_id TEXT PRIMARY KEY,
+            sender_node_id TEXT NOT NULL,
+            cluster_id TEXT NOT NULL,
+            scope_id TEXT NOT NULL,
+            issued_at TEXT NOT NULL,
+            received_at TEXT NOT NULL,
+            received_at_us INTEGER,
+            message_sha256 TEXT NOT NULL,
+            response_json TEXT NOT NULL
+        )""")
+        db.execute(
+            "INSERT INTO processed_sync_requests VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                "legacy-index-flags", "node-a", CLUSTER, SCOPE,
+                "2026-12-27T00:00:00Z", "2026-12-27T00:00:00.123456Z",
+                1798329600123456, "digest", "{}",
+            ),
+        )
+        db.execute(index_definition)
+
+    SQLiteSnapshotWitnessSyncRequestStore(database)
+
+    with sqlite3.connect(database) as db:
+        index_metadata = next(
+            row for row in db.execute(
+                "PRAGMA index_list(processed_sync_requests)"
+            ).fetchall()
+            if row[1] == "idx_processed_sync_requests_received_at_us"
+        )
+        index_columns = tuple(
+            row[2] for row in db.execute(
+                "PRAGMA index_info(idx_processed_sync_requests_received_at_us)"
+            ).fetchall()
+        )
+        assert index_metadata[2] == 0
+        assert index_metadata[4] == 0
+        assert index_columns == ("received_at_us", "message_id")
+
+
+def test_legacy_migration_rebuilds_misdefined_retention_index(tmp_path):
+    import sqlite3
+
+    database = tmp_path / "legacy-retention-wrong-index.db"
+    index_name = "idx_processed_sync_requests_received_at_us"
+    with sqlite3.connect(database) as db:
+        db.execute("""CREATE TABLE processed_sync_requests (
+            message_id TEXT PRIMARY KEY,
+            sender_node_id TEXT NOT NULL,
+            cluster_id TEXT NOT NULL,
+            scope_id TEXT NOT NULL,
+            issued_at TEXT NOT NULL,
+            received_at TEXT NOT NULL,
+            message_sha256 TEXT NOT NULL,
+            response_json TEXT NOT NULL
+        )""")
+        db.execute(
+            "INSERT INTO processed_sync_requests VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                "legacy-wrong-index", "node-a", CLUSTER, SCOPE,
+                "2026-12-27T00:00:00Z", "2026-12-27T00:00:00.123456Z",
+                "digest", "{}",
+            ),
+        )
+        # Simulate a stale or manually altered index with the expected name
+        # but the wrong indexed column.
+        db.execute(
+            f"CREATE INDEX {index_name} "
+            "ON processed_sync_requests(message_id)"
+        )
+
+    SQLiteSnapshotWitnessSyncRequestStore(database)
+
+    with sqlite3.connect(database) as db:
+        index_columns = tuple(
+            row[2] for row in db.execute(
+                f"PRAGMA index_info({index_name})"
+            ).fetchall()
+        )
+        index_metadata = next(
+            row for row in db.execute(
+                "PRAGMA index_list(processed_sync_requests)"
+            ).fetchall()
+            if row[1] == index_name
+        )
+        assert index_columns == ("received_at_us", "message_id")
+        assert index_metadata[2] == 0
+        assert index_metadata[4] == 0
+        assert db.execute(
+            "SELECT received_at_us FROM processed_sync_requests "
+            "WHERE message_id='legacy-wrong-index'"
+        ).fetchone()[0] == 1798329600123456
+
+
+def test_legacy_migration_rolls_back_schema_and_recovers_after_bad_timestamp(tmp_path):
+    import sqlite3
+
+    database = tmp_path / "legacy-retention-bad-timestamp.db"
+    with sqlite3.connect(database) as db:
+        db.execute("""CREATE TABLE processed_sync_requests (
+            message_id TEXT PRIMARY KEY,
+            sender_node_id TEXT NOT NULL,
+            cluster_id TEXT NOT NULL,
+            scope_id TEXT NOT NULL,
+            issued_at TEXT NOT NULL,
+            received_at TEXT NOT NULL,
+            message_sha256 TEXT NOT NULL,
+            response_json TEXT NOT NULL
+        )""")
+        db.execute(
+            "INSERT INTO processed_sync_requests VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                "legacy-bad-time", "node-a", CLUSTER, SCOPE,
+                "2026-12-27T00:00:00Z", "not-a-valid-utc-time",
+                "digest", "{}",
+            ),
+        )
+
+    with pytest.raises(SnapshotWitnessReplayError, match="received_at must be UTC with Z suffix"):
+        SQLiteSnapshotWitnessSyncRequestStore(database)
+
+    with sqlite3.connect(database) as db:
+        columns = {
+            row[1] for row in db.execute(
+                "PRAGMA table_info(processed_sync_requests)"
+            ).fetchall()
+        }
+        assert "received_at_us" not in columns
+        assert db.execute(
+            "SELECT COUNT(*) FROM processed_sync_requests"
+        ).fetchone()[0] == 1
+
+        db.execute(
+            "UPDATE processed_sync_requests SET received_at=? WHERE message_id=?",
+            ("2026-12-27T00:00:00.123456Z", "legacy-bad-time"),
+        )
+
+    # A corrected legacy row can be migrated on a subsequent initialization.
+    SQLiteSnapshotWitnessSyncRequestStore(database)
+    with sqlite3.connect(database) as db:
+        assert db.execute(
+            "SELECT received_at_us FROM processed_sync_requests "
+            "WHERE message_id='legacy-bad-time'"
+        ).fetchone()[0] == 1798329600123456
+
+
+def _initialize_request_store(database, started, results):
+    started.set()
+    try:
+        SQLiteSnapshotWitnessSyncRequestStore(database)
+        results.put({"status": "initialized"})
+    except Exception as exc:
+        results.put({"error": repr(exc)})
+        raise
+
+
+def test_migrated_store_initialization_does_not_wait_for_writer_lock(tmp_path):
+    import multiprocessing
+    import sqlite3
+
+    database = str(tmp_path / "initialized-store-no-write-lock.db")
+    SQLiteSnapshotWitnessSyncRequestStore(database)
+
+    context = multiprocessing.get_context("spawn")
+    started = context.Event()
+    results = context.Queue()
+    child = context.Process(
+        target=_initialize_request_store,
+        args=(database, started, results),
+    )
+
+    with sqlite3.connect(database, timeout=5, isolation_level=None) as blocker:
+        blocker.execute("BEGIN IMMEDIATE")
+        child.start()
+        assert started.wait(timeout=10), "initializer process did not start"
+        try:
+            outcome = results.get(timeout=5)
+        except Exception:
+            blocker.rollback()
+            child.join(timeout=10)
+            if child.is_alive():
+                child.terminate()
+                child.join(timeout=5)
+            pytest.fail("already-migrated initialization waited for a SQLite writer lock")
+        else:
+            blocker.commit()
+
+    child.join(timeout=10)
+    if child.is_alive():
+        child.terminate()
+        child.join(timeout=5)
+        pytest.fail("initializer process did not exit")
+    assert child.exitcode == 0
+    assert outcome == {"status": "initialized"}
+
+
+def _initialize_request_store_concurrently(database, start_barrier, results):
+    try:
+        start_barrier.wait(timeout=15)
+        SQLiteSnapshotWitnessSyncRequestStore(database)
+        results.put({"status": "initialized"})
+    except Exception as exc:
+        results.put({"error": repr(exc)})
+        raise
+
+
+def test_concurrent_legacy_initializers_serialize_and_complete_migration(tmp_path):
+    import multiprocessing
+    import sqlite3
+
+    database = str(tmp_path / "concurrent-legacy-migration.db")
+    row_count = 750
+    received_at = "2026-12-27T00:00:00.654321Z"
+    with sqlite3.connect(database) as db:
+        db.execute("""CREATE TABLE processed_sync_requests (
+            message_id TEXT PRIMARY KEY,
+            sender_node_id TEXT NOT NULL,
+            cluster_id TEXT NOT NULL,
+            scope_id TEXT NOT NULL,
+            issued_at TEXT NOT NULL,
+            received_at TEXT NOT NULL,
+            message_sha256 TEXT NOT NULL,
+            response_json TEXT NOT NULL
+        )""")
+        db.executemany(
+            "INSERT INTO processed_sync_requests VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                (
+                    f"concurrent-legacy-{index:05d}", "node-a", CLUSTER, SCOPE,
+                    "2026-12-27T00:00:00Z", received_at, "digest", "{}",
+                )
+                for index in range(row_count)
+            ),
+        )
+
+    context = multiprocessing.get_context("spawn")
+    start_barrier = context.Barrier(3)
+    results = context.Queue()
+    workers = [
+        context.Process(
+            target=_initialize_request_store_concurrently,
+            args=(database, start_barrier, results),
+        )
+        for _ in range(2)
+    ]
+    for worker in workers:
+        worker.start()
+
+    try:
+        # Release both initializers together so their schema checks and
+        # BEGIN IMMEDIATE migration paths contend on the same legacy database.
+        start_barrier.wait(timeout=15)
+        for worker in workers:
+            worker.join(timeout=20)
+        for worker in workers:
+            if worker.is_alive():
+                pytest.fail("concurrent legacy initializer did not finish")
+        assert [worker.exitcode for worker in workers] == [0, 0]
+        outcomes = [results.get(timeout=5) for _ in workers]
+        assert outcomes == [
+            {"status": "initialized"},
+            {"status": "initialized"},
+        ]
+    finally:
+        for worker in workers:
+            if worker.is_alive():
+                worker.terminate()
+                worker.join(timeout=5)
+
+    with sqlite3.connect(database) as db:
+        count, min_timestamp, max_timestamp, null_count = db.execute(
+            "SELECT COUNT(*), MIN(received_at_us), MAX(received_at_us), "
+            "SUM(received_at_us IS NULL) FROM processed_sync_requests"
+        ).fetchone()
+        index_columns = [
+            row[2] for row in db.execute(
+                "PRAGMA index_info(idx_processed_sync_requests_received_at_us)"
+            ).fetchall()
+        ]
+
+    assert count == row_count
+    assert min_timestamp == max_timestamp == 1798329600654321
+    assert null_count == 0
+    assert index_columns == ["received_at_us", "message_id"]

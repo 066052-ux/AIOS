@@ -64,45 +64,85 @@ class SQLiteSnapshotWitnessSyncRequestStore:
                 message_sha256 TEXT NOT NULL,
                 response_json TEXT NOT NULL
             )""")
-            # Migrate databases created before indexed retention timestamps.
-            # The migration is atomic; fetchmany bounds Python-side memory use.
-            db.execute("BEGIN IMMEDIATE")
-            try:
-                columns = {
-                    row[1] for row in db.execute(
-                        "PRAGMA table_info(processed_sync_requests)"
+            # Avoid acquiring a write lock on every startup once the
+            # retention schema is fully migrated. Recheck under the write lock
+            # before applying changes so concurrent initializers remain safe.
+            columns = {
+                row[1] for row in db.execute(
+                    "PRAGMA table_info(processed_sync_requests)"
+                ).fetchall()
+            }
+            index_name = "idx_processed_sync_requests_received_at_us"
+
+            def has_expected_retention_index() -> bool:
+                index_rows = db.execute(
+                    "PRAGMA index_list(processed_sync_requests)"
+                ).fetchall()
+                matching = next(
+                    (row for row in index_rows if row[1] == index_name),
+                    None,
+                )
+                # SQLite versions predating partial-index metadata expose
+                # only the original index_list columns. Such versions cannot
+                # create partial indexes, so absence of column 4 means false.
+                is_partial = bool(matching[4]) if matching is not None and len(matching) > 4 else False
+                if matching is None or matching[2] != 0 or is_partial:
+                    return False
+                index_columns = tuple(
+                    row[2] for row in db.execute(
+                        f"PRAGMA index_info({index_name})"
                     ).fetchall()
-                }
-                if "received_at_us" not in columns:
-                    db.execute(
-                        "ALTER TABLE processed_sync_requests "
-                        "ADD COLUMN received_at_us INTEGER"
-                    )
-                cursor = db.execute(
-                    "SELECT message_id, received_at FROM processed_sync_requests "
-                    "WHERE received_at_us IS NULL"
                 )
-                while True:
-                    batch = cursor.fetchmany(500)
-                    if not batch:
-                        break
-                    db.executemany(
-                        "UPDATE processed_sync_requests SET received_at_us=? "
-                        "WHERE message_id=?",
-                        (
-                            (_epoch_microseconds(_utc(received_at, "received_at")), message_id)
-                            for message_id, received_at in batch
-                        ),
+                return index_columns == ("received_at_us", "message_id")
+
+            has_unbackfilled_rows = db.execute(
+                "SELECT 1 FROM processed_sync_requests "
+                "WHERE received_at_us IS NULL LIMIT 1"
+            ).fetchone() is not None if "received_at_us" in columns else True
+            if (
+                "received_at_us" not in columns
+                or not has_expected_retention_index()
+                or has_unbackfilled_rows
+            ):
+                db.execute("BEGIN IMMEDIATE")
+                try:
+                    columns = {
+                        row[1] for row in db.execute(
+                            "PRAGMA table_info(processed_sync_requests)"
+                        ).fetchall()
+                    }
+                    if "received_at_us" not in columns:
+                        db.execute(
+                            "ALTER TABLE processed_sync_requests "
+                            "ADD COLUMN received_at_us INTEGER"
+                        )
+                    cursor = db.execute(
+                        "SELECT message_id, received_at FROM processed_sync_requests "
+                        "WHERE received_at_us IS NULL"
                     )
-                db.execute(
-                    "CREATE INDEX IF NOT EXISTS "
-                    "idx_processed_sync_requests_received_at_us "
-                    "ON processed_sync_requests(received_at_us, message_id)"
-                )
-                db.commit()
-            except Exception:
-                db.rollback()
-                raise
+                    while True:
+                        batch = cursor.fetchmany(500)
+                        if not batch:
+                            break
+                        db.executemany(
+                            "UPDATE processed_sync_requests SET received_at_us=? "
+                            "WHERE message_id=?",
+                            (
+                                (_epoch_microseconds(_utc(received_at, "received_at")), message_id)
+                                for message_id, received_at in batch
+                            ),
+                        )
+                    if not has_expected_retention_index():
+                        db.execute(f"DROP INDEX IF EXISTS {index_name}")
+                        db.execute(
+                            "CREATE INDEX "
+                            "idx_processed_sync_requests_received_at_us "
+                            "ON processed_sync_requests(received_at_us, message_id)"
+                        )
+                    db.commit()
+                except Exception:
+                    db.rollback()
+                    raise
 
     def _connect(self) -> sqlite3.Connection:
         db = sqlite3.connect(self.database, timeout=30, isolation_level=None)
@@ -126,6 +166,23 @@ class SQLiteSnapshotWitnessSyncRequestStore:
         with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
             try:
+                # Older application processes may still insert rows without
+                # the indexed timestamp column. Repair a bounded number before
+                # selecting expired rows so rolling upgrades cannot strand
+                # NULL-timestamp records outside the retention index.
+                legacy_rows = db.execute(
+                    "SELECT message_id, received_at FROM processed_sync_requests "
+                    "WHERE received_at_us IS NULL ORDER BY message_id LIMIT ?",
+                    (batch_size,),
+                ).fetchall()
+                db.executemany(
+                    "UPDATE processed_sync_requests SET received_at_us=? "
+                    "WHERE message_id=? AND received_at_us IS NULL",
+                    (
+                        (_epoch_microseconds(_utc(received_at, "received_at")), message_id)
+                        for message_id, received_at in legacy_rows
+                    ),
+                )
                 expired_ids = [
                     row[0]
                     for row in db.execute(
