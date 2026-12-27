@@ -192,3 +192,21 @@ def test_runtime_response_builder_returns_same_signed_envelope_on_retry(tmp_path
 def test_request_store_rejects_in_memory_database(tmp_path):
     with pytest.raises(ValueError, match="requires file-backed SQLite"):
         SQLiteSnapshotWitnessSyncRequestStore(":memory:")
+
+
+def test_invalid_signature_does_not_reserve_request_message_id(tmp_path):
+    sender = NodeSigner("node-a")
+    request = make_request(sender)
+    tampered = {
+        "statement": request["statement"],
+        "signature_hex": ("0" if request["signature_hex"][0] != "0" else "1")
+        + request["signature_hex"][1:],
+    }
+    store = SQLiteSnapshotWitnessSyncRequestStore(tmp_path / "requests.db")
+
+    with pytest.raises(SnapshotWitnessReplayError, match="signature verification failed"):
+        process(store, tampered, sender, lambda: {"response": "invalid"})
+
+    accepted = process(store, request, sender, lambda: {"response": "valid"})
+    assert accepted["status"] == "accepted"
+    assert accepted["response"] == {"response": "valid"}
