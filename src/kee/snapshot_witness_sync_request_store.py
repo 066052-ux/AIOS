@@ -65,6 +65,31 @@ class SQLiteSnapshotWitnessSyncRequestStore:
         db.execute("PRAGMA synchronous=FULL")
         return db
 
+    def delete_processed_before(self, received_before: str) -> int:
+        """Delete cached responses received strictly before a UTC cutoff.
+
+        This is an explicit maintenance operation; records are never removed
+        automatically. Deleting a record also deletes its idempotency memory.
+        Callers must choose a retention horizon longer than every configured
+        request-acceptance window (including future-skew and clock-drift
+        allowances). A request replayed after its record is purged is no
+        longer protected by this store's message-ID/digest history.
+        """
+        _utc(received_before, "received_before")
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                cursor = db.execute(
+                    "DELETE FROM processed_sync_requests WHERE received_at < ?",
+                    (received_before,),
+                )
+                deleted = cursor.rowcount
+                db.commit()
+                return deleted
+            except Exception:
+                db.rollback()
+                raise
+
     def get_or_create_response(
         self,
         signed_request: Mapping[str, object],
