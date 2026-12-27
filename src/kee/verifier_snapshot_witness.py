@@ -202,7 +202,7 @@ def _snapshot_declared_heads_digest(snapshot: bytes) -> str:
 
 def attestation_digest(statement: Mapping[str, object]) -> bytes:
     required = {
-        "protocol", "scope_id", "policy_id", "witness_id", "witness_key_id",
+        "protocol", "scope_id", "policy_id", "policy_sha256", "witness_id", "witness_key_id",
         "snapshot_sha256", "verified_heads_sha256", "generation",
         "previous_attestation_sha256", "issued_at",
     }
@@ -212,7 +212,7 @@ def attestation_digest(statement: Mapping[str, object]) -> bytes:
         raise SnapshotWitnessError("unsupported attestation protocol")
     for field in ("scope_id", "policy_id", "witness_id", "witness_key_id"):
         _identifier(statement[field], field)
-    for field in ("snapshot_sha256", "verified_heads_sha256"):
+    for field in ("policy_sha256", "snapshot_sha256", "verified_heads_sha256"):
         _digest(statement[field], field)
     _digest(statement["previous_attestation_sha256"], "previous_attestation_sha256", nullable=True)
     generation = statement["generation"]
@@ -226,7 +226,7 @@ def attestation_digest(statement: Mapping[str, object]) -> bytes:
 
 def create_snapshot_attestation(
     snapshot: bytes, verified_heads: Sequence[object], *,
-    scope_id: str, policy_id: str, witness_id: str, signer: SnapshotWitnessSigner,
+    scope_id: str, policy_id: str, policy_sha256: str, witness_id: str, signer: SnapshotWitnessSigner,
     generation: int, previous_attestation_sha256: str | None,
     issued_at: str,
 ) -> dict[str, object]:
@@ -241,6 +241,7 @@ def create_snapshot_attestation(
         "protocol": ATTESTATION_PROTOCOL,
         "scope_id": scope_id,
         "policy_id": policy_id,
+        "policy_sha256": policy_sha256,
         "witness_id": witness_id,
         "witness_key_id": key_id,
         "snapshot_sha256": snapshot_hash,
@@ -271,6 +272,8 @@ def verify_snapshot_attestation(
         raise SnapshotWitnessConflict("witness attests a different scope")
     if statement["policy_id"] != policy.policy_id:
         raise SnapshotWitnessError("attestation policy mismatch")
+    if statement["policy_sha256"] != snapshot_witness_policy_digest(policy):
+        raise SnapshotWitnessError("attestation policy fingerprint mismatch")
     if statement["snapshot_sha256"] != expected_snapshot_sha256:
         raise SnapshotWitnessConflict("witness attests a different snapshot")
     if statement["verified_heads_sha256"] != expected_verified_heads_sha256:
