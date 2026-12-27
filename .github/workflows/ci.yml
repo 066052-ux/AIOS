@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+      - feat/kee-m052-f7e-d-retention-health-recovery-v1
       - feat/kee-m052-durable-producer-registry
       - feat/kee-m052-https-e2e-v2
       - feat/kee-m052-https-e2e-v3
@@ -81,6 +82,7 @@ on:
       - feat/kee-m052-f7e-d-retention-maintenance-v1
       - feat/kee-m052-f7e-d-retention-audit-v1
       - feat/kee-m052-f7e-d-retention-metrics-v1
+      - feat/kee-m052-f7e-d-retention-health-recovery-v1
       - feat/kee-m052-f7e-c-witness-quorum-ledger
       - feat/kee-m052-f7e-c-snapshot-witness-attestations
       - feat/kee-m052-f7e-c-snapshot-anti-rollback-pins

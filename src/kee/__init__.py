@@ -20,6 +20,7 @@ from .retention_policy import RetentionPolicy, RetentionPolicyError, RetentionCu
 from .retention_maintenance import RetentionMaintenanceError, run_retention_maintenance
 from .retention_audit import RetentionAuditError, SQLiteRetentionAuditStore, run_retention_maintenance_with_audit
 from .retention_metrics import RetentionMetricsError, RetentionMetrics, run_retention_maintenance_with_metrics
+from .retention_health import RetentionHealthError, check_retention_liveness, check_retention_readiness
 
 __all__ = [
     "KEEEngine", "KEERequest", "KEEError", "TaskType",
@@ -35,4 +36,5 @@ __all__ = [
     "RetentionMaintenanceError", "run_retention_maintenance",
     "RetentionAuditError", "SQLiteRetentionAuditStore", "run_retention_maintenance_with_audit",
     "RetentionMetricsError", "RetentionMetrics", "run_retention_maintenance_with_metrics",
+    "RetentionHealthError", "check_retention_liveness", "check_retention_readiness",
 ]
