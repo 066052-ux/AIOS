@@ -741,3 +741,53 @@ def test_legacy_migration_rolls_back_schema_and_recovers_after_bad_timestamp(tmp
             "SELECT received_at_us FROM processed_sync_requests "
             "WHERE message_id='legacy-bad-time'"
         ).fetchone()[0] == 1798329600123456
+
+
+def _initialize_request_store(database, started, results):
+    started.set()
+    try:
+        SQLiteSnapshotWitnessSyncRequestStore(database)
+        results.put({"status": "initialized"})
+    except Exception as exc:
+        results.put({"error": repr(exc)})
+        raise
+
+
+def test_migrated_store_initialization_does_not_wait_for_writer_lock(tmp_path):
+    import multiprocessing
+    import sqlite3
+
+    database = str(tmp_path / "initialized-store-no-write-lock.db")
+    SQLiteSnapshotWitnessSyncRequestStore(database)
+
+    context = multiprocessing.get_context("spawn")
+    started = context.Event()
+    results = context.Queue()
+    child = context.Process(
+        target=_initialize_request_store,
+        args=(database, started, results),
+    )
+
+    with sqlite3.connect(database, timeout=5, isolation_level=None) as blocker:
+        blocker.execute("BEGIN IMMEDIATE")
+        child.start()
+        assert started.wait(timeout=10), "initializer process did not start"
+        try:
+            outcome = results.get(timeout=5)
+        except Exception:
+            blocker.rollback()
+            child.join(timeout=10)
+            if child.is_alive():
+                child.terminate()
+                child.join(timeout=5)
+            pytest.fail("already-migrated initialization waited for a SQLite writer lock")
+        else:
+            blocker.commit()
+
+    child.join(timeout=10)
+    if child.is_alive():
+        child.terminate()
+        child.join(timeout=5)
+        pytest.fail("initializer process did not exit")
+    assert child.exitcode == 0
+    assert outcome == {"status": "initialized"}
