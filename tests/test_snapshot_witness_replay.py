@@ -486,3 +486,71 @@ def test_new_replay_and_pending_rows_write_indexed_timestamps(tmp_path):
         ).fetchone()[0]
     assert inbox_timestamp == 1798329600000000
     assert pending_timestamp == 1798329900123456
+
+
+def test_indexed_cleanup_backfills_large_legacy_backlogs_without_cursor_stall(tmp_path):
+    import sqlite3
+
+    path = tmp_path / "large-legacy-retention.db"
+    with sqlite3.connect(path) as db:
+        db.executescript("""
+            CREATE TABLE received_sync_messages (
+                message_id TEXT PRIMARY KEY,
+                sender_node_id TEXT NOT NULL,
+                message_type TEXT NOT NULL,
+                request_id TEXT,
+                cluster_id TEXT NOT NULL,
+                scope_id TEXT NOT NULL,
+                issued_at TEXT NOT NULL,
+                received_at TEXT NOT NULL,
+                message_sha256 TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'accepted'
+            );
+            CREATE TABLE pending_sync_requests (
+                request_id TEXT PRIMARY KEY,
+                peer_node_id TEXT NOT NULL,
+                cluster_id TEXT NOT NULL,
+                scope_id TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                known_generation INTEGER NOT NULL DEFAULT 0,
+                known_certificate_sha256 TEXT
+            );
+        """)
+        db.executemany(
+            "INSERT INTO received_sync_messages VALUES "
+            "(?, 'node-a', 'sync_request', NULL, ?, ?, ?, ?, ?, 'accepted')",
+            (
+                (f"legacy-inbox-{i:04d}", CLUSTER, SCOPE, NOW,
+                 "2026-12-26T23:00:00Z", "b" * 64)
+                for i in range(1200)
+            ),
+        )
+        db.executemany(
+            "INSERT INTO pending_sync_requests VALUES (?, 'node-b', ?, ?, ?, ?, 0, NULL)",
+            (
+                (f"legacy-pending-{i:04d}", CLUSTER, SCOPE,
+                 "2026-12-26T22:00:00Z", "2026-12-26T23:00:00Z")
+                for i in range(1200)
+            ),
+        )
+
+    store = SQLiteSnapshotWitnessReplayStore(path)
+    assert store.delete_received_before(NOW, batch_size=7) == 7
+    assert store.delete_expired_pending_requests(
+        NOW, grace_seconds=0, batch_size=9
+    ) == 9
+
+    with sqlite3.connect(store.database) as db:
+        assert db.execute(
+            "SELECT COUNT(*) FROM received_sync_messages WHERE received_at_us IS NULL"
+        ).fetchone() == (0,)
+        assert db.execute(
+            "SELECT COUNT(*) FROM pending_sync_requests WHERE expires_at_us IS NULL"
+        ).fetchone() == (0,)
+        assert db.execute(
+            "SELECT COUNT(*) FROM received_sync_messages"
+        ).fetchone() == (1193,)
+        assert db.execute(
+            "SELECT COUNT(*) FROM pending_sync_requests"
+        ).fetchone() == (1191,)
