@@ -401,6 +401,10 @@ def test_replay_retention_schema_adds_integer_timestamp_indexes_and_backfills_le
                 known_generation INTEGER NOT NULL DEFAULT 0,
                 known_certificate_sha256 TEXT
             );
+            CREATE UNIQUE INDEX idx_received_sync_messages_retention
+                ON received_sync_messages(message_id);
+            CREATE INDEX idx_pending_sync_requests_retention
+                ON pending_sync_requests(request_id);
             INSERT INTO received_sync_messages VALUES (
                 'legacy-inbox', 'node-a', 'sync_request', NULL,
                 'cluster-prod', 'deployment-a', '2026-12-26T22:00:00Z',
@@ -431,6 +435,22 @@ def test_replay_retention_schema_adds_integer_timestamp_indexes_and_backfills_le
         }
         assert "idx_received_sync_messages_retention" in indexes
         assert "idx_pending_sync_requests_retention" in pending_indexes
+        inbox_index = db.execute(
+            "PRAGMA index_info(idx_received_sync_messages_retention)"
+        ).fetchall()
+        pending_index = db.execute(
+            "PRAGMA index_info(idx_pending_sync_requests_retention)"
+        ).fetchall()
+        assert tuple(row[2] for row in inbox_index) == (
+            "status", "received_at_us", "message_id"
+        )
+        assert tuple(row[2] for row in pending_index) == (
+            "expires_at_us", "request_id"
+        )
+        assert next(
+            row[2] for row in db.execute("PRAGMA index_list(received_sync_messages)")
+            if row[1] == "idx_received_sync_messages_retention"
+        ) == 0
         assert db.execute(
             "SELECT received_at_us FROM received_sync_messages WHERE message_id='legacy-inbox'"
         ).fetchone() == (None,)
