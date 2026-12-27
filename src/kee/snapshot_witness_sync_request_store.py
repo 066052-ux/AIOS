@@ -170,4 +170,51 @@ class SQLiteSnapshotWitnessSyncRequestStore:
                 raise
 
 
-__all__ = ["SQLiteSnapshotWitnessSyncRequestStore"]
+def build_sync_response_once(
+    *,
+    request_store: SQLiteSnapshotWitnessSyncRequestStore,
+    signed_request: Mapping[str, object],
+    trusted_node_keys: Mapping[str, bytes],
+    local_node_id: str,
+    signer: object,
+    cluster_id: str,
+    scope_id: str,
+    ledger: object,
+    policy: object,
+    issued_at: str,
+    now: str,
+    historical_policies: Mapping[str, object] | None = None,
+    max_age_seconds: int = 300,
+    max_future_skew_seconds: int = 30,
+) -> dict[str, object]:
+    """Build a response once and durably replay the exact envelope on retries."""
+    from kee.snapshot_witness_sync_runtime import build_sync_response
+
+    return request_store.get_or_create_response(
+        signed_request,
+        trusted_node_keys=trusted_node_keys,
+        expected_cluster_id=cluster_id,
+        expected_scope_id=scope_id,
+        expected_recipient_node_id=local_node_id,
+        now=now,
+        max_age_seconds=max_age_seconds,
+        max_future_skew_seconds=max_future_skew_seconds,
+        build_response=lambda: build_sync_response(
+            signed_request=signed_request,
+            trusted_node_keys=trusted_node_keys,
+            local_node_id=local_node_id,
+            signer=signer,
+            cluster_id=cluster_id,
+            scope_id=scope_id,
+            ledger=ledger,
+            policy=policy,
+            issued_at=issued_at,
+            historical_policies=historical_policies,
+        ),
+    )
+
+
+__all__ = [
+    "SQLiteSnapshotWitnessSyncRequestStore",
+    "build_sync_response_once",
+]
