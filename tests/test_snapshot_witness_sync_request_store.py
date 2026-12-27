@@ -11,6 +11,7 @@ from kee.snapshot_witness_replay import SnapshotWitnessReplayError
 from kee.snapshot_witness_sync import create_sync_message, _message_digest
 from kee.snapshot_witness_sync_request_store import (
     SQLiteSnapshotWitnessSyncRequestStore,
+    build_sync_response_once,
 )
 
 NOW = "2026-12-27T00:00:00Z"
