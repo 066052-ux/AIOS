@@ -120,14 +120,39 @@ class SQLiteSnapshotWitnessReplayStore:
                     "ALTER TABLE pending_sync_requests "
                     "ADD COLUMN expires_at_us INTEGER"
                 )
-            db.execute(
-                "CREATE INDEX IF NOT EXISTS idx_received_sync_messages_retention "
-                "ON received_sync_messages(status, received_at_us, message_id)"
+            def has_expected_index(table: str, index_name: str, expected: tuple[str, ...]) -> bool:
+                index_rows = db.execute(f"PRAGMA index_list({table})").fetchall()
+                matching = next((row for row in index_rows if row[1] == index_name), None)
+                is_partial = (
+                    bool(matching[4])
+                    if matching is not None and len(matching) > 4
+                    else False
+                )
+                if matching is None or matching[2] != 0 or is_partial:
+                    return False
+                columns = tuple(
+                    row[2] for row in db.execute(f"PRAGMA index_info({index_name})").fetchall()
+                )
+                return columns == expected
+
+            indexes = (
+                (
+                    "received_sync_messages",
+                    "idx_received_sync_messages_retention",
+                    ("status", "received_at_us", "message_id"),
+                ),
+                (
+                    "pending_sync_requests",
+                    "idx_pending_sync_requests_retention",
+                    ("expires_at_us", "request_id"),
+                ),
             )
-            db.execute(
-                "CREATE INDEX IF NOT EXISTS idx_pending_sync_requests_retention "
-                "ON pending_sync_requests(expires_at_us, request_id)"
-            )
+            for table, index_name, expected_columns in indexes:
+                if not has_expected_index(table, index_name, expected_columns):
+                    db.execute(f"DROP INDEX IF EXISTS {index_name}")
+                    db.execute(
+                        f"CREATE INDEX {index_name} ON {table}({', '.join(expected_columns)})"
+                    )
             db.commit()
 
     def _connect(self) -> sqlite3.Connection:
