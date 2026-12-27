@@ -82,7 +82,11 @@ class SQLiteSnapshotWitnessSyncRequestStore:
                     (row for row in index_rows if row[1] == index_name),
                     None,
                 )
-                if matching is None or matching[2] != 0 or matching[4] != 0:
+                # SQLite versions predating partial-index metadata expose
+                # only the original index_list columns. Such versions cannot
+                # create partial indexes, so absence of column 4 means false.
+                is_partial = bool(matching[4]) if matching is not None and len(matching) > 4 else False
+                if matching is None or matching[2] != 0 or is_partial:
                     return False
                 index_columns = tuple(
                     row[2] for row in db.execute(
