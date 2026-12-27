@@ -41,10 +41,11 @@ class SQLiteSnapshotWitnessSyncRequestStore:
     """
 
     def __init__(self, database: str | Path):
-        self.database = str(database)
-        if self.database == ":memory:":
+        if str(database) == ":memory:":
             raise ValueError("snapshot witness request store requires file-backed SQLite")
-        Path(self.database).expanduser().resolve().parent.mkdir(parents=True, exist_ok=True)
+        database_path = Path(database).expanduser().resolve()
+        database_path.parent.mkdir(parents=True, exist_ok=True)
+        self.database = str(database_path)
         with closing(self._connect()) as db:
             db.execute("""CREATE TABLE IF NOT EXISTS processed_sync_requests (
                 message_id TEXT PRIMARY KEY,
