@@ -14,6 +14,7 @@ from kee.verifier_snapshot_witness import (
     SnapshotWitnessPolicy,
     create_snapshot_attestation,
     snapshot_digest,
+    snapshot_witness_policy_digest,
     verified_heads_digest,
     verify_snapshot_attestation,
     verify_snapshot_witness_quorum,
@@ -90,11 +91,11 @@ def make_policy_and_signers():
     }
 
 
-def attest(snapshot, heads, signers):
+def attest(snapshot, heads, policy, signers):
     return [
         create_snapshot_attestation(
-            snapshot, heads, scope_id="test-cluster", policy_id="snapshot-policy-v1",
-            witness_id=witness_id, signer=signer,
+            snapshot, heads, scope_id="test-cluster", policy_id=policy.policy_id,
+            policy_sha256=snapshot_witness_policy_digest(policy), witness_id=witness_id, signer=signer,
             generation=1, previous_attestation_sha256=None, issued_at=NOW,
         )
         for witness_id, signer in signers.items()
@@ -104,7 +105,7 @@ def attest(snapshot, heads, signers):
 def test_two_of_three_independent_witness_signatures_form_snapshot_quorum():
     snapshot, heads = make_snapshot(), make_heads()
     policy, signers = make_policy_and_signers()
-    signed = attest(snapshot, heads, signers)
+    signed = attest(snapshot, heads, policy, signers)
 
     result = verify_snapshot_witness_quorum(
         signed[:2], policy=policy,
@@ -142,7 +143,8 @@ def test_snapshot_checksum_is_revalidated_before_attestation():
     with pytest.raises(SnapshotWitnessError, match="snapshot checksum mismatch"):
         create_snapshot_attestation(
             snapshot.replace(b'"records":[]', b'"records":[1]'), heads,
-            scope_id="test-cluster", policy_id=policy.policy_id, witness_id="witness-a",
+            scope_id="test-cluster", policy_id=policy.policy_id,
+            policy_sha256=snapshot_witness_policy_digest(policy), witness_id="witness-a",
             signer=signers["witness-a"], generation=1,
             previous_attestation_sha256=None, issued_at=NOW,
         )
@@ -169,7 +171,7 @@ def test_witnesses_disagreeing_on_verified_state_are_rejected():
     divergent_snapshot = make_snapshot(divergent_heads)
     divergent = create_snapshot_attestation(
         divergent_snapshot, divergent_heads, scope_id="test-cluster", policy_id=policy.policy_id,
-        witness_id="witness-c", signer=signers["witness-c"],
+        policy_sha256=snapshot_witness_policy_digest(policy), witness_id="witness-c", signer=signers["witness-c"],
         generation=1, previous_attestation_sha256=None, issued_at=NOW,
     )
     with pytest.raises(SnapshotWitnessConflict, match="different snapshot"):
