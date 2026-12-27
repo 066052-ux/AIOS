@@ -15,7 +15,7 @@ from kee.verifier_snapshot_witness import (
     snapshot_witness_policy_digest,
     verified_heads_digest,
 )
-from kee.snapshot_witness_ledger import SQLiteSnapshotWitnessLedger
+from kee.snapshot_witness_ledger import SnapshotWitnessLedgerError, SQLiteSnapshotWitnessLedger
 from kee.snapshot_witness_replay import SQLiteSnapshotWitnessReplayStore
 from kee.snapshot_witness_sync import create_sync_message
 from kee.snapshot_witness_sync_runtime import (
@@ -275,3 +275,60 @@ def test_completion_marker_failure_recovers_after_all_ledger_commits(tmp_path):
         expected_cluster_id=CLUSTER, expected_scope_id=SCOPE,
         expected_recipient_node_id="node-a", now=NOW,
     )["status"] == "already_accepted"
+
+
+
+def test_invalid_later_certificate_keeps_request_retryable_after_partial_commit(tmp_path):
+    policy, _, target, _, node_b, replay, request, response = make_pair(tmp_path)
+    payload = response["statement"]["payload"]
+    certificates = [dict(item) for item in payload["certificates"]]
+    second = certificates[1]
+    certificates[1] = {
+        **second,
+        "certificate": {
+            **second["certificate"],
+            "snapshot_sha256": "f" * 64,
+        },
+    }
+    invalid_response = create_sync_message(
+        message_type="sync_response",
+        cluster_id=CLUSTER,
+        scope_id=SCOPE,
+        recipient_node_id="node-a",
+        signer=node_b,
+        issued_at=NOW,
+        request_id=request["statement"]["message_id"],
+        payload={**payload, "certificates": certificates},
+    )
+
+    with pytest.raises(SnapshotWitnessLedgerError):
+        apply_sync_response(
+            signed_response=invalid_response,
+            trusted_node_keys={"node-b": node_b.public_bytes},
+            local_node_id="node-a",
+            cluster_id=CLUSTER,
+            scope_id=SCOPE,
+            now=NOW,
+            ledger=target,
+            policy=policy,
+            replay_store=replay,
+        )
+
+    # The first valid certificate was committed before the second failed.
+    assert [item["generation"] for item in target.get_history(SCOPE, policy=policy)] == [1]
+
+    # Rejection of the authenticated bad envelope must not consume the
+    # original pending request; a fresh valid envelope can finish the sync.
+    recovered = apply_sync_response(
+        signed_response=response,
+        trusted_node_keys={"node-b": node_b.public_bytes},
+        local_node_id="node-a",
+        cluster_id=CLUSTER,
+        scope_id=SCOPE,
+        now=NOW,
+        ledger=target,
+        policy=policy,
+        replay_store=replay,
+    )
+    assert recovered["status"] == "accepted"
+    assert [item["generation"] for item in target.get_history(SCOPE, policy=policy)] == [1, 2]
