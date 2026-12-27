@@ -584,6 +584,64 @@ def test_retention_cleanup_backfills_rows_written_by_legacy_process(tmp_path):
         ).fetchone()[0] == 0
 
 
+def test_retention_cleanup_rolls_back_legacy_backfill_on_bad_timestamp(tmp_path):
+    import sqlite3
+
+    database = tmp_path / "rolling-upgrade-bad-timestamp.db"
+    store = SQLiteSnapshotWitnessSyncRequestStore(database)
+    with sqlite3.connect(database) as db:
+        # The valid row sorts first so its backfill is attempted before the
+        # malformed row raises, proving the entire repair batch rolls back.
+        db.executemany(
+            "INSERT INTO processed_sync_requests "
+            "(message_id, sender_node_id, cluster_id, scope_id, issued_at, "
+            "received_at, message_sha256, response_json) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                (
+                    "a-valid-legacy-row", "node-a", CLUSTER, SCOPE,
+                    "2026-12-27T00:00:00Z", "2026-12-27T00:00:00.123456Z",
+                    "digest-a", "{}",
+                ),
+                (
+                    "z-invalid-legacy-row", "node-a", CLUSTER, SCOPE,
+                    "2026-12-27T00:00:00Z", "not-a-valid-utc-time",
+                    "digest-z", "{}",
+                ),
+            ],
+        )
+
+    with pytest.raises(
+        SnapshotWitnessReplayError,
+        match="received_at must be UTC with Z suffix",
+    ):
+        store.delete_processed_before("2026-12-27T00:00:01Z", batch_size=10)
+
+    with sqlite3.connect(database) as db:
+        rows = db.execute(
+            "SELECT message_id, received_at_us FROM processed_sync_requests "
+            "ORDER BY message_id"
+        ).fetchall()
+        assert rows == [
+            ("a-valid-legacy-row", None),
+            ("z-invalid-legacy-row", None),
+        ]
+
+        db.execute(
+            "UPDATE processed_sync_requests SET received_at=? "
+            "WHERE message_id=?",
+            ("2026-12-27T00:00:00.654321Z", "z-invalid-legacy-row"),
+        )
+
+    assert store.delete_processed_before(
+        "2026-12-27T00:00:01Z", batch_size=10
+    ) == 2
+    with sqlite3.connect(database) as db:
+        assert db.execute(
+            "SELECT COUNT(*) FROM processed_sync_requests"
+        ).fetchone()[0] == 0
+
+
 def test_retention_cleanup_rolls_back_entire_batch_on_delete_failure(tmp_path):
     import sqlite3
 
