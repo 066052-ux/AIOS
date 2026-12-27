@@ -358,6 +358,7 @@ class SQLiteSnapshotWitnessReplayStore:
                             expired_ids.append(message_id)
                             if len(expired_ids) >= batch_size:
                                 break
+                cursor.close()
                 db.executemany(
                     "DELETE FROM received_sync_messages WHERE message_id=? "
                     "AND status IN ('accepted', 'rejected')",
@@ -412,6 +413,7 @@ class SQLiteSnapshotWitnessReplayStore:
                             expired_ids.append(request_id)
                             if len(expired_ids) >= batch_size:
                                 break
+                cursor.close()
                 db.executemany(
                     "DELETE FROM pending_sync_requests WHERE request_id=? "
                     "AND NOT EXISTS ("
