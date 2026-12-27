@@ -351,3 +351,24 @@ def test_policy_fingerprint_is_canonical_and_tracks_trust_semantics():
 
     assert snapshot_witness_policy_digest(policy) == snapshot_witness_policy_digest(same_policy)
     assert snapshot_witness_policy_digest(policy) != snapshot_witness_policy_digest(changed_policy)
+
+def test_attestation_signature_is_bound_to_exact_policy_fingerprint():
+    snapshot, heads = make_snapshot(), make_heads()
+    policy, signers = make_policy_and_signers()
+    signed = attest(snapshot, heads, policy, signers)[0]
+    changed_policy = SnapshotWitnessPolicy(
+        policy.policy_id, 1, policy.trusted_keys,
+        revoked_keys=policy.revoked_keys,
+    )
+
+    # Reusing the same human-readable policy ID cannot reinterpret a signature
+    # under a different threshold or other trust semantics.
+    with pytest.raises(SnapshotWitnessError, match="policy fingerprint mismatch"):
+        verify_snapshot_attestation(
+            signed,
+            policy=changed_policy,
+            expected_snapshot_sha256=snapshot_digest(snapshot),
+            expected_verified_heads_sha256=verified_heads_digest(heads),
+            expected_scope_id="test-cluster",
+        )
+
