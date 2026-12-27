@@ -64,45 +64,66 @@ class SQLiteSnapshotWitnessSyncRequestStore:
                 message_sha256 TEXT NOT NULL,
                 response_json TEXT NOT NULL
             )""")
-            # Migrate databases created before indexed retention timestamps.
-            # The migration is atomic; fetchmany bounds Python-side memory use.
-            db.execute("BEGIN IMMEDIATE")
-            try:
-                columns = {
-                    row[1] for row in db.execute(
-                        "PRAGMA table_info(processed_sync_requests)"
-                    ).fetchall()
-                }
-                if "received_at_us" not in columns:
+            # Avoid acquiring a write lock on every startup once the
+            # retention schema is fully migrated. Recheck under the write lock
+            # before applying changes so concurrent initializers remain safe.
+            columns = {
+                row[1] for row in db.execute(
+                    "PRAGMA table_info(processed_sync_requests)"
+                ).fetchall()
+            }
+            indexes = {
+                row[1] for row in db.execute(
+                    "PRAGMA index_list(processed_sync_requests)"
+                ).fetchall()
+            }
+            has_unbackfilled_rows = db.execute(
+                "SELECT 1 FROM processed_sync_requests "
+                "WHERE received_at_us IS NULL LIMIT 1"
+            ).fetchone() is not None if "received_at_us" in columns else True
+            index_name = "idx_processed_sync_requests_received_at_us"
+            if (
+                "received_at_us" not in columns
+                or index_name not in indexes
+                or has_unbackfilled_rows
+            ):
+                db.execute("BEGIN IMMEDIATE")
+                try:
+                    columns = {
+                        row[1] for row in db.execute(
+                            "PRAGMA table_info(processed_sync_requests)"
+                        ).fetchall()
+                    }
+                    if "received_at_us" not in columns:
+                        db.execute(
+                            "ALTER TABLE processed_sync_requests "
+                            "ADD COLUMN received_at_us INTEGER"
+                        )
+                    cursor = db.execute(
+                        "SELECT message_id, received_at FROM processed_sync_requests "
+                        "WHERE received_at_us IS NULL"
+                    )
+                    while True:
+                        batch = cursor.fetchmany(500)
+                        if not batch:
+                            break
+                        db.executemany(
+                            "UPDATE processed_sync_requests SET received_at_us=? "
+                            "WHERE message_id=?",
+                            (
+                                (_epoch_microseconds(_utc(received_at, "received_at")), message_id)
+                                for message_id, received_at in batch
+                            ),
+                        )
                     db.execute(
-                        "ALTER TABLE processed_sync_requests "
-                        "ADD COLUMN received_at_us INTEGER"
+                        "CREATE INDEX IF NOT EXISTS "
+                        "idx_processed_sync_requests_received_at_us "
+                        "ON processed_sync_requests(received_at_us, message_id)"
                     )
-                cursor = db.execute(
-                    "SELECT message_id, received_at FROM processed_sync_requests "
-                    "WHERE received_at_us IS NULL"
-                )
-                while True:
-                    batch = cursor.fetchmany(500)
-                    if not batch:
-                        break
-                    db.executemany(
-                        "UPDATE processed_sync_requests SET received_at_us=? "
-                        "WHERE message_id=?",
-                        (
-                            (_epoch_microseconds(_utc(received_at, "received_at")), message_id)
-                            for message_id, received_at in batch
-                        ),
-                    )
-                db.execute(
-                    "CREATE INDEX IF NOT EXISTS "
-                    "idx_processed_sync_requests_received_at_us "
-                    "ON processed_sync_requests(received_at_us, message_id)"
-                )
-                db.commit()
-            except Exception:
-                db.rollback()
-                raise
+                    db.commit()
+                except Exception:
+                    db.rollback()
+                    raise
 
     def _connect(self) -> sqlite3.Connection:
         db = sqlite3.connect(self.database, timeout=30, isolation_level=None)
