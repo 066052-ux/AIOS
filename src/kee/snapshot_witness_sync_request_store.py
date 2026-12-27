@@ -75,15 +75,25 @@ class SQLiteSnapshotWitnessSyncRequestStore:
         allowances). A request replayed after its record is purged is no
         longer protected by this store's message-ID/digest history.
         """
-        _utc(received_before, "received_before")
+        cutoff = _utc(received_before, "received_before")
         with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
             try:
-                cursor = db.execute(
-                    "DELETE FROM processed_sync_requests WHERE received_at < ?",
-                    (received_before,),
+                # Parse timestamps rather than relying on SQLite text ordering:
+                # accepted ISO-8601 values may use different fractional precision.
+                rows = db.execute(
+                    "SELECT message_id, received_at FROM processed_sync_requests"
+                ).fetchall()
+                expired_ids = [
+                    message_id
+                    for message_id, received_at in rows
+                    if _utc(received_at, "received_at") < cutoff
+                ]
+                db.executemany(
+                    "DELETE FROM processed_sync_requests WHERE message_id=?",
+                    ((message_id,) for message_id in expired_ids),
                 )
-                deleted = cursor.rowcount
+                deleted = len(expired_ids)
                 db.commit()
                 return deleted
             except Exception:
