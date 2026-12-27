@@ -448,6 +448,7 @@ def test_retention_cleanup_is_bounded_across_repeated_batches(tmp_path):
 
 
 def test_retention_cleanup_migrates_legacy_request_rows(tmp_path):
+    """Backfill legacy receive timestamps before indexed cleanup is used."""
     import sqlite3
 
     database = tmp_path / "legacy-retention.db"
