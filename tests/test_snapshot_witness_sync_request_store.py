@@ -137,3 +137,53 @@ def test_stale_or_future_requests_are_rejected_before_persistence(tmp_path):
               "signature_hex": sender.sign_digest(_message_digest(future_statement)).hex()}
     with pytest.raises(SnapshotWitnessReplayError, match="too far in the future"):
         process(store, future, sender, lambda: {"response": "never"})
+
+
+def test_response_builder_failure_rolls_back_reservation_and_allows_retry(tmp_path):
+    sender = NodeSigner("node-a")
+    request = make_request(sender)
+    store = SQLiteSnapshotWitnessSyncRequestStore(tmp_path / "requests.db")
+
+    with pytest.raises(RuntimeError, match="temporary responder failure"):
+        process(
+            store, request, sender,
+            lambda: (_ for _ in ()).throw(RuntimeError("temporary responder failure")),
+        )
+
+    retried = process(store, request, sender, lambda: {"response": "recovered"})
+    assert retried["status"] == "accepted"
+    assert retried["response"] == {"response": "recovered"}
+
+
+def test_runtime_response_builder_returns_same_signed_envelope_on_retry(tmp_path):
+    sender = NodeSigner("node-a")
+    responder = NodeSigner("node-b")
+    request = make_request(sender)
+
+    class EmptyLedger:
+        def get_history(self, scope_id, *, policy, historical_policies=None):
+            assert scope_id == SCOPE
+            return ()
+
+    store = SQLiteSnapshotWitnessSyncRequestStore(tmp_path / "requests.db")
+    kwargs = {
+        "request_store": store,
+        "signed_request": request,
+        "trusted_node_keys": {"node-a": sender.public_bytes},
+        "local_node_id": "node-b",
+        "signer": responder,
+        "cluster_id": CLUSTER,
+        "scope_id": SCOPE,
+        "ledger": EmptyLedger(),
+        "policy": object(),
+        "issued_at": NOW,
+        "now": NOW,
+    }
+    first = build_sync_response_once(**kwargs)
+    second = build_sync_response_once(**kwargs)
+
+    assert first["status"] == "accepted"
+    assert second["status"] == "already_processed"
+    assert first["response"] == second["response"]
+    assert first["response"]["statement"]["message_type"] == "sync_response"
+    assert first["response"]["statement"]["request_id"] == request["statement"]["message_id"]
