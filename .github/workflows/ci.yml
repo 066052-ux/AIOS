@@ -64,6 +64,7 @@ on:
       - feat/kee-m052-f7e-d-witness-replay-protection
       - feat/kee-m052-f7e-d-three-node-convergence
       - feat/kee-m052-f7e-d-sync-request-replay-v2
+      - docs/kee-m052-f7e-d-retention-operations-v1
       - feat/kee-m052-f7e-d-witness-sync-executor
       - fix/kee-m052-f7e-c-immutable-witness-policy
       - feat/kee-m052-f7e-c-versioned-trust-policy
@@ -75,6 +76,7 @@ on:
   pull_request:
     branches:
       - feat/kee-m052-f7e-d-retention-cleanup-index-v1
+      - feat/kee-m052-f7e-d-retention-reliability-v1
       - feat/kee-m052-f7e-c-witness-quorum-ledger
       - feat/kee-m052-f7e-c-snapshot-witness-attestations
       - feat/kee-m052-f7e-c-snapshot-anti-rollback-pins
