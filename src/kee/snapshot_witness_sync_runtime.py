@@ -115,6 +115,7 @@ def build_sync_response(
     # significantly in size.
     low, high = 0, len(batch)
     best_message: dict[str, object] | None = None
+    best_count = -1
     while low <= high:
         count = (low + high) // 2
         certificates = [
@@ -145,9 +146,10 @@ def build_sync_response(
             high = count - 1
         else:
             best_message = candidate
+            best_count = count
             low = count + 1
 
-    if best_message is None:
+    if best_message is None or (batch and best_count == 0):
         raise SnapshotWitnessSyncRuntimeError(
             "a single certificate exceeds the maximum sync message size"
         )
