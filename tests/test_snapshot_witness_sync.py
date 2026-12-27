@@ -124,8 +124,12 @@ def test_sync_message_rejects_wrong_cluster_scope_or_recipient(expected, value, 
 def test_sync_message_rejects_unknown_sender_and_duplicate_node_keys():
     signer, trusted = make_trust()
     signed = request(signer)
+    unknown_node_key = Ed25519PrivateKey.generate().public_key().public_bytes(
+        encoding=serialization.Encoding.Raw,
+        format=serialization.PublicFormat.Raw,
+    )
     with pytest.raises(SnapshotWitnessSyncError, match="sender is not trusted"):
-        verify(signed, {})
+        verify(signed, {"node-x": unknown_node_key})
 
     duplicate = dict(trusted)
     duplicate["node-c"] = next(iter(trusted.values()))
