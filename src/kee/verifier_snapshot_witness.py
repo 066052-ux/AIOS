@@ -15,8 +15,8 @@ from kee.anchor_protocol import canonical_json, strict_json_loads
 
 ATTESTATION_PROTOCOL = "kee.m052.f7e.c.snapshot-witness-attestation.v2"
 ATTESTATION_DOMAIN = b"KEE:M052:F7E:C:SNAPSHOT:WITNESS:ATTESTATION:V2\0"
-QUORUM_PROTOCOL = "kee.m052.f7e.c.snapshot-witness-quorum.v2"
-QUORUM_DOMAIN = b"KEE:M052:F7E:C:SNAPSHOT:WITNESS:QUORUM:V2\0"
+QUORUM_PROTOCOL = "kee.m052.f7e.c.snapshot-witness-quorum.v3"
+QUORUM_DOMAIN = b"KEE:M052:F7E:C:SNAPSHOT:WITNESS:QUORUM:V3\0"
 
 
 class SnapshotWitnessError(ValueError):
