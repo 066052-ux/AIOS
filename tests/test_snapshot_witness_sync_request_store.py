@@ -379,22 +379,22 @@ def test_explicit_retention_cleanup_deletes_only_records_before_utc_cutoff(tmp_p
 
     first = process(
         store, first_request, sender, lambda: {"response": "first"},
-        now="2026-12-27T00:00:00Z",
+        now="2026-12-27T00:00:00.100000Z",
     )
     second = process(
         store, second_request, sender, lambda: {"response": "second"},
-        now="2026-12-27T00:01:00Z",
+        now="2026-12-27T00:00:00.900000Z",
     )
     assert first["status"] == second["status"] == "accepted"
 
-    deleted = store.delete_processed_before("2026-12-27T00:00:30Z")
+    deleted = store.delete_processed_before("2026-12-27T00:00:00.500000Z")
     assert deleted == 1
 
     # The request at the cutoff's later side remains protected and replays
     # its original response without invoking the new builder.
     replay = process(
         store, second_request, sender, lambda: {"response": "rebuilt"},
-        now="2026-12-27T00:01:00Z",
+        now="2026-12-27T00:00:00.900000Z",
     )
     assert replay["status"] == "already_processed"
     assert replay["response"] == {"response": "second"}
