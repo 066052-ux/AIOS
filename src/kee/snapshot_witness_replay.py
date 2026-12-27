@@ -203,7 +203,12 @@ class SQLiteSnapshotWitnessReplayStore:
                     if status == "rejected":
                         raise SnapshotWitnessReplayError("previously rejected sync message")
                     db.commit()
-                    return {"status": "processing", "message_id": message_id}
+                    return {
+                        "status": "processing", "message_id": message_id,
+                        "message_type": message_type, "sender_node_id": sender,
+                        "request_id": request_id, "message_sha256": digest,
+                        "statement": statement,
+                    }
 
                 if message_type == "sync_response":
                     pending = db.execute(
