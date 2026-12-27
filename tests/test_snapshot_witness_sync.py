@@ -250,3 +250,26 @@ def test_sync_message_size_limit_includes_complete_signed_envelope():
             request_id="request-123",
             payload=statement["payload"],
         )
+
+
+
+def test_sync_response_normalizes_tuple_certificates_to_json_list():
+    signer, trusted = make_trust()
+    message = create_sync_message(
+        message_type="sync_response",
+        cluster_id=CLUSTER,
+        scope_id=SCOPE,
+        recipient_node_id=RECIPIENT,
+        signer=signer,
+        issued_at=NOW,
+        request_id="request-tuple",
+        payload={
+            "from_generation": 0,
+            "to_generation": 1,
+            "certificates": ({"generation": 1},),
+        },
+    )
+
+    assert isinstance(message["statement"]["payload"]["certificates"], list)
+    verified = verify(message, trusted)
+    assert verified["payload"]["certificates"] == [{"generation": 1}]
