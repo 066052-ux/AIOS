@@ -691,6 +691,64 @@ def test_retention_cleanup_recovers_after_process_crash_before_commit(tmp_path):
         ).fetchone()[0] == 0
 
 
+@pytest.mark.parametrize(
+    "index_definition",
+    [
+        "CREATE UNIQUE INDEX idx_processed_sync_requests_received_at_us "
+        "ON processed_sync_requests(received_at_us, message_id)",
+        "CREATE INDEX idx_processed_sync_requests_received_at_us "
+        "ON processed_sync_requests(received_at_us, message_id) "
+        "WHERE received_at_us IS NOT NULL",
+    ],
+    ids=["unique-index", "partial-index"],
+)
+def test_migration_rebuilds_unique_or_partial_retention_index(
+    tmp_path, index_definition
+):
+    import sqlite3
+
+    database = tmp_path / "legacy-retention-invalid-index-flags.db"
+    with sqlite3.connect(database) as db:
+        db.execute("""CREATE TABLE processed_sync_requests (
+            message_id TEXT PRIMARY KEY,
+            sender_node_id TEXT NOT NULL,
+            cluster_id TEXT NOT NULL,
+            scope_id TEXT NOT NULL,
+            issued_at TEXT NOT NULL,
+            received_at TEXT NOT NULL,
+            received_at_us INTEGER,
+            message_sha256 TEXT NOT NULL,
+            response_json TEXT NOT NULL
+        )""")
+        db.execute(
+            "INSERT INTO processed_sync_requests VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                "legacy-index-flags", "node-a", CLUSTER, SCOPE,
+                "2026-12-27T00:00:00Z", "2026-12-27T00:00:00.123456Z",
+                1798329600123456, "digest", "{}",
+            ),
+        )
+        db.execute(index_definition)
+
+    SQLiteSnapshotWitnessSyncRequestStore(database)
+
+    with sqlite3.connect(database) as db:
+        index_metadata = next(
+            row for row in db.execute(
+                "PRAGMA index_list(processed_sync_requests)"
+            ).fetchall()
+            if row[1] == "idx_processed_sync_requests_received_at_us"
+        )
+        index_columns = tuple(
+            row[2] for row in db.execute(
+                "PRAGMA index_info(idx_processed_sync_requests_received_at_us)"
+            ).fetchall()
+        )
+        assert index_metadata[2] == 0
+        assert index_metadata[4] == 0
+        assert index_columns == ("received_at_us", "message_id")
+
+
 def test_legacy_migration_rebuilds_misdefined_retention_index(tmp_path):
     import sqlite3
 
