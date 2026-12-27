@@ -47,14 +47,14 @@ def make_request(signer):
     )
 
 
-def process(store, request, signer, callback):
+def process(store, request, signer, callback, *, now=NOW):
     return store.get_or_create_response(
         request,
         trusted_node_keys={"node-a": signer.public_bytes},
         expected_cluster_id=CLUSTER,
         expected_scope_id=SCOPE,
         expected_recipient_node_id="node-b",
-        now=NOW,
+        now=now,
         build_response=callback,
     )
 
@@ -75,6 +75,31 @@ def test_duplicate_request_returns_exact_persisted_response_after_restart(tmp_pa
     assert second == {"status": "already_processed",
                       "message_id": request["statement"]["message_id"],
                       "response": response}
+    assert calls == ["built"]
+
+
+def test_expired_duplicate_request_returns_cached_response_without_rebuilding(tmp_path):
+    sender = NodeSigner("node-a")
+    request = make_request(sender)
+    response = {"response": "original-signed-envelope"}
+    calls = []
+    store = SQLiteSnapshotWitnessSyncRequestStore(tmp_path / "requests.db")
+
+    first = process(store, request, sender, lambda: calls.append("built") or response)
+    retry = process(
+        store,
+        request,
+        sender,
+        lambda: calls.append("rebuilt") or {"response": "different"},
+        now="2026-12-27T00:10:00Z",
+    )
+
+    assert first["status"] == "accepted"
+    assert retry == {
+        "status": "already_processed",
+        "message_id": request["statement"]["message_id"],
+        "response": response,
+    }
     assert calls == ["built"]
 
 
