@@ -689,3 +689,55 @@ def test_retention_cleanup_recovers_after_process_crash_before_commit(tmp_path):
         assert db.execute(
             "SELECT COUNT(*) FROM processed_sync_requests"
         ).fetchone()[0] == 0
+
+
+def test_legacy_migration_rolls_back_schema_and_recovers_after_bad_timestamp(tmp_path):
+    import sqlite3
+
+    database = tmp_path / "legacy-retention-bad-timestamp.db"
+    with sqlite3.connect(database) as db:
+        db.execute("""CREATE TABLE processed_sync_requests (
+            message_id TEXT PRIMARY KEY,
+            sender_node_id TEXT NOT NULL,
+            cluster_id TEXT NOT NULL,
+            scope_id TEXT NOT NULL,
+            issued_at TEXT NOT NULL,
+            received_at TEXT NOT NULL,
+            message_sha256 TEXT NOT NULL,
+            response_json TEXT NOT NULL
+        )""")
+        db.execute(
+            "INSERT INTO processed_sync_requests VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                "legacy-bad-time", "node-a", CLUSTER, SCOPE,
+                "2026-12-27T00:00:00Z", "not-a-valid-utc-time",
+                "digest", "{}",
+            ),
+        )
+
+    with pytest.raises(SnapshotWitnessReplayError, match="received_at is invalid"):
+        SQLiteSnapshotWitnessSyncRequestStore(database)
+
+    with sqlite3.connect(database) as db:
+        columns = {
+            row[1] for row in db.execute(
+                "PRAGMA table_info(processed_sync_requests)"
+            ).fetchall()
+        }
+        assert "received_at_us" not in columns
+        assert db.execute(
+            "SELECT COUNT(*) FROM processed_sync_requests"
+        ).fetchone()[0] == 1
+
+        db.execute(
+            "UPDATE processed_sync_requests SET received_at=? WHERE message_id=?",
+            ("2026-12-27T00:00:00.123456Z", "legacy-bad-time"),
+        )
+
+    # A corrected legacy row can be migrated on a subsequent initialization.
+    SQLiteSnapshotWitnessSyncRequestStore(database)
+    with sqlite3.connect(database) as db:
+        assert db.execute(
+            "SELECT received_at_us FROM processed_sync_requests "
+            "WHERE message_id='legacy-bad-time'"
+        ).fetchone()[0] == 1798329600123456
