@@ -2,6 +2,7 @@ from __future__ import annotations
 
 # Integration coverage for independent witness-node ledgers and sync convergence.
 
+from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 
 import pytest
@@ -422,3 +423,73 @@ def test_tampered_node_response_is_rejected_without_consuming_valid_request(tmp_
     )
     assert accepted["status"] == "accepted"
     assert chain(ledgers["node-c"], policy) == chain(ledgers["node-a"], policy)
+
+
+def test_concurrent_duplicate_response_delivery_is_idempotent(tmp_path):
+    policy, witnesses, nodes, ledgers, replay = make_world(tmp_path)
+    first = add_generation(ledgers["node-a"], 1, None, policy, witnesses, "canonical")
+    add_generation(
+        ledgers["node-a"], 2, first["certificate_sha256"],
+        policy, witnesses, "canonical",
+    )
+
+    request = create_sync_request(
+        signer=nodes["node-c"],
+        peer_node_id="node-a",
+        cluster_id=CLUSTER,
+        scope_id=SCOPE,
+        ledger=ledgers["node-c"],
+        policy=policy,
+        replay_store=replay["node-c"],
+        issued_at=NOW,
+        expires_at="2026-12-27T00:05:00Z",
+    )
+    response = build_sync_response(
+        signed_request=request,
+        trusted_node_keys={"node-c": nodes["node-c"].public_bytes},
+        local_node_id="node-a",
+        signer=nodes["node-a"],
+        cluster_id=CLUSTER,
+        scope_id=SCOPE,
+        ledger=ledgers["node-a"],
+        policy=policy,
+        issued_at=NOW,
+    )
+
+    def deliver_duplicate():
+        # Separate store instances model two workers sharing the same durable
+        # inbox database while independently opening SQLite connections.
+        worker_store = SQLiteSnapshotWitnessReplayStore(
+            tmp_path / "node-c.replay.db"
+        )
+        return apply_sync_response(
+            signed_response=response,
+            trusted_node_keys={"node-a": nodes["node-a"].public_bytes},
+            local_node_id="node-c",
+            cluster_id=CLUSTER,
+            scope_id=SCOPE,
+            now=NOW,
+            ledger=ledgers["node-c"],
+            policy=policy,
+            replay_store=worker_store,
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        outcomes = list(pool.map(lambda _: deliver_duplicate(), range(2)))
+
+    assert {result["status"] for result in outcomes} == {"accepted"}
+    assert chain(ledgers["node-c"], policy) == chain(ledgers["node-a"], policy)
+    assert [generation for generation, _ in chain(ledgers["node-c"], policy)] == [1, 2]
+
+    retried = apply_sync_response(
+        signed_response=response,
+        trusted_node_keys={"node-a": nodes["node-a"].public_bytes},
+        local_node_id="node-c",
+        cluster_id=CLUSTER,
+        scope_id=SCOPE,
+        now=NOW,
+        ledger=ledgers["node-c"],
+        policy=policy,
+        replay_store=SQLiteSnapshotWitnessReplayStore(tmp_path / "node-c.replay.db"),
+    )
+    assert retried["status"] == "already_accepted"
