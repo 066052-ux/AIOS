@@ -19,6 +19,7 @@ from .scheduler import KnowledgeEvolutionScheduler
 from .retention_policy import RetentionPolicy, RetentionPolicyError, RetentionCutoffs
 from .retention_maintenance import RetentionMaintenanceError, run_retention_maintenance
 from .retention_audit import RetentionAuditError, SQLiteRetentionAuditStore, run_retention_maintenance_with_audit
+from .retention_metrics import RetentionMetricsError, RetentionMetrics, run_retention_maintenance_with_metrics
 
 __all__ = [
     "KEEEngine", "KEERequest", "KEEError", "TaskType",
@@ -33,4 +34,5 @@ __all__ = [
     "RetentionPolicy", "RetentionPolicyError", "RetentionCutoffs",
     "RetentionMaintenanceError", "run_retention_maintenance",
     "RetentionAuditError", "SQLiteRetentionAuditStore", "run_retention_maintenance_with_audit",
+    "RetentionMetricsError", "RetentionMetrics", "run_retention_maintenance_with_metrics",
 ]
