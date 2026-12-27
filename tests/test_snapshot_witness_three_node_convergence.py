@@ -18,7 +18,7 @@ from kee.snapshot_witness_replay import (
     SnapshotWitnessReplayError,
     SQLiteSnapshotWitnessReplayStore,
 )
-from kee.snapshot_witness_sync import _message_digest
+from kee.snapshot_witness_sync import MAX_SYNC_CERTIFICATES, _message_digest
 from kee.snapshot_witness_sync_runtime import (
     SnapshotWitnessSyncRuntimeError,
     apply_sync_response,
@@ -723,3 +723,79 @@ def test_concurrent_forked_responses_allow_only_one_ledger_history(tmp_path):
     assert chain(ledgers["node-c"], policy)[0] == chain(ledgers["node-b"], policy)[0]
     rejected_peer = "node-b" if accepted_peer == "node-a" else "node-a"
     assert chain(ledgers["node-c"], policy) != chain(ledgers[rejected_peer], policy)
+
+
+
+def test_sync_response_paginates_history_at_protocol_limit_and_resumes_from_new_head(tmp_path):
+    policy, witnesses, nodes, ledgers, replay = make_world(tmp_path)
+    previous_hash = None
+    for generation in range(1, MAX_SYNC_CERTIFICATES + 2):
+        result = add_generation(
+            ledgers["node-a"], generation, previous_hash,
+            policy, witnesses, "long-history",
+        )
+        previous_hash = result["certificate_sha256"]
+
+    def request_and_response():
+        request = create_sync_request(
+            signer=nodes["node-c"],
+            peer_node_id="node-a",
+            cluster_id=CLUSTER,
+            scope_id=SCOPE,
+            ledger=ledgers["node-c"],
+            policy=policy,
+            replay_store=replay["node-c"],
+            issued_at=NOW,
+            expires_at="2026-12-27T00:05:00Z",
+        )
+        return build_sync_response(
+            signed_request=request,
+            trusted_node_keys={"node-c": nodes["node-c"].public_bytes},
+            local_node_id="node-a",
+            signer=nodes["node-a"],
+            cluster_id=CLUSTER,
+            scope_id=SCOPE,
+            ledger=ledgers["node-a"],
+            policy=policy,
+            issued_at=NOW,
+        )
+
+    first_response = request_and_response()
+    first_payload = first_response["statement"]["payload"]
+    assert len(first_payload["certificates"]) == MAX_SYNC_CERTIFICATES
+    assert first_payload["from_generation"] == 0
+    assert first_payload["to_generation"] == MAX_SYNC_CERTIFICATES
+
+    first_result = apply_sync_response(
+        signed_response=first_response,
+        trusted_node_keys={"node-a": nodes["node-a"].public_bytes},
+        local_node_id="node-c",
+        cluster_id=CLUSTER,
+        scope_id=SCOPE,
+        now=NOW,
+        ledger=ledgers["node-c"],
+        policy=policy,
+        replay_store=replay["node-c"],
+    )
+    assert first_result["status"] == "accepted"
+    assert len(chain(ledgers["node-c"], policy)) == MAX_SYNC_CERTIFICATES
+
+    second_response = request_and_response()
+    second_payload = second_response["statement"]["payload"]
+    assert second_payload["from_generation"] == MAX_SYNC_CERTIFICATES
+    assert second_payload["to_generation"] == MAX_SYNC_CERTIFICATES + 1
+    assert len(second_payload["certificates"]) == 1
+
+    second_result = apply_sync_response(
+        signed_response=second_response,
+        trusted_node_keys={"node-a": nodes["node-a"].public_bytes},
+        local_node_id="node-c",
+        cluster_id=CLUSTER,
+        scope_id=SCOPE,
+        now=NOW,
+        ledger=ledgers["node-c"],
+        policy=policy,
+        replay_store=replay["node-c"],
+    )
+    assert second_result["status"] == "accepted"
+    assert chain(ledgers["node-c"], policy) == chain(ledgers["node-a"], policy)
