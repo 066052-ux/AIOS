@@ -107,7 +107,7 @@ def snapshot_witness_policy_digest(policy: SnapshotWitnessPolicy) -> str:
         },
     }
     return sha256(
-        b"KEE:M052:F7E:C:SNAPSHOT:WITNESS:POLICY:V1\\0"
+        b"KEE:M052:F7E:C:SNAPSHOT:WITNESS:POLICY:V1\0"
         + canonical_json(canonical_policy)
     ).hexdigest()
 
