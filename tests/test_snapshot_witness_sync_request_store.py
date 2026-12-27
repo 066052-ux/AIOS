@@ -482,7 +482,7 @@ def test_retention_cleanup_migrates_legacy_request_rows(tmp_path):
                 "PRAGMA index_list(processed_sync_requests)"
             ).fetchall()
         }
-    assert indexed_time == 1798339200123456
+    assert indexed_time == 1798329600123456
     assert "idx_processed_sync_requests_received_at_us" in indexes
     assert store.delete_processed_before("2026-12-27T00:00:01Z") == 1
 
