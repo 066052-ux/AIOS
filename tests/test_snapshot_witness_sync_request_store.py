@@ -691,6 +691,60 @@ def test_retention_cleanup_recovers_after_process_crash_before_commit(tmp_path):
         ).fetchone()[0] == 0
 
 
+def test_legacy_migration_rebuilds_misdefined_retention_index(tmp_path):
+    import sqlite3
+
+    database = tmp_path / "legacy-retention-wrong-index.db"
+    index_name = "idx_processed_sync_requests_received_at_us"
+    with sqlite3.connect(database) as db:
+        db.execute("""CREATE TABLE processed_sync_requests (
+            message_id TEXT PRIMARY KEY,
+            sender_node_id TEXT NOT NULL,
+            cluster_id TEXT NOT NULL,
+            scope_id TEXT NOT NULL,
+            issued_at TEXT NOT NULL,
+            received_at TEXT NOT NULL,
+            message_sha256 TEXT NOT NULL,
+            response_json TEXT NOT NULL
+        )""")
+        db.execute(
+            "INSERT INTO processed_sync_requests VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                "legacy-wrong-index", "node-a", CLUSTER, SCOPE,
+                "2026-12-27T00:00:00Z", "2026-12-27T00:00:00.123456Z",
+                "digest", "{}",
+            ),
+        )
+        # Simulate a stale or manually altered index with the expected name
+        # but the wrong indexed column.
+        db.execute(
+            f"CREATE INDEX {index_name} "
+            "ON processed_sync_requests(message_id)"
+        )
+
+    SQLiteSnapshotWitnessSyncRequestStore(database)
+
+    with sqlite3.connect(database) as db:
+        index_columns = tuple(
+            row[2] for row in db.execute(
+                f"PRAGMA index_info({index_name})"
+            ).fetchall()
+        )
+        index_metadata = next(
+            row for row in db.execute(
+                "PRAGMA index_list(processed_sync_requests)"
+            ).fetchall()
+            if row[1] == index_name
+        )
+        assert index_columns == ("received_at_us", "message_id")
+        assert index_metadata[2] == 0
+        assert index_metadata[4] == 0
+        assert db.execute(
+            "SELECT received_at_us FROM processed_sync_requests "
+            "WHERE message_id='legacy-wrong-index'"
+        ).fetchone()[0] == 1798329600123456
+
+
 def test_legacy_migration_rolls_back_schema_and_recovers_after_bad_timestamp(tmp_path):
     import sqlite3
 
