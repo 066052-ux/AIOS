@@ -371,21 +371,24 @@ class SQLiteSnapshotWitnessReplayStore:
         with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
             try:
-                legacy_rows = db.execute(
+                legacy_cursor = db.execute(
                     "SELECT message_id, received_at FROM received_sync_messages "
                     "WHERE received_at_us IS NULL "
-                    "AND status IN ('accepted', 'rejected') "
-                    "ORDER BY message_id LIMIT ?",
-                    (batch_size,),
-                ).fetchall()
-                db.executemany(
-                    "UPDATE received_sync_messages SET received_at_us=? "
-                    "WHERE message_id=? AND received_at_us IS NULL",
-                    (
-                        (_epoch_microseconds(_utc(received_at, "received_at")), message_id)
-                        for message_id, received_at in legacy_rows
-                    ),
+                    "AND status IN ('accepted', 'rejected') ORDER BY message_id"
                 )
+                while True:
+                    legacy_rows = legacy_cursor.fetchmany(500)
+                    if not legacy_rows:
+                        break
+                    db.executemany(
+                        "UPDATE received_sync_messages SET received_at_us=? "
+                        "WHERE message_id=? AND received_at_us IS NULL",
+                        (
+                            (_epoch_microseconds(_utc(received_at, "received_at")), message_id)
+                            for message_id, received_at in legacy_rows
+                        ),
+                    )
+                legacy_cursor.close()
                 expired_ids = [
                     row[0] for row in db.execute(
                         "SELECT message_id FROM received_sync_messages "
@@ -430,19 +433,23 @@ class SQLiteSnapshotWitnessReplayStore:
         with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
             try:
-                legacy_rows = db.execute(
+                legacy_cursor = db.execute(
                     "SELECT request_id, expires_at FROM pending_sync_requests "
-                    "WHERE expires_at_us IS NULL ORDER BY request_id LIMIT ?",
-                    (batch_size,),
-                ).fetchall()
-                db.executemany(
-                    "UPDATE pending_sync_requests SET expires_at_us=? "
-                    "WHERE request_id=? AND expires_at_us IS NULL",
-                    (
-                        (_epoch_microseconds(_utc(expires_at, "expires_at")), request_id)
-                        for request_id, expires_at in legacy_rows
-                    ),
+                    "WHERE expires_at_us IS NULL ORDER BY request_id"
                 )
+                while True:
+                    legacy_rows = legacy_cursor.fetchmany(500)
+                    if not legacy_rows:
+                        break
+                    db.executemany(
+                        "UPDATE pending_sync_requests SET expires_at_us=? "
+                        "WHERE request_id=? AND expires_at_us IS NULL",
+                        (
+                            (_epoch_microseconds(_utc(expires_at, "expires_at")), request_id)
+                            for request_id, expires_at in legacy_rows
+                        ),
+                    )
+                legacy_cursor.close()
                 expired_ids = [
                     row[0] for row in db.execute(
                         "SELECT p.request_id FROM pending_sync_requests AS p "
