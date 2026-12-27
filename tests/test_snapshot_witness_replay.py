@@ -191,3 +191,47 @@ def test_request_with_future_clock_skew_boundary_is_accepted(tmp_path):
     store = SQLiteSnapshotWitnessReplayStore(tmp_path / "skew.db")
 
     assert accept(store, message, trusted)["status"] == "accepted"
+
+
+
+def test_processing_response_can_resume_after_message_and_pending_expiry(tmp_path):
+    local = NodeSigner("node-a")
+    peer = NodeSigner("node-b")
+    request_id = "request-recovery-after-outage"
+    path = tmp_path / "recovery.db"
+    store = SQLiteSnapshotWitnessReplayStore(path)
+    store.register_pending_request(
+        request_id=request_id,
+        peer_node_id="node-b",
+        cluster_id=CLUSTER,
+        scope_id=SCOPE,
+        created_at=NOW,
+        expires_at="2026-12-27T00:01:00Z",
+    )
+    response = signed_response(peer, request_id)
+    kwargs = {
+        "trusted_node_keys": {"node-b": peer.public_bytes},
+        "expected_cluster_id": CLUSTER,
+        "expected_scope_id": SCOPE,
+        "expected_recipient_node_id": "node-a",
+        "max_age_seconds": 300,
+        "max_future_skew_seconds": 30,
+    }
+
+    first = store.begin_receive(response, now=NOW, **kwargs)
+    assert first["status"] == "processing"
+
+    restarted = SQLiteSnapshotWitnessReplayStore(path)
+    resumed = restarted.begin_receive(
+        response, now="2026-12-27T00:10:00Z", **kwargs
+    )
+    assert resumed["status"] == "processing"
+    assert resumed["message_id"] == first["message_id"]
+
+
+def test_replay_store_expands_home_directory(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    store = SQLiteSnapshotWitnessReplayStore("~/replay.db")
+
+    assert store.database == str(tmp_path / "replay.db")
+    assert (tmp_path / "replay.db").is_file()
