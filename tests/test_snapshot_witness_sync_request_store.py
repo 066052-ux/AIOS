@@ -629,3 +629,63 @@ def test_retention_cleanup_waits_for_writer_and_recovers_after_lock_release(tmp_
         assert db.execute(
             "SELECT COUNT(*) FROM processed_sync_requests"
         ).fetchone()[0] == 0
+
+
+def _crash_mid_retention_delete(database, cutoff_us, deleted, exit_code):
+    """Exit the process after DELETE but before COMMIT to simulate a crash."""
+    import os
+    import sqlite3
+
+    db = sqlite3.connect(database, isolation_level=None)
+    db.execute("BEGIN IMMEDIATE")
+    db.execute(
+        "DELETE FROM processed_sync_requests WHERE received_at_us < ?",
+        (cutoff_us,),
+    )
+    deleted.set()
+    # Deliberately bypass Python cleanup and SQLite connection close.
+    os._exit(exit_code)
+
+
+def test_retention_cleanup_recovers_after_process_crash_before_commit(tmp_path):
+    import multiprocessing
+    import sqlite3
+
+    sender = NodeSigner("node-a")
+    database = str(tmp_path / "cleanup-process-crash.db")
+    store = SQLiteSnapshotWitnessSyncRequestStore(database)
+    for index in range(2):
+        request = make_request(sender)
+        assert process(
+            store, request, sender, lambda index=index: {"response": str(index)},
+            now=f"2026-12-27T00:00:00.00000{index}Z",
+        )["status"] == "accepted"
+
+    context = multiprocessing.get_context("spawn")
+    deleted = context.Event()
+    child = context.Process(
+        target=_crash_mid_retention_delete,
+        args=(database, 1798329601000000, deleted, 23),
+    )
+    child.start()
+    assert deleted.wait(timeout=10), "child did not reach uncommitted DELETE"
+    child.join(timeout=10)
+    if child.is_alive():
+        child.terminate()
+        child.join(timeout=5)
+        pytest.fail("crash simulation child did not exit")
+
+    assert child.exitcode == 23
+    with sqlite3.connect(database) as db:
+        assert db.execute(
+            "SELECT COUNT(*) FROM processed_sync_requests"
+        ).fetchone()[0] == 2
+
+    # SQLite must have rolled back the uncommitted delete after process death.
+    assert store.delete_processed_before(
+        "2026-12-27T00:00:01Z", batch_size=2
+    ) == 2
+    with sqlite3.connect(database) as db:
+        assert db.execute(
+            "SELECT COUNT(*) FROM processed_sync_requests"
+        ).fetchone()[0] == 0
