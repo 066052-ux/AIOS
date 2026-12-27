@@ -6,8 +6,11 @@ import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+from kee.anchor_protocol import canonical_json
 from kee.snapshot_witness_sync import (
+    MAX_SYNC_MESSAGE_BYTES,
     SnapshotWitnessSyncError,
+    _message_digest,
     create_sync_message,
     verify_sync_message,
 )
@@ -200,4 +203,50 @@ def test_sync_message_rejects_malformed_identity_and_timestamp():
             signer=signer,
             issued_at="2026-12-27T00:00:00+08:00",
             payload={"known_generation": 0, "known_certificate_sha256": None},
+        )
+
+
+
+def test_sync_message_size_limit_includes_complete_signed_envelope():
+    signer, trusted = make_trust()
+    statement = {
+        "protocol": "kee.m052.f7e.d.snapshot-witness-sync.v1",
+        "message_id": "12345678-1234-4234-8234-123456789abc",
+        "message_type": "sync_response",
+        "cluster_id": CLUSTER,
+        "scope_id": SCOPE,
+        "sender_node_id": "node-a",
+        "recipient_node_id": RECIPIENT,
+        "request_id": "request-123",
+        "issued_at": NOW,
+        "payload": {
+            "from_generation": 0,
+            "to_generation": 1,
+            "certificates": [{"generation": 1, "blob": ""}],
+        },
+    }
+    # Keep the signed statement just below the cap while making the complete
+    # JSON envelope exceed it once the fixed-size signature is included.
+    base_size = len(canonical_json(statement))
+    blob_size = MAX_SYNC_MESSAGE_BYTES - base_size - 1
+    statement["payload"]["certificates"][0]["blob"] = "x" * blob_size
+    assert len(canonical_json(statement)) == MAX_SYNC_MESSAGE_BYTES - 1
+
+    signature_hex = signer.sign_digest(_message_digest(statement)).hex()
+    signed = {"statement": statement, "signature_hex": signature_hex}
+    assert len(canonical_json(signed)) > MAX_SYNC_MESSAGE_BYTES
+
+    with pytest.raises(SnapshotWitnessSyncError, match="maximum encoded size"):
+        verify(signed, trusted)
+
+    with pytest.raises(SnapshotWitnessSyncError, match="maximum encoded size"):
+        create_sync_message(
+            message_type="sync_response",
+            cluster_id=CLUSTER,
+            scope_id=SCOPE,
+            recipient_node_id=RECIPIENT,
+            signer=signer,
+            issued_at=NOW,
+            request_id="request-123",
+            payload=statement["payload"],
         )
