@@ -493,3 +493,83 @@ def test_concurrent_duplicate_response_delivery_is_idempotent(tmp_path):
         replay_store=SQLiteSnapshotWitnessReplayStore(tmp_path / "node-c.replay.db"),
     )
     assert retried["status"] == "already_accepted"
+
+
+
+def test_retry_recovers_after_ledger_commit_before_replay_completion(tmp_path):
+    policy, witnesses, nodes, ledgers, replay = make_world(tmp_path)
+    first = add_generation(ledgers["node-a"], 1, None, policy, witnesses, "canonical")
+    add_generation(
+        ledgers["node-a"], 2, first["certificate_sha256"],
+        policy, witnesses, "canonical",
+    )
+
+    request = create_sync_request(
+        signer=nodes["node-c"],
+        peer_node_id="node-a",
+        cluster_id=CLUSTER,
+        scope_id=SCOPE,
+        ledger=ledgers["node-c"],
+        policy=policy,
+        replay_store=replay["node-c"],
+        issued_at=NOW,
+        expires_at="2026-12-27T00:05:00Z",
+    )
+    response = build_sync_response(
+        signed_request=request,
+        trusted_node_keys={"node-c": nodes["node-c"].public_bytes},
+        local_node_id="node-a",
+        signer=nodes["node-a"],
+        cluster_id=CLUSTER,
+        scope_id=SCOPE,
+        ledger=ledgers["node-a"],
+        policy=policy,
+        issued_at=NOW,
+    )
+
+    interrupted_store = SQLiteSnapshotWitnessReplayStore(
+        tmp_path / "node-c.replay.db"
+    )
+
+    def crash_before_replay_completion(message_id):
+        raise RuntimeError("simulated crash after ledger commit")
+
+    interrupted_store.complete_receive = crash_before_replay_completion
+    with pytest.raises(RuntimeError, match="simulated crash after ledger commit"):
+        apply_sync_response(
+            signed_response=response,
+            trusted_node_keys={"node-a": nodes["node-a"].public_bytes},
+            local_node_id="node-c",
+            cluster_id=CLUSTER,
+            scope_id=SCOPE,
+            now=NOW,
+            ledger=ledgers["node-c"],
+            policy=policy,
+            replay_store=interrupted_store,
+        )
+
+    # The certificate ledger committed, while the replay inbox remains
+    # processing: this is the cross-store crash window the retry must recover.
+    committed_chain = chain(ledgers["node-c"], policy)
+    assert committed_chain == chain(ledgers["node-a"], policy)
+
+    restarted_store = SQLiteSnapshotWitnessReplayStore(
+        tmp_path / "node-c.replay.db"
+    )
+    recovered = apply_sync_response(
+        signed_response=response,
+        trusted_node_keys={"node-a": nodes["node-a"].public_bytes},
+        local_node_id="node-c",
+        cluster_id=CLUSTER,
+        scope_id=SCOPE,
+        now=NOW,
+        ledger=ledgers["node-c"],
+        policy=policy,
+        replay_store=restarted_store,
+    )
+
+    assert recovered["status"] == "accepted"
+    assert [item["status"] for item in recovered["certificates"]] == [
+        "already_accepted", "already_accepted"
+    ]
+    assert chain(ledgers["node-c"], policy) == committed_chain
