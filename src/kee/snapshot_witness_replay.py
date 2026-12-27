@@ -330,6 +330,106 @@ class SQLiteSnapshotWitnessReplayStore:
                 db.rollback()
                 raise
 
+    def delete_received_before(self, received_before: str, *, batch_size: int = 500) -> int:
+        """Delete at most batch_size terminal inbox rows before a UTC cutoff.
+
+        Only accepted/rejected rows are eligible. Processing reservations are
+        recovery state and are never removed by this maintenance operation.
+        Timestamp comparison is performed as parsed UTC datetimes rather than
+        lexicographic SQL text comparison.
+        """
+        if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size <= 0:
+            raise SnapshotWitnessReplayError("batch_size must be a positive integer")
+        cutoff = _utc(received_before, "received_before")
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                expired_ids: list[str] = []
+                cursor = db.execute(
+                    "SELECT message_id, received_at FROM received_sync_messages "
+                    "WHERE status IN ('accepted', 'rejected')"
+                )
+                while len(expired_ids) < batch_size:
+                    rows = cursor.fetchmany(min(500, batch_size - len(expired_ids)))
+                    if not rows:
+                        break
+                    for message_id, received_at in rows:
+                        if _utc(received_at, "received_at") < cutoff:
+                            expired_ids.append(message_id)
+                            if len(expired_ids) >= batch_size:
+                                break
+                cursor.close()
+                db.executemany(
+                    "DELETE FROM received_sync_messages WHERE message_id=? "
+                    "AND status IN ('accepted', 'rejected')",
+                    ((message_id,) for message_id in expired_ids),
+                )
+                deleted = len(expired_ids)
+                db.commit()
+                return deleted
+            except Exception:
+                db.rollback()
+                raise
+
+    def delete_expired_pending_requests(
+        self, cleanup_now: str, *, grace_seconds: int, batch_size: int = 500
+    ) -> int:
+        """Delete at most batch_size pending requests beyond expiry grace.
+
+        Eligibility is strict: expires_at < cleanup_now - grace_seconds.
+        A pending request referenced by a processing sync_response remains
+        protected until that inbox reservation reaches a terminal state.
+        """
+        if (isinstance(grace_seconds, bool) or not isinstance(grace_seconds, int)
+                or grace_seconds < 0):
+            raise SnapshotWitnessReplayError("grace_seconds must be a non-negative integer")
+        if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size <= 0:
+            raise SnapshotWitnessReplayError("batch_size must be a positive integer")
+        now = _utc(cleanup_now, "cleanup_now")
+        try:
+            cutoff = now - timedelta(seconds=grace_seconds)
+        except OverflowError as exc:
+            raise SnapshotWitnessReplayError("grace_seconds is outside the supported range") from exc
+
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                expired_ids: list[str] = []
+                cursor = db.execute(
+                    "SELECT p.request_id, p.expires_at "
+                    "FROM pending_sync_requests AS p "
+                    "WHERE NOT EXISTS ("
+                    "SELECT 1 FROM received_sync_messages AS r "
+                    "WHERE r.message_type='sync_response' "
+                    "AND r.status='processing' AND r.request_id=p.request_id"
+                    ") ORDER BY p.request_id"
+                )
+                while len(expired_ids) < batch_size:
+                    rows = cursor.fetchmany(min(500, batch_size - len(expired_ids)))
+                    if not rows:
+                        break
+                    for request_id, expires_at in rows:
+                        if _utc(expires_at, "expires_at") < cutoff:
+                            expired_ids.append(request_id)
+                            if len(expired_ids) >= batch_size:
+                                break
+                cursor.close()
+                db.executemany(
+                    "DELETE FROM pending_sync_requests WHERE request_id=? "
+                    "AND NOT EXISTS ("
+                    "SELECT 1 FROM received_sync_messages AS r "
+                    "WHERE r.message_type='sync_response' "
+                    "AND r.status='processing' AND r.request_id=pending_sync_requests.request_id"
+                    ")",
+                    ((request_id,) for request_id in expired_ids),
+                )
+                deleted = len(expired_ids)
+                db.commit()
+                return deleted
+            except Exception:
+                db.rollback()
+                raise
+
     def accept_message(self, signed: Mapping[str, object], **kwargs: object) -> dict[str, object]:
         """Compatibility helper for messages whose application work is envelope-only."""
         result = self.begin_receive(signed, **kwargs)
