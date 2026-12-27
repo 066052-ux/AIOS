@@ -18,6 +18,7 @@ from kee.anchor_protocol import canonical_json, strict_json_loads
 from kee.verifier_snapshot_witness import (
     SnapshotWitnessError,
     SnapshotWitnessPolicy,
+    snapshot_witness_policy_digest,
     verify_snapshot_witness_quorum,
 )
 
@@ -94,6 +95,7 @@ class SQLiteSnapshotWitnessLedger:
     @staticmethod
     def _validate_history(
         db: sqlite3.Connection, scope_id: str, policy: SnapshotWitnessPolicy,
+        historical_policies: Mapping[str, SnapshotWitnessPolicy] | None = None,
     ) -> list[dict[str, object]]:
         rows = db.execute(
             "SELECT generation, certificate_sha256, previous_certificate_sha256, "
@@ -102,6 +104,16 @@ class SQLiteSnapshotWitnessLedger:
             (scope_id,),
         ).fetchall()
         history: list[dict[str, object]] = []
+        policy_registry = {snapshot_witness_policy_digest(policy): policy}
+        if historical_policies is not None:
+            if not isinstance(historical_policies, Mapping):
+                raise SnapshotWitnessLedgerError("historical_policies must be a fingerprint mapping")
+            for fingerprint, historical_policy in historical_policies.items():
+                if (not isinstance(fingerprint, str)
+                        or not isinstance(historical_policy, SnapshotWitnessPolicy)
+                        or snapshot_witness_policy_digest(historical_policy) != fingerprint):
+                    raise SnapshotWitnessLedgerError("historical policy fingerprint mismatch")
+                policy_registry[fingerprint] = historical_policy
         previous_hash = None
         for expected_generation, row in enumerate(rows, start=1):
             generation, stored_hash, predecessor, raw, accepted_at = row
@@ -126,9 +138,15 @@ class SQLiteSnapshotWitnessLedger:
                 # A recomputable checksum/hash chain is not proof that the
                 # persisted witness signatures are authentic. Reverify every
                 # historical signature against the caller's out-of-band policy.
+                policy_fingerprint = certificate.get("policy_sha256")
+                historical_policy = policy_registry.get(policy_fingerprint)
+                if historical_policy is None:
+                    raise ValueError("historical witness policy is unavailable")
+                if certificate.get("policy_id") != historical_policy.policy_id:
+                    raise ValueError("historical witness policy identity mismatch")
                 verified = verify_snapshot_witness_quorum(
                     certificate["attestations"],
-                    policy=policy,
+                    policy=historical_policy,
                     expected_snapshot_sha256=certificate["snapshot_sha256"],
                     expected_verified_heads_sha256=certificate["verified_heads_sha256"],
                     expected_scope_id=scope_id,
@@ -158,6 +176,7 @@ class SQLiteSnapshotWitnessLedger:
         expected_snapshot_sha256: str,
         expected_verified_heads_sha256: str,
         accepted_at: str,
+        historical_policies: Mapping[str, SnapshotWitnessPolicy] | None = None,
     ) -> dict[str, object]:
         scope = _identifier(scope_id, "scope_id")
         timestamp = _utc(accepted_at, "accepted_at")
@@ -178,7 +197,7 @@ class SQLiteSnapshotWitnessLedger:
         with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
             try:
-                history = self._validate_history(db, scope, policy)
+                history = self._validate_history(db, scope, policy, historical_policies)
                 existing = next(
                     (item for item in history if item["generation"] == generation), None
                 )
@@ -228,12 +247,13 @@ class SQLiteSnapshotWitnessLedger:
 
     def get_history(
         self, scope_id: str, *, policy: SnapshotWitnessPolicy,
+        historical_policies: Mapping[str, SnapshotWitnessPolicy] | None = None,
     ) -> tuple[dict[str, object], ...]:
         """Return history only after revalidating all persisted witness signatures."""
         scope = _identifier(scope_id, "scope_id")
         with closing(self._connect()) as db:
             db.execute("BEGIN")
-            history = self._validate_history(db, scope, policy)
+            history = self._validate_history(db, scope, policy, historical_policies)
             db.commit()
         return tuple(history)
 
