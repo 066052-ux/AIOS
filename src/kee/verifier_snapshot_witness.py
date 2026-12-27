@@ -13,8 +13,8 @@ from types import MappingProxyType
 
 from kee.anchor_protocol import canonical_json, strict_json_loads
 
-ATTESTATION_PROTOCOL = "kee.m052.f7e.c.snapshot-witness-attestation.v2"
-ATTESTATION_DOMAIN = b"KEE:M052:F7E:C:SNAPSHOT:WITNESS:ATTESTATION:V2\0"
+ATTESTATION_PROTOCOL = "kee.m052.f7e.c.snapshot-witness-attestation.v3"
+ATTESTATION_DOMAIN = b"KEE:M052:F7E:C:SNAPSHOT:WITNESS:ATTESTATION:V3\0"
 QUORUM_PROTOCOL = "kee.m052.f7e.c.snapshot-witness-quorum.v3"
 QUORUM_DOMAIN = b"KEE:M052:F7E:C:SNAPSHOT:WITNESS:QUORUM:V3\0"
 
