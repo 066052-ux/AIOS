@@ -29,7 +29,7 @@ from kee.verifier_snapshot_witness import (
 NOW = "2026-12-27T00:00:00Z"
 CLUSTER = "three-node-cluster"
 SCOPE = "deployment-three-node"
-SNAPSHOT_DOMAIN = b"KEE:M052:F7E:C:VERIFIER_STATE_SNAPSHOT:V1\\0"
+SNAPSHOT_DOMAIN = b"KEE:M052:F7E:C:VERIFIER_STATE_SNAPSHOT:V1\0"
 
 
 class WitnessSigner:
