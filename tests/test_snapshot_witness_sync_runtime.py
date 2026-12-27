@@ -236,3 +236,42 @@ def test_request_creation_persists_actual_local_ledger_head(tmp_path):
     history = target.get_history(SCOPE, policy=policy)
     assert history == ()
     assert replay is not None and node_a.node_id == "node-a"
+
+
+def test_completion_marker_failure_recovers_after_all_ledger_commits(tmp_path):
+    policy, _, target, _, node_b, replay, _, response = make_pair(tmp_path)
+    original = replay.complete_receive
+    calls = 0
+
+    def interrupted(message_id):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("simulated replay completion interruption")
+        return original(message_id)
+
+    replay.complete_receive = interrupted
+    with pytest.raises(RuntimeError, match="completion interruption"):
+        apply_sync_response(
+            signed_response=response, trusted_node_keys={"node-b": node_b.public_bytes},
+            local_node_id="node-a", cluster_id=CLUSTER, scope_id=SCOPE, now=NOW,
+            ledger=target, policy=policy, replay_store=replay,
+        )
+
+    # All certificate commits succeeded, but the inbox remains processing.
+    assert [item["generation"] for item in target.get_history(SCOPE, policy=policy)] == [1, 2]
+
+    replay.complete_receive = original
+    resumed = apply_sync_response(
+        signed_response=response, trusted_node_keys={"node-b": node_b.public_bytes},
+        local_node_id="node-a", cluster_id=CLUSTER, scope_id=SCOPE, now=NOW,
+        ledger=target, policy=policy, replay_store=replay,
+    )
+
+    assert resumed["status"] == "accepted"
+    assert [item["generation"] for item in target.get_history(SCOPE, policy=policy)] == [1, 2]
+    assert replay.begin_receive(
+        response, trusted_node_keys={"node-b": node_b.public_bytes},
+        expected_cluster_id=CLUSTER, expected_scope_id=SCOPE,
+        expected_recipient_node_id="node-a", now=NOW,
+    )["status"] == "already_accepted"
