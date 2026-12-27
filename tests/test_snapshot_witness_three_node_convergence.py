@@ -1,0 +1,295 @@
+from __future__ import annotations
+
+from hashlib import sha256
+
+import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+from kee.anchor_protocol import canonical_json
+from kee.snapshot_witness_ledger import SQLiteSnapshotWitnessLedger
+from kee.snapshot_witness_replay import SQLiteSnapshotWitnessReplayStore
+from kee.snapshot_witness_sync_runtime import (
+    SnapshotWitnessSyncRuntimeError,
+    apply_sync_response,
+    build_sync_response,
+    create_sync_request,
+)
+from kee.unified_verifier_state import VerifierStateHead
+from kee.verifier_snapshot_witness import (
+    SnapshotWitnessPolicy,
+    create_snapshot_attestation,
+    snapshot_digest,
+    snapshot_witness_policy_digest,
+    verified_heads_digest,
+)
+
+NOW = "2026-12-27T00:00:00Z"
+CLUSTER = "three-node-cluster"
+SCOPE = "deployment-three-node"
+SNAPSHOT_DOMAIN = b"KEE:M052:F7E:C:VERIFIER_STATE_SNAPSHOT:V1\\0"
+
+
+class WitnessSigner:
+    def __init__(self, key_id, private_key):
+        self.key_id = key_id
+        self.private_key = private_key
+
+    def sign_digest(self, digest):
+        return self.private_key.sign(digest)
+
+
+class NodeSigner:
+    def __init__(self, node_id):
+        self.node_id = node_id
+        self.private_key = Ed25519PrivateKey.generate()
+
+    def sign_digest(self, digest):
+        return self.private_key.sign(digest)
+
+    @property
+    def public_bytes(self):
+        return self.private_key.public_key().public_bytes(
+            encoding=serialization.Encoding.Raw,
+            format=serialization.PublicFormat.Raw,
+        )
+
+
+def make_world(tmp_path):
+    witness_private = {
+        name: Ed25519PrivateKey.generate()
+        for name in ("witness-a", "witness-b", "witness-c")
+    }
+    witness_public = {
+        name: {
+            "key-v1": key.public_key().public_bytes(
+                encoding=serialization.Encoding.Raw,
+                format=serialization.PublicFormat.Raw,
+            )
+        }
+        for name, key in witness_private.items()
+    }
+    policy = SnapshotWitnessPolicy("three-node-policy-v1", 2, witness_public)
+    witness_signers = {
+        name: WitnessSigner("key-v1", key)
+        for name, key in witness_private.items()
+    }
+    nodes = {name: NodeSigner(name) for name in ("node-a", "node-b", "node-c")}
+    ledgers = {
+        name: SQLiteSnapshotWitnessLedger(tmp_path / f"{name}.ledger.db")
+        for name in ("node-a", "node-b", "node-c")
+    }
+    replay = {
+        name: SQLiteSnapshotWitnessReplayStore(tmp_path / f"{name}.replay.db")
+        for name in ("node-a", "node-b", "node-c")
+    }
+    return policy, witness_signers, nodes, ledgers, replay
+
+
+def make_snapshot(generation, variant):
+    heads = [
+        {
+            "domain": domain,
+            "subject_id": f"three-node-{variant}",
+            "sequence": generation,
+            "object_sha256": sha256(
+                f"{variant}:{domain}:{generation}".encode()
+            ).hexdigest(),
+            "predecessor_sha256": None if generation == 1 else sha256(
+                f"{variant}:{domain}:{generation - 1}".encode()
+            ).hexdigest(),
+            "scope": "three-node-test",
+            "accepted_at": NOW,
+            "verification_profile": "test-v1",
+        }
+        for domain in ("arca_epoch", "transparency_tree_head")
+    ]
+    payload = {
+        "format": "kee.m052.f7e.c.verifier-state-snapshot.v1",
+        "created_at": NOW,
+        "records": [],
+        "heads": heads,
+    }
+    raw = canonical_json(payload)
+    return canonical_json({
+        "payload": payload,
+        "snapshot_sha256": sha256(SNAPSHOT_DOMAIN + raw).hexdigest(),
+    })
+
+
+def make_heads(generation, variant):
+    return tuple(
+        VerifierStateHead(
+            domain=domain,
+            subject_id=f"three-node-{variant}",
+            sequence=generation,
+            object_sha256=sha256(
+                f"{variant}:{domain}:{generation}".encode()
+            ).hexdigest(),
+            predecessor_sha256=None if generation == 1 else sha256(
+                f"{variant}:{domain}:{generation - 1}".encode()
+            ).hexdigest(),
+            scope="three-node-test",
+            accepted_at=NOW,
+            verification_profile="test-v1",
+        )
+        for domain in ("arca_epoch", "transparency_tree_head")
+    )
+
+
+def add_generation(ledger, generation, previous_hash, policy, signers, variant):
+    snapshot = make_snapshot(generation, variant)
+    heads = make_heads(generation, variant)
+    attestations = [
+        create_snapshot_attestation(
+            snapshot,
+            heads,
+            scope_id=SCOPE,
+            policy_id=policy.policy_id,
+            policy_sha256=snapshot_witness_policy_digest(policy),
+            witness_id=witness_id,
+            signer=signer,
+            generation=generation,
+            previous_attestation_sha256=previous_hash,
+            issued_at=NOW,
+        )
+        for witness_id, signer in list(signers.items())[:2]
+    ]
+    return ledger.accept_quorum(
+        scope_id=SCOPE,
+        attestations=attestations,
+        policy=policy,
+        expected_snapshot_sha256=snapshot_digest(snapshot),
+        expected_verified_heads_sha256=verified_heads_digest(heads),
+        accepted_at=NOW,
+    )
+
+
+def copy_history(source, target, policy):
+    for item in source.get_history(SCOPE, policy=policy):
+        certificate = item["certificate"]
+        target.accept_quorum(
+            scope_id=SCOPE,
+            attestations=certificate["attestations"],
+            policy=policy,
+            expected_snapshot_sha256=certificate["snapshot_sha256"],
+            expected_verified_heads_sha256=certificate["verified_heads_sha256"],
+            accepted_at=item["accepted_at"],
+        )
+
+
+def exchange(source_id, target_id, *, nodes, ledgers, replay, policy):
+    request = create_sync_request(
+        signer=nodes[target_id],
+        peer_node_id=source_id,
+        cluster_id=CLUSTER,
+        scope_id=SCOPE,
+        ledger=ledgers[target_id],
+        policy=policy,
+        replay_store=replay[target_id],
+        issued_at=NOW,
+        expires_at="2026-12-27T00:05:00Z",
+    )
+    response = build_sync_response(
+        signed_request=request,
+        trusted_node_keys={target_id: nodes[target_id].public_bytes},
+        local_node_id=source_id,
+        signer=nodes[source_id],
+        cluster_id=CLUSTER,
+        scope_id=SCOPE,
+        ledger=ledgers[source_id],
+        policy=policy,
+        issued_at=NOW,
+    )
+    return apply_sync_response(
+        signed_response=response,
+        trusted_node_keys={source_id: nodes[source_id].public_bytes},
+        local_node_id=target_id,
+        cluster_id=CLUSTER,
+        scope_id=SCOPE,
+        now=NOW,
+        ledger=ledgers[target_id],
+        policy=policy,
+        replay_store=replay[target_id],
+    )
+
+
+def chain(ledger, policy):
+    return [
+        (item["generation"], item["certificate_sha256"])
+        for item in ledger.get_history(SCOPE, policy=policy)
+    ]
+
+
+def test_three_independent_nodes_converge_after_offline_node_catches_up(tmp_path):
+    policy, witnesses, nodes, ledgers, replay = make_world(tmp_path)
+
+    first = add_generation(ledgers["node-a"], 1, None, policy, witnesses, "canonical")
+    add_generation(
+        ledgers["node-a"], 2, first["certificate_sha256"],
+        policy, witnesses, "canonical",
+    )
+    # Node B independently persists the same verified certificates; node C is offline.
+    copy_history(ledgers["node-a"], ledgers["node-b"], policy)
+    assert chain(ledgers["node-c"], policy) == []
+
+    first_sync = exchange(
+        "node-a", "node-c", nodes=nodes, ledgers=ledgers, replay=replay, policy=policy
+    )
+    assert first_sync["status"] == "accepted"
+    assert [item[0] for item in chain(ledgers["node-c"], policy)] == [1, 2]
+
+    # C then checks its head against B. The empty response proves B has no
+    # additional history and that both independently stored chains agree.
+    second_sync = exchange(
+        "node-b", "node-c", nodes=nodes, ledgers=ledgers, replay=replay, policy=policy
+    )
+    assert second_sync["status"] == "accepted"
+    assert second_sync["from_generation"] == second_sync["to_generation"] == 2
+
+    expected = chain(ledgers["node-a"], policy)
+    assert chain(ledgers["node-b"], policy) == expected
+    assert chain(ledgers["node-c"], policy) == expected
+
+
+def test_three_node_sync_refuses_same_generation_fork(tmp_path):
+    policy, witnesses, nodes, ledgers, replay = make_world(tmp_path)
+
+    add_generation(ledgers["node-a"], 1, None, policy, witnesses, "canonical")
+    add_generation(ledgers["node-b"], 1, None, policy, witnesses, "forked")
+
+    synced = exchange(
+        "node-a", "node-c", nodes=nodes, ledgers=ledgers, replay=replay, policy=policy
+    )
+    assert synced["status"] == "accepted"
+    assert chain(ledgers["node-c"], policy) == chain(ledgers["node-a"], policy)
+
+    request = create_sync_request(
+        signer=nodes["node-c"],
+        peer_node_id="node-b",
+        cluster_id=CLUSTER,
+        scope_id=SCOPE,
+        ledger=ledgers["node-c"],
+        policy=policy,
+        replay_store=replay["node-c"],
+        issued_at=NOW,
+        expires_at="2026-12-27T00:05:00Z",
+    )
+    with pytest.raises(
+        SnapshotWitnessSyncRuntimeError,
+        match="requester certificate head does not match responder history",
+    ):
+        build_sync_response(
+            signed_request=request,
+            trusted_node_keys={"node-c": nodes["node-c"].public_bytes},
+            local_node_id="node-b",
+            signer=nodes["node-b"],
+            cluster_id=CLUSTER,
+            scope_id=SCOPE,
+            ledger=ledgers["node-b"],
+            policy=policy,
+            issued_at=NOW,
+        )
+
+    assert chain(ledgers["node-c"], policy) == chain(ledgers["node-a"], policy)
+    assert chain(ledgers["node-b"], policy) != chain(ledgers["node-a"], policy)
