@@ -77,9 +77,8 @@ def run_retention_maintenance(
         raise RetentionMaintenanceError("policy must be a RetentionPolicy")
     batch_size = _positive_int(batch_size, "batch_size")
     max_batches_per_operation = _positive_int(max_batches_per_operation, "max_batches_per_operation")
-    max_retries = _positive_int(max_retries + 1, "max_retries") - 1 if (
-        isinstance(max_retries, int) and not isinstance(max_retries, bool) and max_retries >= 0
-    ) else (_ for _ in ()).throw(RetentionMaintenanceError("max_retries must be a non-negative integer"))
+    if isinstance(max_retries, bool) or not isinstance(max_retries, int) or max_retries < 0:
+        raise RetentionMaintenanceError("max_retries must be a non-negative integer")
     pause = _nonnegative_number(batch_pause_seconds, "batch_pause_seconds")
     retry_base = _nonnegative_number(retry_base_seconds, "retry_base_seconds")
     current = _utc_datetime(now, "now")
