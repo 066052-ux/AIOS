@@ -652,8 +652,20 @@ def test_same_message_id_with_different_valid_signature_is_equivocation(tmp_path
 
 def test_concurrent_forked_responses_allow_only_one_ledger_history(tmp_path):
     policy, witnesses, nodes, ledgers, replay = make_world(tmp_path)
-    add_generation(ledgers["node-a"], 1, None, policy, witnesses, "branch-a")
-    add_generation(ledgers["node-b"], 1, None, policy, witnesses, "branch-b")
+    common = add_generation(
+        ledgers["node-a"], 1, None, policy, witnesses, "common-prefix"
+    )
+    add_generation(
+        ledgers["node-b"], 1, None, policy, witnesses, "common-prefix"
+    )
+    add_generation(
+        ledgers["node-a"], 2, common["certificate_sha256"],
+        policy, witnesses, "branch-a",
+    )
+    add_generation(
+        ledgers["node-b"], 2, common["certificate_sha256"],
+        policy, witnesses, "branch-b",
+    )
 
     responses = {}
     for peer_id in ("node-a", "node-b"):
@@ -706,6 +718,8 @@ def test_concurrent_forked_responses_allow_only_one_ledger_history(tmp_path):
     assert sorted(status for _, status in outcomes) == ["accepted", "fork_rejected"]
     accepted_peer = next(peer for peer, status in outcomes if status == "accepted")
     assert chain(ledgers["node-c"], policy) == chain(ledgers[accepted_peer], policy)
-    assert len(chain(ledgers["node-c"], policy)) == 1
+    assert len(chain(ledgers["node-c"], policy)) == 2
+    assert chain(ledgers["node-c"], policy)[0] == chain(ledgers["node-a"], policy)[0]
+    assert chain(ledgers["node-c"], policy)[0] == chain(ledgers["node-b"], policy)[0]
     rejected_peer = "node-b" if accepted_peer == "node-a" else "node-a"
     assert chain(ledgers["node-c"], policy) != chain(ledgers[rejected_peer], policy)
