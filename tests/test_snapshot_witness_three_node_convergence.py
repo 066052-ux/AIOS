@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+# Integration coverage for independent witness-node ledgers and sync convergence.
+
 from hashlib import sha256
 
 import pytest
