@@ -60,6 +60,7 @@ on:
       - fix/kee-m052-f7e-c-ledger-signature-revalidation
       - feat/kee-m052-f7e-c-witness-key-lifecycle
       - feat/kee-m052-f7e-c-versioned-trust-policy
+      - feat/kee-m052-f7e-d-witness-sync-protocol
       - fix/kee-m052-f7e-c-immutable-witness-policy
       - feat/kee-m052-f7e-c-versioned-trust-policy
       - feat/kee-m052-f7e-c-witness-quorum-ledger
@@ -103,6 +104,7 @@ on:
       - feat/kee-m052-f7e-c-history-integrity
       - docs/kee-m052-f7e-c-arca-epoch-adapter-contract
       - fix/kee-m052-f7e-c-immutable-witness-policy
+      - feat/kee-m052-f7e-c-versioned-trust-policy
 
 jobs:
   test:
