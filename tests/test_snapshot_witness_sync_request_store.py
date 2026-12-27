@@ -296,3 +296,76 @@ def test_process_crash_during_builder_rolls_back_request_transaction(tmp_path):
     assert recovered["response"] == {
         "response": "recovered-after-process-crash"
     }
+
+
+
+def _concurrent_request_process(database, request, trusted_public_key, barrier, results, builds):
+    import multiprocessing
+
+    store = SQLiteSnapshotWitnessSyncRequestStore(database)
+    barrier.wait(timeout=10)
+
+    def build_response():
+        builds.put("built")
+        return {"response": "single-cross-process-response"}
+
+    try:
+        result = store.get_or_create_response(
+            request,
+            trusted_node_keys={"node-a": trusted_public_key},
+            expected_cluster_id=CLUSTER,
+            expected_scope_id=SCOPE,
+            expected_recipient_node_id="node-b",
+            now=NOW,
+            build_response=build_response,
+        )
+        results.put(result)
+    except Exception as exc:
+        results.put({"error": repr(exc)})
+        raise
+
+
+def test_concurrent_duplicate_requests_across_processes_build_one_response(tmp_path):
+    import multiprocessing
+    from queue import Empty
+
+    sender = NodeSigner("node-a")
+    request = make_request(sender)
+    database = str(tmp_path / "cross-process-requests.db")
+    SQLiteSnapshotWitnessSyncRequestStore(database)
+
+    context = multiprocessing.get_context("spawn")
+    barrier = context.Barrier(2)
+    results = context.Queue()
+    builds = context.Queue()
+    processes = [
+        context.Process(
+            target=_concurrent_request_process,
+            args=(database, request, sender.public_bytes, barrier, results, builds),
+        )
+        for _ in range(2)
+    ]
+
+    for child in processes:
+        child.start()
+    for child in processes:
+        child.join(timeout=20)
+        if child.is_alive():
+            child.terminate()
+            child.join(timeout=5)
+            pytest.fail("concurrent request process did not terminate")
+
+    assert [child.exitcode for child in processes] == [0, 0]
+    outcomes = [results.get(timeout=5) for _ in range(2)]
+    assert all("error" not in outcome for outcome in outcomes)
+    assert sorted(outcome["status"] for outcome in outcomes) == [
+        "accepted", "already_processed"
+    ]
+    assert all(
+        outcome["response"] == {"response": "single-cross-process-response"}
+        for outcome in outcomes
+    )
+
+    assert builds.get(timeout=5) == "built"
+    with pytest.raises(Empty):
+        builds.get(timeout=0.2)
