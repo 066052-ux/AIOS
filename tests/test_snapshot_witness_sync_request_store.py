@@ -493,3 +493,139 @@ def test_retention_cleanup_rejects_invalid_batch_size(tmp_path, batch_size):
     store = SQLiteSnapshotWitnessSyncRequestStore(tmp_path / "invalid-batch.db")
     with pytest.raises(SnapshotWitnessReplayError, match="batch_size must be a positive integer"):
         store.delete_processed_before("2026-12-27T00:00:01Z", batch_size=batch_size)
+
+
+def _retention_cleanup_after_release(database, cutoff, ready, release, results):
+    """Open the store before contention, then attempt cleanup after release."""
+    store = SQLiteSnapshotWitnessSyncRequestStore(database)
+    ready.set()
+    if not release.wait(timeout=15):
+        results.put({"error": "release event timed out"})
+        return
+    try:
+        results.put({"deleted": store.delete_processed_before(cutoff, batch_size=50)})
+    except Exception as exc:
+        results.put({"error": repr(exc)})
+        raise
+
+
+def test_legacy_migration_backfills_large_history_without_losing_rows(tmp_path):
+    import sqlite3
+
+    database = tmp_path / "large-legacy-retention.db"
+    row_count = 2500
+    received_at = "2026-12-27T00:00:00.123456Z"
+    with sqlite3.connect(database) as db:
+        db.execute("""CREATE TABLE processed_sync_requests (
+            message_id TEXT PRIMARY KEY,
+            sender_node_id TEXT NOT NULL,
+            cluster_id TEXT NOT NULL,
+            scope_id TEXT NOT NULL,
+            issued_at TEXT NOT NULL,
+            received_at TEXT NOT NULL,
+            message_sha256 TEXT NOT NULL,
+            response_json TEXT NOT NULL
+        )""")
+        db.executemany(
+            "INSERT INTO processed_sync_requests VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                (
+                    f"legacy-{index:05d}", "node-a", CLUSTER, SCOPE,
+                    "2026-12-27T00:00:00Z", received_at, "digest", "{}",
+                )
+                for index in range(row_count)
+            ),
+        )
+
+    SQLiteSnapshotWitnessSyncRequestStore(database)
+    with sqlite3.connect(database) as db:
+        count, min_timestamp, max_timestamp, null_count = db.execute(
+            "SELECT COUNT(*), MIN(received_at_us), MAX(received_at_us), "
+            "SUM(received_at_us IS NULL) FROM processed_sync_requests"
+        ).fetchone()
+
+    assert count == row_count
+    assert min_timestamp == max_timestamp == 1798329600123456
+    assert null_count == 0
+
+
+def test_retention_cleanup_rolls_back_entire_batch_on_delete_failure(tmp_path):
+    import sqlite3
+
+    sender = NodeSigner("node-a")
+    database = tmp_path / "cleanup-rollback.db"
+    store = SQLiteSnapshotWitnessSyncRequestStore(database)
+    for index in range(3):
+        request = make_request(sender)
+        result = process(
+            store, request, sender, lambda index=index: {"response": str(index)},
+            now=f"2026-12-27T00:00:00.00000{index}Z",
+        )
+        assert result["status"] == "accepted"
+
+    with sqlite3.connect(database) as db:
+        db.execute("""CREATE TRIGGER reject_retention_delete
+            BEFORE DELETE ON processed_sync_requests
+            BEGIN
+                SELECT RAISE(ABORT, 'injected delete failure');
+            END
+        """)
+
+    with pytest.raises(sqlite3.IntegrityError, match="injected delete failure"):
+        store.delete_processed_before("2026-12-27T00:00:01Z", batch_size=3)
+
+    with sqlite3.connect(database) as db:
+        assert db.execute(
+            "SELECT COUNT(*) FROM processed_sync_requests"
+        ).fetchone()[0] == 3
+        db.execute("DROP TRIGGER reject_retention_delete")
+
+    assert store.delete_processed_before("2026-12-27T00:00:01Z", batch_size=3) == 3
+
+
+def test_retention_cleanup_waits_for_writer_and_recovers_after_lock_release(tmp_path):
+    import multiprocessing
+    import sqlite3
+
+    sender = NodeSigner("node-a")
+    database = str(tmp_path / "cleanup-lock-recovery.db")
+    store = SQLiteSnapshotWitnessSyncRequestStore(database)
+    for index in range(2):
+        request = make_request(sender)
+        assert process(
+            store, request, sender, lambda index=index: {"response": str(index)},
+            now=f"2026-12-27T00:00:00.00000{index}Z",
+        )["status"] == "accepted"
+
+    context = multiprocessing.get_context("spawn")
+    ready = context.Event()
+    release = context.Event()
+    results = context.Queue()
+    child = context.Process(
+        target=_retention_cleanup_after_release,
+        args=(database, "2026-12-27T00:00:01Z", ready, release, results),
+    )
+    child.start()
+    assert ready.wait(timeout=10), "cleanup worker did not initialize"
+
+    with sqlite3.connect(database, timeout=5, isolation_level=None) as blocker:
+        blocker.execute("BEGIN IMMEDIATE")
+        release.set()
+        # Give the child a chance to contend for the writer lock.
+        import time
+        time.sleep(0.25)
+        blocker.commit()
+
+    child.join(timeout=15)
+    if child.is_alive():
+        child.terminate()
+        child.join(timeout=5)
+        pytest.fail("cleanup worker did not recover after writer lock release")
+
+    assert child.exitcode == 0
+    outcome = results.get(timeout=5)
+    assert outcome == {"deleted": 2}
+    with sqlite3.connect(database) as db:
+        assert db.execute(
+            "SELECT COUNT(*) FROM processed_sync_requests"
+        ).fetchone()[0] == 0
