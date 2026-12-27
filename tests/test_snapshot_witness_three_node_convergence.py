@@ -10,7 +10,10 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from kee.anchor_protocol import canonical_json
-from kee.snapshot_witness_ledger import SQLiteSnapshotWitnessLedger
+from kee.snapshot_witness_ledger import (
+    SnapshotWitnessLedgerConflict,
+    SQLiteSnapshotWitnessLedger,
+)
 from kee.snapshot_witness_replay import (
     SnapshotWitnessReplayError,
     SQLiteSnapshotWitnessReplayStore,
@@ -644,3 +647,65 @@ def test_same_message_id_with_different_valid_signature_is_equivocation(tmp_path
             expected_recipient_node_id="node-c",
             now=NOW,
         )
+
+
+
+def test_concurrent_forked_responses_allow_only_one_ledger_history(tmp_path):
+    policy, witnesses, nodes, ledgers, replay = make_world(tmp_path)
+    add_generation(ledgers["node-a"], 1, None, policy, witnesses, "branch-a")
+    add_generation(ledgers["node-b"], 1, None, policy, witnesses, "branch-b")
+
+    responses = {}
+    for peer_id in ("node-a", "node-b"):
+        request = create_sync_request(
+            signer=nodes["node-c"],
+            peer_node_id=peer_id,
+            cluster_id=CLUSTER,
+            scope_id=SCOPE,
+            ledger=ledgers["node-c"],
+            policy=policy,
+            replay_store=replay["node-c"],
+            issued_at=NOW,
+            expires_at="2026-12-27T00:05:00Z",
+        )
+        responses[peer_id] = build_sync_response(
+            signed_request=request,
+            trusted_node_keys={"node-c": nodes["node-c"].public_bytes},
+            local_node_id=peer_id,
+            signer=nodes[peer_id],
+            cluster_id=CLUSTER,
+            scope_id=SCOPE,
+            ledger=ledgers[peer_id],
+            policy=policy,
+            issued_at=NOW,
+        )
+
+    def apply_from_peer(peer_id):
+        worker_store = SQLiteSnapshotWitnessReplayStore(
+            tmp_path / "node-c.replay.db"
+        )
+        try:
+            result = apply_sync_response(
+                signed_response=responses[peer_id],
+                trusted_node_keys={peer_id: nodes[peer_id].public_bytes},
+                local_node_id="node-c",
+                cluster_id=CLUSTER,
+                scope_id=SCOPE,
+                now=NOW,
+                ledger=ledgers["node-c"],
+                policy=policy,
+                replay_store=worker_store,
+            )
+            return peer_id, result["status"]
+        except SnapshotWitnessLedgerConflict:
+            return peer_id, "fork_rejected"
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        outcomes = list(pool.map(apply_from_peer, ("node-a", "node-b")))
+
+    assert sorted(status for _, status in outcomes) == ["accepted", "fork_rejected"]
+    accepted_peer = next(peer for peer, status in outcomes if status == "accepted")
+    assert chain(ledgers["node-c"], policy) == chain(ledgers[accepted_peer], policy)
+    assert len(chain(ledgers["node-c"], policy)) == 1
+    rejected_peer = "node-b" if accepted_peer == "node-a" else "node-a"
+    assert chain(ledgers["node-c"], policy) != chain(ledgers[rejected_peer], policy)
