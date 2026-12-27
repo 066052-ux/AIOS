@@ -369,3 +369,47 @@ def test_concurrent_duplicate_requests_across_processes_build_one_response(tmp_p
     assert builds.get(timeout=5) == "built"
     with pytest.raises(Empty):
         builds.get(timeout=0.2)
+
+
+def test_explicit_retention_cleanup_deletes_only_records_before_utc_cutoff(tmp_path):
+    sender = NodeSigner("node-a")
+    first_request = make_request(sender)
+    second_request = make_request(sender)
+    store = SQLiteSnapshotWitnessSyncRequestStore(tmp_path / "retention.db")
+
+    first = process(
+        store, first_request, sender, lambda: {"response": "first"},
+        now="2026-12-27T00:00:00Z",
+    )
+    second = process(
+        store, second_request, sender, lambda: {"response": "second"},
+        now="2026-12-27T00:01:00Z",
+    )
+    assert first["status"] == second["status"] == "accepted"
+
+    deleted = store.delete_processed_before("2026-12-27T00:00:30Z")
+    assert deleted == 1
+
+    # The request at the cutoff's later side remains protected and replays
+    # its original response without invoking the new builder.
+    replay = process(
+        store, second_request, sender, lambda: {"response": "rebuilt"},
+        now="2026-12-27T00:01:00Z",
+    )
+    assert replay["status"] == "already_processed"
+    assert replay["response"] == {"response": "second"}
+
+    # The earlier record was deliberately purged; its old request is now
+    # rejected by first-delivery freshness checks rather than replayed.
+    with pytest.raises(SnapshotWitnessReplayError, match="sync message is stale"):
+        process(
+            store, first_request, sender, lambda: {"response": "rebuilt"},
+            now="2026-12-27T00:10:00Z",
+        )
+
+
+def test_retention_cleanup_requires_utc_z_cutoff(tmp_path):
+    store = SQLiteSnapshotWitnessSyncRequestStore(tmp_path / "retention.db")
+
+    with pytest.raises(SnapshotWitnessReplayError, match="received_before must be UTC"):
+        store.delete_processed_before("2026-12-27T00:00:00+00:00")
