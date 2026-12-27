@@ -81,12 +81,11 @@ def test_concurrent_duplicate_requests_build_only_one_response(tmp_path):
     sender = NodeSigner("node-a")
     request = make_request(sender)
     store_path = tmp_path / "requests.db"
+    store = SQLiteSnapshotWitnessSyncRequestStore(store_path)
     response = {"response": "same"}
     calls = []
 
     def deliver(_):
-        store = SQLiteSnapshotWitnessSyncRequestStore(store_path)
-
         def build():
             calls.append(1)
             return response
