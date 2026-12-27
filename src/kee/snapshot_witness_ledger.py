@@ -56,7 +56,7 @@ def _certificate_digest(certificate: Mapping[str, object]) -> str:
     unsigned = dict(certificate)
     supplied = unsigned.pop("quorum_sha256", None)
     calculated = sha256(
-        b"KEE:M052:F7E:C:SNAPSHOT:WITNESS:QUORUM:V2\0"
+        b"KEE:M052:F7E:C:SNAPSHOT:WITNESS:QUORUM:V3\0"
         + canonical_json(unsigned)
     ).hexdigest()
     if supplied != calculated:
