@@ -295,3 +295,67 @@ def test_three_node_sync_refuses_same_generation_fork(tmp_path):
 
     assert chain(ledgers["node-c"], policy) == chain(ledgers["node-a"], policy)
     assert chain(ledgers["node-b"], policy) != chain(ledgers["node-a"], policy)
+
+
+def test_node_restart_preserves_replay_protection_for_accepted_response(tmp_path):
+    policy, witnesses, nodes, ledgers, replay = make_world(tmp_path)
+    add_generation(ledgers["node-a"], 1, None, policy, witnesses, "canonical")
+
+    request = create_sync_request(
+        signer=nodes["node-c"],
+        peer_node_id="node-a",
+        cluster_id=CLUSTER,
+        scope_id=SCOPE,
+        ledger=ledgers["node-c"],
+        policy=policy,
+        replay_store=replay["node-c"],
+        issued_at=NOW,
+        expires_at="2026-12-27T00:05:00Z",
+    )
+    response = build_sync_response(
+        signed_request=request,
+        trusted_node_keys={"node-c": nodes["node-c"].public_bytes},
+        local_node_id="node-a",
+        signer=nodes["node-a"],
+        cluster_id=CLUSTER,
+        scope_id=SCOPE,
+        ledger=ledgers["node-a"],
+        policy=policy,
+        issued_at=NOW,
+    )
+
+    first = apply_sync_response(
+        signed_response=response,
+        trusted_node_keys={"node-a": nodes["node-a"].public_bytes},
+        local_node_id="node-c",
+        cluster_id=CLUSTER,
+        scope_id=SCOPE,
+        now=NOW,
+        ledger=ledgers["node-c"],
+        policy=policy,
+        replay_store=replay["node-c"],
+    )
+    assert first["status"] == "accepted"
+    accepted_chain = chain(ledgers["node-c"], policy)
+
+    # Re-open the same file-backed inbox as a fresh process would after restart.
+    restarted_replay_store = SQLiteSnapshotWitnessReplayStore(
+        tmp_path / "node-c.replay.db"
+    )
+    retried = apply_sync_response(
+        signed_response=response,
+        trusted_node_keys={"node-a": nodes["node-a"].public_bytes},
+        local_node_id="node-c",
+        cluster_id=CLUSTER,
+        scope_id=SCOPE,
+        now=NOW,
+        ledger=ledgers["node-c"],
+        policy=policy,
+        replay_store=restarted_replay_store,
+    )
+
+    assert retried == {
+        "status": "already_accepted",
+        "message_id": response["statement"]["message_id"],
+    }
+    assert chain(ledgers["node-c"], policy) == accepted_chain
