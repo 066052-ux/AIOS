@@ -17,6 +17,7 @@ from .task_lifecycle import TaskLifecycleStore
 from .feedback import validate_task_outcome, record_task_feedback
 from .scheduler import KnowledgeEvolutionScheduler
 from .retention_policy import RetentionPolicy, RetentionPolicyError, RetentionCutoffs
+from .retention_maintenance import RetentionMaintenanceError, run_retention_maintenance
 
 __all__ = [
     "KEEEngine", "KEERequest", "KEEError", "TaskType",
@@ -29,4 +30,5 @@ __all__ = [
     "validate_task_outcome", "record_task_feedback",
     "KnowledgeEvolutionScheduler",
     "RetentionPolicy", "RetentionPolicyError", "RetentionCutoffs",
+    "RetentionMaintenanceError", "run_retention_maintenance",
 ]
