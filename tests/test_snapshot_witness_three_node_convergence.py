@@ -15,6 +15,7 @@ from kee.snapshot_witness_replay import (
     SnapshotWitnessReplayError,
     SQLiteSnapshotWitnessReplayStore,
 )
+from kee.snapshot_witness_sync import _message_digest
 from kee.snapshot_witness_sync_runtime import (
     SnapshotWitnessSyncRuntimeError,
     apply_sync_response,
@@ -573,3 +574,73 @@ def test_retry_recovers_after_ledger_commit_before_replay_completion(tmp_path):
         "already_accepted", "already_accepted"
     ]
     assert chain(ledgers["node-c"], policy) == committed_chain
+
+
+
+def test_same_message_id_with_different_valid_signature_is_equivocation(tmp_path):
+    policy, witnesses, nodes, ledgers, replay = make_world(tmp_path)
+    add_generation(ledgers["node-a"], 1, None, policy, witnesses, "canonical")
+
+    request = create_sync_request(
+        signer=nodes["node-c"],
+        peer_node_id="node-a",
+        cluster_id=CLUSTER,
+        scope_id=SCOPE,
+        ledger=ledgers["node-c"],
+        policy=policy,
+        replay_store=replay["node-c"],
+        issued_at=NOW,
+        expires_at="2026-12-27T00:05:00Z",
+    )
+    response = build_sync_response(
+        signed_request=request,
+        trusted_node_keys={"node-c": nodes["node-c"].public_bytes},
+        local_node_id="node-a",
+        signer=nodes["node-a"],
+        cluster_id=CLUSTER,
+        scope_id=SCOPE,
+        ledger=ledgers["node-a"],
+        policy=policy,
+        issued_at=NOW,
+    )
+
+    first = replay["node-c"].begin_receive(
+        response,
+        trusted_node_keys={"node-a": nodes["node-a"].public_bytes},
+        expected_cluster_id=CLUSTER,
+        expected_scope_id=SCOPE,
+        expected_recipient_node_id="node-c",
+        now=NOW,
+    )
+    assert first["status"] == "processing"
+
+    conflicting = {
+        "statement": {
+            **response["statement"],
+            "payload": {
+                **response["statement"]["payload"],
+                "certificates": [
+                    {
+                        **response["statement"]["payload"]["certificates"][0],
+                        "accepted_at": "2026-12-27T00:00:01Z",
+                    }
+                ],
+            },
+        }
+    }
+    conflicting["signature_hex"] = nodes["node-a"].private_key.sign(
+        _message_digest(conflicting["statement"])
+    ).hex()
+
+    with pytest.raises(
+        SnapshotWitnessReplayError,
+        match="message_id equivocation: same ID has different signed content",
+    ):
+        replay["node-c"].begin_receive(
+            conflicting,
+            trusted_node_keys={"node-a": nodes["node-a"].public_bytes},
+            expected_cluster_id=CLUSTER,
+            expected_scope_id=SCOPE,
+            expected_recipient_node_id="node-c",
+            now=NOW,
+        )
