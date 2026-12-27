@@ -217,7 +217,7 @@ def test_witness_refuses_heads_not_declared_by_the_snapshot():
     with pytest.raises(SnapshotWitnessConflict, match="do not match snapshot-declared"):
         create_snapshot_attestation(
             snapshot, heads, scope_id="test-cluster", policy_id=policy.policy_id,
-            witness_id="witness-a", signer=signers["witness-a"],
+            policy_sha256=snapshot_witness_policy_digest(policy), witness_id="witness-a", signer=signers["witness-a"],
             generation=1, previous_attestation_sha256=None, issued_at=NOW,
         )
 
@@ -228,7 +228,7 @@ def test_key_rotation_keeps_old_signatures_verifiable_but_revokes_future_use():
     witness_id = "witness-a"
     old_signed = create_snapshot_attestation(
         snapshot, heads, scope_id="test-cluster", policy_id=policy.policy_id,
-        witness_id=witness_id, signer=signers[witness_id],
+        policy_sha256=snapshot_witness_policy_digest(policy), witness_id=witness_id, signer=signers[witness_id],
         generation=1, previous_attestation_sha256=None, issued_at=NOW,
     )
 
@@ -248,7 +248,7 @@ def test_key_rotation_keeps_old_signatures_verifiable_but_revokes_future_use():
 
     # A historical signature issued before revocation remains verifiable.
     assert verify_snapshot_attestation(
-        old_signed, policy=rotated_policy,
+        old_signed, policy=policy,
         expected_snapshot_sha256=snapshot_digest(snapshot),
         expected_verified_heads_sha256=verified_heads_digest(heads),
         expected_scope_id="test-cluster",
@@ -257,6 +257,7 @@ def test_key_rotation_keeps_old_signatures_verifiable_but_revokes_future_use():
     # The retired private key cannot produce an accepted post-revocation attestation.
     late_old_signed = create_snapshot_attestation(
         snapshot, heads, scope_id="test-cluster", policy_id=policy.policy_id,
+        policy_sha256=snapshot_witness_policy_digest(rotated_policy),
         witness_id=witness_id, signer=signers[witness_id],
         generation=1, previous_attestation_sha256=None,
         issued_at="2026-12-27T00:00:02Z",
@@ -273,6 +274,7 @@ def test_key_rotation_keeps_old_signatures_verifiable_but_revokes_future_use():
     replacement_signer = Signer("key-v2", rotated_private)
     replacement_signed = create_snapshot_attestation(
         snapshot, heads, scope_id="test-cluster", policy_id=policy.policy_id,
+        policy_sha256=snapshot_witness_policy_digest(rotated_policy),
         witness_id=witness_id, signer=replacement_signer,
         generation=1, previous_attestation_sha256=None,
         issued_at="2026-12-27T00:00:02Z",
