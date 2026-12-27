@@ -371,3 +371,186 @@ def test_retention_cleanup_rolls_back_when_delete_trigger_fails(tmp_path):
         assert db.execute(
             "SELECT message_id FROM received_sync_messages"
         ).fetchall() == [("old",)]
+
+
+def test_replay_retention_schema_adds_integer_timestamp_indexes_and_backfills_legacy_rows(tmp_path):
+    import sqlite3
+
+    path = tmp_path / "legacy-retention-index.db"
+    with sqlite3.connect(path) as db:
+        db.executescript("""
+            CREATE TABLE received_sync_messages (
+                message_id TEXT PRIMARY KEY,
+                sender_node_id TEXT NOT NULL,
+                message_type TEXT NOT NULL,
+                request_id TEXT,
+                cluster_id TEXT NOT NULL,
+                scope_id TEXT NOT NULL,
+                issued_at TEXT NOT NULL,
+                received_at TEXT NOT NULL,
+                message_sha256 TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'accepted'
+            );
+            CREATE TABLE pending_sync_requests (
+                request_id TEXT PRIMARY KEY,
+                peer_node_id TEXT NOT NULL,
+                cluster_id TEXT NOT NULL,
+                scope_id TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                known_generation INTEGER NOT NULL DEFAULT 0,
+                known_certificate_sha256 TEXT
+            );
+            CREATE UNIQUE INDEX idx_received_sync_messages_retention
+                ON received_sync_messages(message_id);
+            CREATE INDEX idx_pending_sync_requests_retention
+                ON pending_sync_requests(request_id);
+            INSERT INTO received_sync_messages VALUES (
+                'legacy-inbox', 'node-a', 'sync_request', NULL,
+                'cluster-prod', 'deployment-a', '2026-12-26T22:00:00Z',
+                '2026-12-26T22:00:00Z', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+                || 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'accepted'
+            );
+            INSERT INTO pending_sync_requests VALUES (
+                'legacy-pending', 'node-b', 'cluster-prod', 'deployment-a',
+                '2026-12-26T22:00:00Z', '2026-12-26T22:30:00Z', 0, NULL
+            );
+        """)
+
+    store = SQLiteSnapshotWitnessReplayStore(path)
+    with sqlite3.connect(store.database) as db:
+        inbox_columns = {row[1] for row in db.execute(
+            "PRAGMA table_info(received_sync_messages)"
+        )}
+        pending_columns = {row[1] for row in db.execute(
+            "PRAGMA table_info(pending_sync_requests)"
+        )}
+        assert "received_at_us" in inbox_columns
+        assert "expires_at_us" in pending_columns
+        indexes = {
+            row[1] for row in db.execute("PRAGMA index_list(received_sync_messages)")
+        }
+        pending_indexes = {
+            row[1] for row in db.execute("PRAGMA index_list(pending_sync_requests)")
+        }
+        assert "idx_received_sync_messages_retention" in indexes
+        assert "idx_pending_sync_requests_retention" in pending_indexes
+        inbox_index = db.execute(
+            "PRAGMA index_info(idx_received_sync_messages_retention)"
+        ).fetchall()
+        pending_index = db.execute(
+            "PRAGMA index_info(idx_pending_sync_requests_retention)"
+        ).fetchall()
+        assert tuple(row[2] for row in inbox_index) == (
+            "status", "received_at_us", "message_id"
+        )
+        assert tuple(row[2] for row in pending_index) == (
+            "expires_at_us", "request_id"
+        )
+        assert next(
+            row[2] for row in db.execute("PRAGMA index_list(received_sync_messages)")
+            if row[1] == "idx_received_sync_messages_retention"
+        ) == 0
+        assert db.execute(
+            "SELECT received_at_us FROM received_sync_messages WHERE message_id='legacy-inbox'"
+        ).fetchone() == (None,)
+        assert db.execute(
+            "SELECT expires_at_us FROM pending_sync_requests WHERE request_id='legacy-pending'"
+        ).fetchone() == (None,)
+
+    assert store.delete_received_before(NOW, batch_size=10) == 1
+    assert store.delete_expired_pending_requests(
+        NOW, grace_seconds=0, batch_size=10
+    ) == 1
+
+
+def test_new_replay_and_pending_rows_write_indexed_timestamps(tmp_path):
+    import sqlite3
+
+    sender = NodeSigner("node-a")
+    peer = NodeSigner("node-b")
+    store = SQLiteSnapshotWitnessReplayStore(tmp_path / "indexed-writes.db")
+    store.register_pending_request(
+        request_id="indexed-pending", peer_node_id="node-b",
+        cluster_id=CLUSTER, scope_id=SCOPE,
+        created_at=NOW, expires_at="2026-12-27T00:05:00.123456Z",
+    )
+    accept(store, signed_request(sender), {"node-a": sender.public_bytes})
+
+    with sqlite3.connect(store.database) as db:
+        inbox_timestamp = db.execute(
+            "SELECT received_at_us FROM received_sync_messages"
+        ).fetchone()[0]
+        pending_timestamp = db.execute(
+            "SELECT expires_at_us FROM pending_sync_requests WHERE request_id='indexed-pending'"
+        ).fetchone()[0]
+    assert inbox_timestamp == 1798329600000000
+    assert pending_timestamp == 1798329900123456
+
+
+def test_indexed_cleanup_backfills_large_legacy_backlogs_without_cursor_stall(tmp_path):
+    import sqlite3
+
+    path = tmp_path / "large-legacy-retention.db"
+    with sqlite3.connect(path) as db:
+        db.executescript("""
+            CREATE TABLE received_sync_messages (
+                message_id TEXT PRIMARY KEY,
+                sender_node_id TEXT NOT NULL,
+                message_type TEXT NOT NULL,
+                request_id TEXT,
+                cluster_id TEXT NOT NULL,
+                scope_id TEXT NOT NULL,
+                issued_at TEXT NOT NULL,
+                received_at TEXT NOT NULL,
+                message_sha256 TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'accepted'
+            );
+            CREATE TABLE pending_sync_requests (
+                request_id TEXT PRIMARY KEY,
+                peer_node_id TEXT NOT NULL,
+                cluster_id TEXT NOT NULL,
+                scope_id TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                known_generation INTEGER NOT NULL DEFAULT 0,
+                known_certificate_sha256 TEXT
+            );
+        """)
+        db.executemany(
+            "INSERT INTO received_sync_messages VALUES "
+            "(?, 'node-a', 'sync_request', NULL, ?, ?, ?, ?, ?, 'accepted')",
+            (
+                (f"legacy-inbox-{i:04d}", CLUSTER, SCOPE, NOW,
+                 "2026-12-26T23:00:00Z", "b" * 64)
+                for i in range(1200)
+            ),
+        )
+        db.executemany(
+            "INSERT INTO pending_sync_requests VALUES (?, 'node-b', ?, ?, ?, ?, 0, NULL)",
+            (
+                (f"legacy-pending-{i:04d}", CLUSTER, SCOPE,
+                 "2026-12-26T22:00:00Z", "2026-12-26T23:00:00Z")
+                for i in range(1200)
+            ),
+        )
+
+    store = SQLiteSnapshotWitnessReplayStore(path)
+    assert store.delete_received_before(NOW, batch_size=7) == 7
+    assert store.delete_expired_pending_requests(
+        NOW, grace_seconds=0, batch_size=9
+    ) == 9
+
+    with sqlite3.connect(store.database) as db:
+        assert db.execute(
+            "SELECT COUNT(*) FROM received_sync_messages WHERE received_at_us IS NULL"
+        ).fetchone() == (0,)
+        assert db.execute(
+            "SELECT COUNT(*) FROM pending_sync_requests WHERE expires_at_us IS NULL"
+        ).fetchone() == (0,)
+        assert db.execute(
+            "SELECT COUNT(*) FROM received_sync_messages"
+        ).fetchone() == (1193,)
+        assert db.execute(
+            "SELECT COUNT(*) FROM pending_sync_requests"
+        ).fetchone() == (1191,)

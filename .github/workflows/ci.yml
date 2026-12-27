@@ -65,6 +65,7 @@ on:
       - feat/kee-m052-f7e-d-three-node-convergence
       - feat/kee-m052-f7e-d-sync-request-replay-v2
       - feat/kee-m052-f7e-d-replay-pending-retention-v1
+      - perf/kee-m052-f7e-d-index-replay-retention-v1
       - feat/kee-m052-f7e-d-witness-sync-executor
       - fix/kee-m052-f7e-c-immutable-witness-policy
       - feat/kee-m052-f7e-c-versioned-trust-policy
@@ -117,6 +118,7 @@ on:
       - feat/kee-m052-f7e-d-three-node-convergence
       - feat/kee-m052-f7e-d-sync-request-replay-v2
       - feat/kee-m052-f7e-d-retention-reliability-v1
+      - feat/kee-m052-f7e-d-replay-pending-retention-v1
 
 jobs:
   test:
