@@ -72,19 +72,32 @@ class SQLiteSnapshotWitnessSyncRequestStore:
                     "PRAGMA table_info(processed_sync_requests)"
                 ).fetchall()
             }
-            indexes = {
-                row[1] for row in db.execute(
+            index_name = "idx_processed_sync_requests_received_at_us"
+
+            def has_expected_retention_index() -> bool:
+                index_rows = db.execute(
                     "PRAGMA index_list(processed_sync_requests)"
                 ).fetchall()
-            }
+                matching = next(
+                    (row for row in index_rows if row[1] == index_name),
+                    None,
+                )
+                if matching is None or matching[2] != 0 or matching[4] != 0:
+                    return False
+                index_columns = tuple(
+                    row[2] for row in db.execute(
+                        f"PRAGMA index_info({index_name})"
+                    ).fetchall()
+                )
+                return index_columns == ("received_at_us", "message_id")
+
             has_unbackfilled_rows = db.execute(
                 "SELECT 1 FROM processed_sync_requests "
                 "WHERE received_at_us IS NULL LIMIT 1"
             ).fetchone() is not None if "received_at_us" in columns else True
-            index_name = "idx_processed_sync_requests_received_at_us"
             if (
                 "received_at_us" not in columns
-                or index_name not in indexes
+                or not has_expected_retention_index()
                 or has_unbackfilled_rows
             ):
                 db.execute("BEGIN IMMEDIATE")
@@ -115,11 +128,13 @@ class SQLiteSnapshotWitnessSyncRequestStore:
                                 for message_id, received_at in batch
                             ),
                         )
-                    db.execute(
-                        "CREATE INDEX IF NOT EXISTS "
-                        "idx_processed_sync_requests_received_at_us "
-                        "ON processed_sync_requests(received_at_us, message_id)"
-                    )
+                    if not has_expected_retention_index():
+                        db.execute(f"DROP INDEX IF EXISTS {index_name}")
+                        db.execute(
+                            "CREATE INDEX "
+                            "idx_processed_sync_requests_received_at_us "
+                            "ON processed_sync_requests(received_at_us, message_id)"
+                        )
                     db.commit()
                 except Exception:
                     db.rollback()
