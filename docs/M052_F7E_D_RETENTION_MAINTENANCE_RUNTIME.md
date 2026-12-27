@@ -23,7 +23,8 @@ timestamp. The runtime calculates cutoffs once and reuses them for every batch.
 
 This is a synchronous host-invoked runner, not a daemon, timer, cron service,
 persistent scheduler or leader-election system. The host must ensure only its
-intended maintenance worker runs concurrently. SQLite locking applies only to
+intended maintenance worker runs concurrently; overlapping invocations are not
+serialized by this runner and can increase SQLite lock contention. SQLite locking applies only to
 processes sharing the same database file; it is not a distributed lock.
 
 The replay store may backfill legacy NULL timestamp rows within its own
