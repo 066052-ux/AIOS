@@ -25,6 +25,8 @@ Let:
 
 The host must retain terminal replay-inbox rows for at least `H` measured from local `received_at`, not sender-controlled `issued_at`. The host must use the actual validation settings and a bounded clock-error assumption. If those assumptions are absent or unbounded, no finite retention period can be claimed to preserve replay protection.
 
+The current replay-store API defaults to `max_age_seconds=300` and `max_future_skew_seconds=30`; callers may override these values. These are message-freshness validation defaults, not a complete production retention policy. With defaults, the base freshness window contributes at least 330 seconds before adding bounded receiver clock error, retry/recovery period, and safety margin. Operators must derive `H` from the effective per-deployment settings rather than treating 330 seconds as a universal safe retention period.
+
 ### State-specific deletion rules
 
 | Inbox status | Automatic deletion eligibility | Required behavior |
