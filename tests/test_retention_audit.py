@@ -60,7 +60,7 @@ def test_audits_run_and_each_batch_without_sensitive_columns(tmp_path):
     assert events[0]["event_type"] == "run_succeeded"
     assert events[-1]["event_type"] == "run_started"
     batches = [event for event in events if event["event_type"] == "batch_succeeded"]
-    assert len(batches) == 7
+    assert len(batches) == 9
     assert sum(event["deleted_rows"] or 0 for event in batches) == 10
     assert all(event["run_id"] == result["audit"]["run_id"] for event in events)
     with sqlite3.connect(audit.database) as db:
