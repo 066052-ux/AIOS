@@ -237,6 +237,12 @@ class HMACSHA256RecordProtector:
 
 _EVENT_CANONICAL_DOMAIN = b"AIOS-H010-D3-AUDIT-EVENT-CANONICAL-v1\\0"
 _EVENT_AUTH_DOMAIN = b"AIOS-H010-D3-AUDIT-EVENT-AUTH-v1\\0"
+_EVENT_GENESIS_DOMAIN = b"AIOS-H010-D3-AUDIT-EVENT-GENESIS-v1\\0"
+
+
+def _event_genesis_digest(record_id: str) -> str:
+    _required(record_id, "record_id")
+    return hashlib.sha256(_EVENT_GENESIS_DOMAIN + record_id.encode("utf-8")).hexdigest()
 
 
 def _canonical_event_envelope(
@@ -827,11 +833,24 @@ class SQLitePreparedCallRecoveryStore:
         ).fetchone()
         if anchor is None or anchor["key_id"] != self._protector.key_id:
             raise RecoveryIntegrityError("cannot initialize chain head from unavailable legacy anchor")
+        last_event = self._db.execute(
+            "SELECT integrity_status, event_digest FROM prepared_call_recovery_events "
+            "WHERE record_id = ? AND event_id = ?",
+            (record_id, anchor["prefix_last_event_id"]),
+        ).fetchone()
+        if last_event is None:
+            raise RecoveryIntegrityError("cannot initialize chain head without its final event")
+        chain_digest = (
+            bytes(last_event["event_digest"]).hex()
+            if last_event["integrity_status"] == "authenticated"
+            and isinstance(last_event["event_digest"], bytes)
+            else anchor["prefix_digest"]
+        )
         canonical = _canonical_event_chain_head(
             record_id=record_id,
             last_event_id=anchor["prefix_last_event_id"],
             last_record_version=anchor["prefix_record_version"],
-            chain_digest=anchor["prefix_digest"],
+            chain_digest=chain_digest,
             key_id=anchor["key_id"],
         )
         authenticator = _event_chain_head_authenticator(self._protector, canonical)
@@ -841,7 +860,7 @@ class SQLitePreparedCallRecoveryStore:
             "protocol_version, authenticator) VALUES (?, ?, ?, ?, ?, 1, ?)",
             (
                 record_id, anchor["prefix_last_event_id"], anchor["prefix_record_version"],
-                anchor["prefix_digest"], anchor["key_id"], authenticator,
+                chain_digest, anchor["key_id"], authenticator,
             ),
         )
 
@@ -887,7 +906,18 @@ class SQLitePreparedCallRecoveryStore:
 
         previous_event_id = anchor["prefix_last_event_id"]
         previous_version = anchor["prefix_record_version"]
-        previous_digest = anchor["prefix_digest"]
+        anchor_event = self._db.execute(
+            "SELECT integrity_status, event_digest FROM prepared_call_recovery_events "
+            "WHERE record_id = ? AND event_id = ?",
+            (record_id, anchor["prefix_last_event_id"]),
+        ).fetchone()
+        previous_digest = (
+            bytes(anchor_event["event_digest"]).hex()
+            if anchor_event is not None
+            and anchor_event["integrity_status"] == "authenticated"
+            and isinstance(anchor_event["event_digest"], bytes)
+            else anchor["prefix_digest"]
+        )
         events = self._db.execute(
             "SELECT event_id, record_version, event_type, payload_json, created_at, "
             "integrity_status, protocol_version, key_id, previous_digest, event_digest, authenticator "
@@ -1026,7 +1056,8 @@ class SQLitePreparedCallRecoveryStore:
         if not self._protector.verify(payload, authenticator):
             raise RecoveryIntegrityError("recovery legacy-prefix anchor authentication failed")
         rows = self._db.execute(
-            "SELECT event_id, record_id, record_version, event_type, payload_json, created_at "
+            "SELECT event_id, record_id, record_version, event_type, payload_json, created_at, "
+            "integrity_status, protocol_version, key_id, previous_digest, event_digest, authenticator "
             "FROM prepared_call_recovery_events WHERE record_id = ? AND event_id <= ? "
             "ORDER BY event_id",
             (record_id, last_event_id),
@@ -1040,6 +1071,45 @@ class SQLitePreparedCallRecoveryStore:
             or _legacy_prefix_digest(event_data) != expected_digest
         ):
             raise RecoveryIntegrityError("recovery legacy event prefix does not match its migration anchor")
+        authenticated_prefix = [
+            event for event in event_data
+            if event["integrity_status"] == "authenticated"
+        ]
+        if authenticated_prefix:
+            if len(authenticated_prefix) != len(event_data):
+                raise RecoveryIntegrityError("recovery anchor mixes authenticated and legacy-unverified events")
+            previous_digest = _event_genesis_digest(record_id)
+            for event in event_data:
+                if (
+                    event["protocol_version"] != 1
+                    or event["key_id"] != key_id
+                    or event["previous_digest"] != previous_digest
+                    or not isinstance(event["event_digest"], bytes)
+                ):
+                    raise RecoveryIntegrityError("recovery authenticated creation prefix linkage is invalid")
+                try:
+                    payload = json.loads(event["payload_json"])
+                except (TypeError, json.JSONDecodeError) as exc:
+                    raise RecoveryIntegrityError("recovery authenticated creation event JSON is malformed") from exc
+                envelope = _canonical_event_envelope(
+                    record_id=record_id,
+                    record_version=event["record_version"],
+                    event_type=event["event_type"],
+                    payload=payload,
+                    created_at=event["created_at"],
+                    previous_digest=event["previous_digest"],
+                    key_id=event["key_id"],
+                    protocol_version=event["protocol_version"],
+                )
+                digest = _audit_event_digest(envelope)
+                if (
+                    not hmac.compare_digest(digest, event["event_digest"])
+                    or not _verify_audit_event_authenticator(
+                        self._protector, envelope, digest, event["authenticator"],
+                    )
+                ):
+                    raise RecoveryIntegrityError("recovery authenticated creation event integrity verification failed")
+                previous_digest = digest.hex()
 
     def _insert_legacy_anchor(self, record_id: str) -> None:
         """Anchor the current event prefix; this is not retroactive event authentication."""
@@ -1113,9 +1183,37 @@ class SQLitePreparedCallRecoveryStore:
                     "INSERT INTO prepared_call_recovery(record_id, record_version, state, payload_json, authenticator, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
                     (record.record_id, record.version, record.state.value, raw, mac, record.updated_at),
                 )
+                event_payload = {
+                    "state": record.state.value,
+                    "reason_code": record.reason_code,
+                }
+                previous_digest = _event_genesis_digest(record.record_id)
+                event_envelope = _canonical_event_envelope(
+                    record_id=record.record_id,
+                    record_version=record.version,
+                    event_type="record.created",
+                    payload=event_payload,
+                    created_at=record.updated_at,
+                    previous_digest=previous_digest,
+                    key_id=self._protector.key_id,
+                )
+                event_digest = _audit_event_digest(event_envelope)
+                event_authenticator = _audit_event_authenticator(
+                    self._protector, event_envelope, event_digest,
+                )
+                event = json.dumps(
+                    event_payload, ensure_ascii=False, sort_keys=True,
+                    separators=(",", ":"), allow_nan=False,
+                )
                 self._db.execute(
-                    "INSERT INTO prepared_call_recovery_events(record_id, record_version, event_type, payload_json, created_at) VALUES (?, ?, ?, ?, ?)",
-                    (record.record_id, record.version, "record.created", event, record.updated_at),
+                    "INSERT INTO prepared_call_recovery_events "
+                    "(record_id, record_version, event_type, payload_json, created_at, "
+                    "integrity_status, protocol_version, key_id, previous_digest, event_digest, authenticator) "
+                    "VALUES (?, ?, 'record.created', ?, ?, 'authenticated', 1, ?, ?, ?, ?)",
+                    (
+                        record.record_id, record.version, event, record.updated_at,
+                        self._protector.key_id, previous_digest, event_digest, event_authenticator,
+                    ),
                 )
                 self._insert_legacy_anchor(record.record_id)
                 self._db.execute("COMMIT")
