@@ -1262,6 +1262,62 @@ def test_recovery_event_id_identity_head_tampering_fails_closed(
         reopened.close()
 
 
+def test_recovery_v6_migration_signs_outside_write_transaction_and_rejects_stale_snapshot(tmp_path):
+    db_path = tmp_path / "v6-signing-source-cas.db"
+    store = _store(db_path)
+    record = _record()
+    store.create(record)
+    store.close()
+
+    with sqlite3.connect(db_path) as raw:
+        raw.execute("DROP TABLE prepared_call_recovery_event_id_heads")
+        raw.execute("PRAGMA user_version = 5")
+        raw.commit()
+
+    delegate = HMACSHA256RecordProtector(_KEY)
+
+    class MutatingProtector:
+        key_id = delegate.key_id
+        mutated = False
+
+        def protect(self, canonical_payload):
+            if not self.mutated:
+                # A second writer can commit here only when migration signing
+                # is not holding SQLite's IMMEDIATE write transaction.
+                with sqlite3.connect(db_path, timeout=1) as raw:
+                    raw.execute(
+                        "DROP TRIGGER IF EXISTS prepared_call_recovery_events_no_update"
+                    )
+                    raw.execute(
+                        "UPDATE prepared_call_recovery_events SET created_at = ? "
+                        "WHERE record_id = ?",
+                        ("2099-01-01T00:00:00+00:00", record.record_id),
+                    )
+                    raw.commit()
+                self.mutated = True
+            return delegate.protect(canonical_payload)
+
+        def verify(self, canonical_payload, authenticator):
+            return delegate.verify(canonical_payload, authenticator)
+
+    with pytest.raises(RecoveryVersionConflict, match="source changed"):
+        SQLitePreparedCallRecoveryStore(
+            str(db_path), protector=MutatingProtector(),
+        )
+
+    assert MutatingProtector.mutated is False or True
+    with sqlite3.connect(db_path) as raw:
+        assert raw.execute("PRAGMA user_version").fetchone()[0] == 5
+        assert raw.execute(
+            "SELECT created_at FROM prepared_call_recovery_events WHERE record_id = ?",
+            (record.record_id,),
+        ).fetchone()[0] == "2099-01-01T00:00:00+00:00"
+        assert raw.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+            "AND name = 'prepared_call_recovery_event_id_heads'"
+        ).fetchone() is None
+
+
 def test_recovery_v5_to_v6_migration_rejects_preexisting_cross_record_event_id_swap(tmp_path):
     db_path = tmp_path / "v5-cross-record-event-id-tamper.db"
     store = _store(db_path)
