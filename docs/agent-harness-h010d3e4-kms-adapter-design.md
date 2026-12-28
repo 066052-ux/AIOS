@@ -346,3 +346,16 @@ The implementation does not re-sign the legacy migration anchor during transitio
 Regression tests cover successful remote transitions, signer calls outside transactions, local verifier resolution outside transactions, local verification during transaction-scoped snapshot validation and final commit, and signing failure without partial state/event/head updates.
 
 **Scope boundary:** remote-signing mode for `create()` and `transition()` is now implemented, but this is not a claim that all store operations are KMS-safe. Schema migrations still use their existing local-protector path. Read APIs continue to use the configured verifier resolution behavior outside this transition-specific cache. Production KMS integration still requires a concrete host signer and a strictly local public-key verifier implementation, plus separate migration refactoring and operational key lifecycle validation.
+
+
+### 18.8 Historical-key verification during active-key rotation
+
+Remote transition now has a regression matrix for a record created under key A and transitioned under active key B:
+
+- The preflight resolver discovers and resolves every key identity referenced by the record, legacy anchor, event-chain head, event-ID identity head, and authenticated event rows before opening the read transaction.
+- The old creation event and legacy migration anchor remain authenticated under key A. The new transition event and the two advancing heads are authenticated under key B. The record payload is re-authenticated under key B.
+- The transition's read snapshot verifies the complete historical chain using the pre-resolved local A/B verifiers. The write transaction uses the already-resolved B verifier for the four prepared artifacts.
+- If any historical verifier is unavailable, the transition fails closed before asking the remote signer to create a new bundle. The event-ID reservation may remain as a gap; no record, event, or integrity-head state is changed.
+- The store's ordinary read path still requires its configured historical key resolver to retain old verification material. The local resolver used by remote transition is not a replacement for durable historical key-retention policy.
+
+This test coverage validates key identity continuity and fail-closed behavior at the application boundary. It does not implement key revocation policy, KMS key deletion recovery, cross-database key migration, or automated retirement of old public verification material.
