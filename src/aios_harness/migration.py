@@ -955,3 +955,81 @@ def build_recovery_migration_plan(
         ),
         steps=steps,
     )
+
+@dataclass(frozen=True, slots=True)
+class PreparedRecoveryMigration:
+    """Immutable, snapshot-bound input to the future atomic migration coordinator."""
+
+    snapshot: RecoveryMigrationSnapshot
+    plan: RecoveryMigrationPlan
+    bundle: PreparedRecoveryMigrationBundle
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.snapshot, RecoveryMigrationSnapshot):
+            raise TypeError("prepared migration snapshot has an invalid type")
+        if not isinstance(self.plan, RecoveryMigrationPlan):
+            raise TypeError("prepared migration plan has an invalid type")
+        if not isinstance(self.bundle, PreparedRecoveryMigrationBundle):
+            raise TypeError("prepared migration bundle has an invalid type")
+        expected = (
+            self.snapshot.database_id,
+            self.snapshot.digest,
+            self.snapshot.schema_version,
+        )
+        if (
+            self.plan.database_id,
+            self.plan.snapshot_digest,
+            self.plan.source_schema_version,
+        ) != expected:
+            raise ValueError("prepared migration plan does not match its snapshot")
+        if (
+            self.bundle.database_id != self.plan.database_id
+            or self.bundle.migration_id != self.plan.migration_id
+            or self.bundle.snapshot_digest != self.plan.snapshot_digest
+            or self.bundle.source_schema_version != self.plan.source_schema_version
+            or self.bundle.target_schema_version != self.plan.target_schema_version
+        ):
+            raise ValueError("prepared migration bundle does not match its plan")
+
+
+def prepare_recovery_migration(
+    snapshot: RecoveryMigrationSnapshot,
+    *,
+    target_schema_version: int,
+    key_id: str,
+    signer: RemotePreparedCallSigner,
+) -> PreparedRecoveryMigration:
+    """Build the canonical plan and sign its complete snapshot-derived inventory.
+
+    All remote signing occurs in this preparation function, which has no SQLite
+    connection and therefore cannot execute inside a database transaction.
+    """
+    plan = build_recovery_migration_plan(
+        snapshot, target_schema_version=target_schema_version,
+    )
+    bundle = prepare_complete_recovery_migration_bundle_from_snapshot(
+        snapshot,
+        target_schema_version=target_schema_version,
+        key_id=key_id,
+        signer=signer,
+    )
+    return PreparedRecoveryMigration(snapshot=snapshot, plan=plan, bundle=bundle)
+
+
+def verify_prepared_recovery_migration(
+    prepared: PreparedRecoveryMigration,
+    verifier: LocalPreparedCallVerifier,
+) -> None:
+    """Locally verify the exact plan and complete artifact inventory before apply."""
+    if not isinstance(prepared, PreparedRecoveryMigration):
+        raise TypeError("prepared must be a PreparedRecoveryMigration")
+    expected_plan = build_recovery_migration_plan(
+        prepared.snapshot,
+        target_schema_version=prepared.plan.target_schema_version,
+    )
+    if expected_plan != prepared.plan:
+        raise ValueError("prepared migration plan differs from canonical snapshot plan")
+    verify_complete_recovery_migration_bundle_for_snapshot(
+        prepared.bundle, prepared.snapshot, verifier,
+    )
+
