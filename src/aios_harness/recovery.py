@@ -183,21 +183,46 @@ class PreparedCallRecoveryRecord:
 
 
 class PreparedCallRecordProtector(Protocol):
-    """Host-supplied authenticated integrity boundary for recovery records."""
+    """Host-supplied authenticated integrity boundary for recovery records.
+
+    key_id is a stable, non-secret identifier for the active verification key.
+    Hosts using a key-management service should supply its immutable key version.
+    """
+
+    @property
+    def key_id(self) -> str: ...
 
     def protect(self, canonical_payload: bytes) -> bytes: ...
     def verify(self, canonical_payload: bytes, authenticator: bytes) -> bool: ...
 
 
 class HMACSHA256RecordProtector:
-    """HMAC-SHA256 protector; the host must supply and manage the secret key."""
+    """HMAC-SHA256 protector; the host must supply and manage the secret key.
+
+    If the host does not supply a key_id, a stable opaque fingerprint is derived
+    from the high-entropy key. The identifier is not key material and cannot be
+    used to authenticate data.
+    """
 
     _DOMAIN = b"AIOS-H010-D3-PREPARED-CALL-RECORD-v1\0"
+    _KEY_ID_DOMAIN = b"AIOS-H010-D3-KEY-ID-v1\0"
 
-    def __init__(self, key: bytes) -> None:
+    def __init__(self, key: bytes, *, key_id: str | None = None) -> None:
         if not isinstance(key, bytes) or len(key) < 32:
             raise RecoveryProtectionError("protector key must contain at least 32 bytes")
+        if key_id is not None and (
+            not isinstance(key_id, str) or not key_id.strip() or len(key_id) > 128
+        ):
+            raise RecoveryProtectionError(
+                "protector key_id must be a non-empty string of at most 128 characters"
+            )
         self._key = bytes(key)
+        fingerprint = hashlib.sha256(self._KEY_ID_DOMAIN + self._key).hexdigest()
+        self._key_id = key_id if key_id is not None else f"hmac-sha256:{fingerprint}"
+
+    @property
+    def key_id(self) -> str:
+        return self._key_id
 
     def protect(self, canonical_payload: bytes) -> bytes:
         if not isinstance(canonical_payload, bytes):
@@ -330,8 +355,16 @@ class SQLitePreparedCallRecoveryStore:
     ) -> None:
         if not isinstance(database, str) or not database.strip():
             raise ValueError("database must be a non-empty path")
-        if protector is None or not callable(getattr(protector, "protect", None)) or not callable(getattr(protector, "verify", None)):
-            raise RecoveryProtectionError("a host-provided record protector is required")
+        if (
+            protector is None
+            or not callable(getattr(protector, "protect", None))
+            or not callable(getattr(protector, "verify", None))
+            or not isinstance(getattr(protector, "key_id", None), str)
+            or not getattr(protector, "key_id", "").strip()
+        ):
+            raise RecoveryProtectionError(
+                "a host-provided record protector with a stable key_id is required"
+            )
         if (
             isinstance(timeout_seconds, bool)
             or not isinstance(timeout_seconds, (int, float))
