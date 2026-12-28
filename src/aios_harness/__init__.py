@@ -83,12 +83,12 @@ from .state import (
 )
 
 from .runtime import (
-    AgentHarnessRuntime, RunRequest, RuntimeIdentityError, RuntimePolicy,
+    AgentHarnessRuntime, RunRequest, RunResult, RuntimeIdentityError, RuntimePolicy,
     RuntimePolicyError, RuntimePreflight,
 )
 
 __all__ = [
-    "AgentHarnessRuntime", "RunRequest", "RuntimeIdentityError", "RuntimePolicy",
+    "AgentHarnessRuntime", "RunRequest", "RunResult", "RuntimeIdentityError", "RuntimePolicy",
     "RuntimePolicyError", "RuntimePreflight",
     "FinishReason", "MessageRole", "ModelBudgetExceeded", "ModelGateway",
     "ModelGatewayError", "ModelGatewayResult", "ModelMessage", "ModelNotRegistered",
