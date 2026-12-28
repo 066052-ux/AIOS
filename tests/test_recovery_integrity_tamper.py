@@ -3427,14 +3427,24 @@ def test_migration_sequence_uses_caller_resolved_historical_verifiers(tmp_path):
             signer=Signer(),
             verifiers=((protector.key_id, protector),),
         )
-        typed_v3_v4 = sequence.steps[1]
-        substituted = replace(
-            typed_v3_v4,
+        typed_v3_v4 = replace(
+            sequence.steps[1],
             legacy_anchor_verifiers=((protector.key_id, RejectingVerifier()),),
+        )
+        typed_v4_v5 = replace(
+            sequence.steps[2],
+            verifiers=((protector.key_id, RejectingVerifier()),),
+        )
+        typed_v5_v6 = replace(
+            sequence.steps[3],
+            verifiers=((protector.key_id, RejectingVerifier()),),
         )
         altered_sequence = replace(
             sequence,
-            steps=(sequence.steps[0], substituted, *sequence.steps[2:]),
+            steps=(
+                sequence.steps[0], typed_v3_v4, typed_v4_v5,
+                typed_v5_v6, *sequence.steps[4:],
+            ),
         )
         # The sequence's caller-resolved key inventory is authoritative;
         # embedded verifier objects are not trusted at apply time.
