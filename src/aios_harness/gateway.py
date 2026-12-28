@@ -102,6 +102,8 @@ class ToolSpec:
 @dataclass(frozen=True)
 class ToolRequest:
     task_id: str
+    plan_id: str
+    plan_version: int
     step_id: str
     actor_ref: str
     scope: str
@@ -115,12 +117,14 @@ class ToolRequest:
 
     def __post_init__(self) -> None:
         for name in (
-            "task_id", "step_id", "actor_ref", "scope", "tool_name",
+            "task_id", "plan_id", "step_id", "actor_ref", "scope", "tool_name",
             "tool_version", "action", "resource_ref",
         ):
             value = getattr(self, name)
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(f"{name} must be a non-empty string")
+        if isinstance(self.plan_version, bool) or not isinstance(self.plan_version, int) or self.plan_version < 1:
+            raise ValueError("plan_version must be a positive integer")
         if not isinstance(self.arguments, Mapping):
             raise ValueError("arguments must be an object")
         object.__setattr__(self, "arguments", dict(self.arguments))
@@ -133,6 +137,8 @@ class ToolRequest:
 @dataclass(frozen=True)
 class PermissionRequest:
     task_id: str
+    plan_id: str
+    plan_version: int
     step_id: str
     actor_ref: str
     scope: str
@@ -150,6 +156,8 @@ class PermissionDecision:
     effect: PermissionEffect
     reason_code: str
     request_digest: str
+    plan_id: str
+    plan_version: int
     actor_ref: str
     scope: str
     tool_name: str
@@ -159,11 +167,13 @@ class PermissionDecision:
     def __post_init__(self) -> None:
         for name in (
             "decision_ref", "reason_code", "request_digest", "actor_ref",
-            "scope", "tool_name", "action", "resource_ref",
+            "scope", "tool_name", "action", "resource_ref", "plan_id",
         ):
             value = getattr(self, name)
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(f"{name} must be a non-empty string")
+        if isinstance(self.plan_version, bool) or not isinstance(self.plan_version, int) or self.plan_version < 1:
+            raise ValueError("plan_version must be a positive integer")
         if not isinstance(self.effect, PermissionEffect):
             raise ValueError("effect must be a PermissionEffect")
 
@@ -360,6 +370,8 @@ class ToolGateway:
 
         permission_request = PermissionRequest(
             task_id=request.task_id,
+            plan_id=request.plan_id,
+            plan_version=request.plan_version,
             step_id=request.step_id,
             actor_ref=request.actor_ref,
             scope=request.scope,
@@ -467,12 +479,12 @@ class ToolGateway:
         if not isinstance(decision, PermissionDecision):
             raise PermissionDecisionInvalid("permission evaluator returned an invalid decision")
         expected = (
-            request.actor_ref, request.scope, request.tool_name, request.action,
-            request.resource_ref, request.arguments_digest,
+            request.plan_id, request.plan_version, request.actor_ref, request.scope,
+            request.tool_name, request.action, request.resource_ref, request.arguments_digest,
         )
         actual = (
-            decision.actor_ref, decision.scope, decision.tool_name, decision.action,
-            decision.resource_ref, decision.request_digest,
+            decision.plan_id, decision.plan_version, decision.actor_ref, decision.scope,
+            decision.tool_name, decision.action, decision.resource_ref, decision.request_digest,
         )
         if actual != expected:
             raise PermissionDecisionInvalid("permission decision does not bind to this exact request")
