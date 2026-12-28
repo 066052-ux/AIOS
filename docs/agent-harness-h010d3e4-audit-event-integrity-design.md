@@ -1,6 +1,6 @@
 # Recovery Audit Event Integrity Design
 
-Status: partially implemented; canonical helpers, schema v2 metadata, stable protector key identity, and schema v3 legacy-prefix anchors are implemented; authenticated event persistence and chain verification are not yet implemented  
+Status: partially implemented; canonical helpers, schema v2 metadata, stable protector key identity, schema v3 legacy-prefix anchors, and schema v4 authenticated baseline chain-head storage are implemented; authenticated post-anchor event persistence and full chain verification are not yet implemented  
 Target: AIOS Agent Harness H010-D3 recovery store  
 Branch: `feat/aios-agent-harness-h010d3e4-fault-matrix`
 
@@ -184,10 +184,10 @@ Each test must assert `RecoveryIntegrityError`, no returned partial audit histor
 3. Define a stable host-protector key identity contract. Implemented: `key_id` is required by the protector protocol; the built-in HMAC protector accepts a host key-version ID or derives a stable opaque fingerprint from the key bytes.
 4. Implement schema v3 migration anchors. Implemented: each existing record's structurally valid event prefix is checked for contiguous versions, valid object JSON, timezone-aware timestamps, and count agreement with the authenticated recovery-record version. A deterministic digest is HMAC-authenticated with the current protector and stored with the key ID and prefix boundary. Malformed or inconsistent history aborts the migration transaction. The anchor explicitly captures the history as observed at migration; it does not prove pre-migration authenticity.
 5. Implemented: `get()`, `transition()`, and `list_events()` authenticate the migration anchor and recompute its exact legacy prefix digest before proceeding. This detects mutation, deletion, or reordering inside the anchored prefix. It does not authenticate events appended after the anchor.
-6. Add authenticated chain-head storage and verification for post-anchor events.
-6. Integrate create/transition/list_events in one transaction boundary.
-7. Add tamper, truncation, migration, multiprocess, and crash tests.
-8. Update acceptance documentation only after exact-head CI passes.
+6. Implemented in schema v4: persist an authenticated chain-head baseline matching the v3 legacy anchor, verify its authenticator and anchor binding on reads/transitions, and fail closed if the baseline is modified or missing. This is scaffolding only; it does not yet advance the head for post-anchor events.
+7. Integrate authenticated post-anchor event append and chain-head advancement with create/transition/list_events in one transaction boundary.
+8. Add full-chain tamper, truncation, migration, multiprocess, and crash tests.
+9. Update acceptance documentation only after exact-head CI passes.
 
 Do not combine schema migration, chain format, and all write-path changes in one unreviewable patch. Each stage should have a focused commit and exact PR-head CI evidence.
 
@@ -201,3 +201,12 @@ The feature may be described as **authenticated audit-event integrity from the m
 Schema version 3 adds `prepared_call_recovery_legacy_anchors` with the prefix event boundary, deterministic SHA-256 prefix digest, protector key ID, protocol version, anchor timestamp, and HMAC authenticator. Migration validates every existing recovery record and its ordered event prefix before writing any anchor. The migration runs under `BEGIN IMMEDIATE` and updates `PRAGMA user_version` in the same transaction. Freshly created records receive a baseline anchor in the same transaction as their initial recovery row and create event.
 
 This phase verifies the migration anchor and its prefix on each record read, transition, and event-list request. It detects modifications to the anchored prefix after migration. It does not authenticate post-anchor transition events and does not establish a chain head; event rows remain `legacy_unverified`. These limitations are deliberate until chain verification and write-path integration are complete.
+
+
+## Schema v4 baseline chain-head scaffolding
+
+Schema v4 adds `prepared_call_recovery_event_chain_heads`, one authenticated baseline row per recovery record. During migration, each baseline is derived from the already authenticated v3 legacy-prefix anchor: the last event ID, last record version, prefix digest, key ID, protocol version, and HMAC authenticator are persisted together. The migration runs under `BEGIN IMMEDIATE`; a missing, invalid, or key-incompatible legacy anchor aborts the migration.
+
+Fresh record creation writes its legacy-prefix anchor and baseline chain-head row in the same SQLite transaction as the initial recovery record and create event. Current read, transition, and event-list paths verify that the baseline head authenticates and exactly matches the migration anchor.
+
+This is deliberately an intermediate phase. The baseline head is not yet advanced when post-anchor transition events are appended, and post-anchor event rows remain unsigned. Therefore schema v4 does **not** yet detect post-anchor event tampering or tail truncation. Full event signing, chain-head advancement, and end-to-end chain verification remain pending.
