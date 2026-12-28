@@ -1511,6 +1511,54 @@ def test_e4_restart_discards_h003_and_marks_claim_unknown_when_checkpoint_read_f
     assert adapter.calls == []
 
 
+def test_e4_approval_creation_failure_aborts_durable_record_and_discards_h003(tmp_path):
+    case = make_case(tmp_path)
+    runtime, approval, adapter, policy, recovery, _, request, _, _, _ = case
+    pending_before = dict(runtime._pending)
+    coordinator = runtime.recovery_coordinator
+    original_prepare = runtime.tool_gateway.prepare
+    original_create_record = coordinator.create_record
+    original_discard = runtime.tool_gateway.discard_prepared
+    captured = {}
+    discarded = []
+
+    def capture_prepare(tool_request):
+        prepared = original_prepare(tool_request)
+        captured["prepared_ref"] = prepared.prepared_call_ref
+        return prepared
+
+    def capture_create_record(**kwargs):
+        record = original_create_record(**kwargs)
+        captured["record_id"] = record.record_id
+        return record
+
+    def capture_discard(prepared_ref):
+        result = original_discard(prepared_ref)
+        discarded.append((prepared_ref, result))
+        return result
+
+    def fail_create_request(*args, **kwargs):
+        raise RuntimeError("injected H004 approval request creation failure")
+
+    runtime.tool_gateway.prepare = capture_prepare
+    coordinator.create_record = capture_create_record
+    runtime.tool_gateway.discard_prepared = capture_discard
+    approval.create_request = fail_create_request
+    approval_events_before = approval._store.list_events()
+
+    with pytest.raises(RuntimeError, match="H004 approval request creation failure"):
+        runtime.prepare(replace(request, run_id="run:approval-creation-failure"))
+
+    durable = recovery.get(captured["record_id"])
+    assert durable.state is PreparedCallState.ABORTED
+    assert durable.reason_code == "prepare_approval_binding_failed"
+    assert approval._store.list_events() == approval_events_before
+    assert discarded == [(captured["prepared_ref"], True)]
+    assert runtime._pending == pending_before
+    assert adapter.calls == []
+    assert policy.calls == 1
+
+
 def test_e4_approval_binding_failure_aborts_durable_record_and_discards_h003(tmp_path):
     case = make_case(tmp_path)
     runtime, approval, adapter, policy, recovery, _, request, _, _, _ = case
