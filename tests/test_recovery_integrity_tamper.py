@@ -271,7 +271,7 @@ def test_recovery_fresh_database_uses_v4_event_chain_head_schema(tmp_path):
         record = _record()
         store.create(record)
         with sqlite3.connect(db_path) as raw:
-            assert raw.execute("PRAGMA user_version").fetchone()[0] == 3
+            assert raw.execute("PRAGMA user_version").fetchone()[0] == 4
             status = raw.execute(
                 "SELECT integrity_status, protocol_version, key_id, previous_digest, "
                 "event_digest, authenticator FROM prepared_call_recovery_events "
