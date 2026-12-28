@@ -699,7 +699,8 @@ class SQLitePreparedCallRecoveryStore:
 
     def _validate_schema_v5(self) -> None:
         columns = {row["name"] for row in self._db.execute("PRAGMA table_info(prepared_call_recovery)").fetchall()}
-        if "key_id" not in columns or self._db.execute("PRAGMA user_version").fetchone()[0] != 5:
+        version = self._db.execute("PRAGMA user_version").fetchone()[0]
+        if "key_id" not in columns or version not in {5, 6}:
             raise RecoveryIntegrityError("recovery record key identity schema is inconsistent")
 
     def _migrate_v6(self) -> None:
