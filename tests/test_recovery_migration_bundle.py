@@ -19,6 +19,8 @@ from aios_harness.migration import (
     verify_prepared_recovery_migration_bundle_for_snapshot,
     prepare_complete_recovery_migration_bundle_from_snapshot,
     verify_complete_recovery_migration_bundle_for_snapshot,
+    build_recovery_migration_plan,
+    RecoveryMigrationPlan,
 )
 
 
@@ -563,4 +565,83 @@ def test_complete_inventory_rejects_malformed_snapshot_metadata(mutate, message)
         prepare_complete_recovery_migration_bundle_from_snapshot(
             forged_snapshot, target_schema_version=7,
             key_id=signer.key_id, signer=signer,
+        )
+
+
+
+@pytest.mark.parametrize(
+    ("source", "target", "expected_steps"),
+    [
+        (1, 7, [
+            "schema-v2-authentication-metadata",
+            "schema-v3-legacy-prefix-anchors",
+            "schema-v4-authenticated-event-chain",
+            "schema-v5-key-identity-and-resolution",
+            "schema-v6-event-identity-head",
+            "schema-v7-monotonic-event-id-allocator",
+        ]),
+        (4, 6, [
+            "schema-v5-key-identity-and-resolution",
+            "schema-v6-event-identity-head",
+        ]),
+        (6, 7, ["schema-v7-monotonic-event-id-allocator"]),
+    ],
+)
+def test_migration_plan_is_deterministic_and_contains_each_adjacent_transition(
+    source, target, expected_steps,
+):
+    connection = _snapshot_connection()
+    connection.execute(f"PRAGMA user_version = {source}")
+    connection.commit()
+    snapshot = capture_recovery_migration_snapshot(
+        connection, database_id=f"db:plan:{source}",
+    )
+
+    plan = build_recovery_migration_plan(
+        snapshot, target_schema_version=target,
+    )
+    repeated = build_recovery_migration_plan(
+        snapshot, target_schema_version=target,
+    )
+
+    assert plan == repeated
+    assert plan.migration_id
+    assert [step.step_id for step in plan.steps] == expected_steps
+    assert plan.steps[0].source_schema_version == source
+    assert plan.steps[-1].target_schema_version == target
+    assert plan.snapshot_digest == snapshot.digest
+
+
+def test_migration_plan_rejects_unsupported_or_non_forward_targets():
+    connection = _snapshot_connection()
+    snapshot = capture_recovery_migration_snapshot(connection, database_id="db:plan:invalid")
+
+    with pytest.raises(ValueError, match="target schema version"):
+        build_recovery_migration_plan(snapshot, target_schema_version=6)
+    with pytest.raises(ValueError, match="target schema version"):
+        build_recovery_migration_plan(snapshot, target_schema_version=8)
+
+    connection.execute("PRAGMA user_version = 0")
+    connection.commit()
+    version_zero = capture_recovery_migration_snapshot(
+        connection, database_id="db:plan:v0",
+    )
+    with pytest.raises(ValueError, match="source schema version"):
+        build_recovery_migration_plan(version_zero, target_schema_version=7)
+
+
+def test_migration_plan_rejects_non_contiguous_steps():
+    connection = _snapshot_connection()
+    snapshot = capture_recovery_migration_snapshot(connection, database_id="db:plan:tamper")
+    plan = build_recovery_migration_plan(snapshot, target_schema_version=7)
+    malformed = replace(plan, steps=plan.steps[1:])
+
+    with pytest.raises(ValueError, match="every adjacent"):
+        RecoveryMigrationPlan(
+            database_id=malformed.database_id,
+            snapshot_digest=malformed.snapshot_digest,
+            source_schema_version=malformed.source_schema_version,
+            target_schema_version=malformed.target_schema_version,
+            migration_id=malformed.migration_id,
+            steps=malformed.steps,
         )
