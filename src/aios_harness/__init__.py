@@ -172,6 +172,7 @@ from .migration import (
     prepare_recovery_migration_bundle,
     prepare_recovery_migration_bundle_from_snapshot,
     verify_prepared_recovery_migration_bundle,
+    verify_prepared_recovery_migration_bundle_for_snapshot,
 )
 
 __all__ += [
@@ -184,4 +185,5 @@ __all__ += [
     "prepare_recovery_migration_bundle",
     "prepare_recovery_migration_bundle_from_snapshot",
     "verify_prepared_recovery_migration_bundle",
+    "verify_prepared_recovery_migration_bundle_for_snapshot",
 ]
