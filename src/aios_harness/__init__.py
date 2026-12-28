@@ -89,6 +89,8 @@ from .runtime import (
 )
 
 __all__ = [
+    "ApprovalGatedToolRuntime", "ToolRunRequest", "ToolRunResult",
+    "ToolRuntimeError", "ToolRuntimeIdentityError", "ToolRuntimePolicyError",
     "AgentHarnessRuntime", "RunRequest", "RunResult", "RuntimeIdentityError", "RuntimePolicy",
     "RuntimePolicyError", "RuntimePreflight",
     "FinishReason", "MessageRole", "ModelBudgetExceeded", "ModelGateway",
@@ -117,3 +119,8 @@ __all__ = [
     "StateTransitionError", "StateVersionConflict", "StepRecord",
     "StepState", "transition_run", "transition_step",
 ]
+
+from .tool_runtime import (
+    ApprovalGatedToolRuntime, ToolRunRequest, ToolRunResult,
+    ToolRuntimeError, ToolRuntimeIdentityError, ToolRuntimePolicyError,
+)
