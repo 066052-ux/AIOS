@@ -317,3 +317,14 @@ When configured with all three values — `signer`, `signing_key_id`, and `local
 The regression suite `tests/test_recovery_remote_signing.py` instruments signer, resolver, and verifier calls. It checks that all signer calls and the one resolver call occur outside the write transaction, all five verifier calls occur inside it, and signing/verification failures leave no partial record or event/head rows. It also checks that a duplicate create consumes a fresh reservation and does not reuse the first bundle.
 
 **Scope boundary:** this does not complete Gate 1. The existing `transition()` path still uses the legacy protector and invokes record/anchor/chain verification through the store's resolver while its SQLite transaction is open. Schema migrations also retain their existing local-protector behavior. Do not configure a remote-capable resolver for those paths and do not claim remote-KMS safety for transition, migration, or the store as a whole. Those paths require their own prepare/resolve-before-transaction and local-verify/CAS refactors, including careful handling of changing record and chain-head snapshots.
+
+
+### 18.6 Verifier-only reopen mode and read-only verification contract
+
+The store constructor now permits a verifier-only configuration: provide `signing_key_id` and `local_verifier_resolver`, while omitting `signer`. This allows a process that has public verification material but no signing/KMS permission to reopen and verify records created by that key. Remote creation still requires all three configuration values. If no signer is configured, `create()` continues to use the legacy local protector path.
+
+The event and chain-head verification helpers now consume the `PreparedCallRecordVerifier.verify()` interface directly; they no longer require a verifier to expose `protect()`. This preserves the intended separation between signing authority and read-only verification authority.
+
+Regression coverage includes closing a remotely signed store and reopening it with only a local verifier, with all five historical authentication checks resolving outside a write transaction.
+
+**Remaining boundary:** `transition()` is not yet Gate 1-safe. Its current verification calls still resolve historical verifiers from within the SQLite write transaction, and its record/event/head signing remains on the legacy protector path. The local resolver contract forbids network access, but the stricter prepare/resolve-before-transaction requirement has not yet been applied to transitions. Migration signing also remains unchanged.
