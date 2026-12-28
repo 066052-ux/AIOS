@@ -83,6 +83,7 @@ on:
       - feat/aios-agent-harness-h004-approval-service-v1b
       - feat/aios-agent-harness-h005-context-kee-adapter-v1
       - feat/aios-agent-harness-h006-evaluator-recovery-v1b
+      - feat/aios-agent-harness-h006-evaluator-recovery-v1
   pull_request:
     branches:
       - perf/kee-m052-f7e-d-index-replay-retention-v1
