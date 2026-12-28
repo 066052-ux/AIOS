@@ -84,6 +84,7 @@ def make_context():
         domain="economics",
         content="A provisional finding is available.",
         epistemic_status=EvidenceStatus.PROVISIONAL,
+        source_refs=(),
         token_count=4,
         sensitivity=DataSensitivity.INTERNAL,
     )
