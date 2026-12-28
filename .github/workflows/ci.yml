@@ -86,6 +86,7 @@ on:
       - feat/aios-agent-harness-h007-operational-controls-v1
       - feat/aios-agent-harness-h008-persistence-runtime-v1
       - feat/aios-agent-harness-h009-model-provider-gateway-v1
+      - feat/aios-agent-harness-h010-runtime-orchestrator-v1
   pull_request:
     branches:
       - perf/kee-m052-f7e-d-index-replay-retention-v1
@@ -151,6 +152,7 @@ on:
       - feat/aios-agent-harness-h007-operational-controls-v1
       - feat/aios-agent-harness-h008-persistence-runtime-v1
       - feat/aios-agent-harness-h009-model-provider-gateway-v1
+      - feat/aios-agent-harness-h010-runtime-orchestrator-v1
 
 jobs:
   test:
