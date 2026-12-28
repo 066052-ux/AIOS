@@ -616,3 +616,12 @@ For a legacy-unverified prefix, the baseline uses the migration-time legacy-pref
 **Schema-v3 key identity constraint:** the current v3 legacy-anchor table has a single `key_id`, while v5 derives the parent record key identity from that anchor. Until the schema stores distinct `record_key_id` and `anchor_signing_key_id` fields, v2→v3 preparation now requires `signing_key_id == legacy_record_key_id`. This deliberately rejects a migration that would otherwise create a database whose parent record authenticator cannot be verified from persisted key metadata. Supporting distinct keys requires a separately versioned schema change; it must not be inferred from a signer or silently substituted.
 
 The v4→v5 workflow is an adjacent migration primitive. It does not constitute a unified v1→v7 transaction coordinator.
+#### 18.35 Typed v5→v6 event identity-head preparation and atomic apply
+
+`prepare_recovery_migration_v5_to_v6` accepts only a schema-v5 logical snapshot and an explicit, exact-key-ID verifier inventory. It revalidates every parent record, v3 legacy anchor, v4 authenticated event-chain head, and every authenticated event signature before deriving event identity material. The identity digest binds each ordered event's ID, record version, type, payload JSON, creation time, and event digest; the resulting per-record head additionally binds event count, last event ID, record identity, protocol version, and signing key ID.
+
+The complete typed head inventory and verifier key-ID inventory are included in a signed manifest bound to the database identity, migration ID, and source snapshot digest. `verify_prepared_recovery_migration_v5_to_v6` independently reconstructs the expected event identity material and rejects missing, extra, reordered, or altered heads. `apply_recovery_migration_v5_to_v6` owns one `BEGIN IMMEDIATE` transaction, checks the logical snapshot CAS, verifies the prepared artifacts locally, creates the v6 identity-head table, writes every head, and updates `user_version` to 6 in the same commit.
+
+Signing is performed during preparation, outside the SQLite write transaction. The apply phase performs local verification only. The identity head detects event-ID mapping changes relative to its authenticated digest; it does not independently prevent full-database rollback without an external trusted anchor.
+
+This is an adjacent v5→v6 migration primitive, not a unified v1→v7 migration coordinator.
