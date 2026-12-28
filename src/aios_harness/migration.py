@@ -728,7 +728,18 @@ def prepare_complete_recovery_migration_bundle_from_snapshot(
         target_schema_version=target_schema_version,
         key_id=key_id,
         signer=signer,
-        payloads=(\n            *_snapshot_derived_migration_payloads(snapshot),\n            (snapshot.database_id, "snapshot:migration:plan", _canonical_recovery_migration_plan(\n                build_recovery_migration_plan(snapshot, target_schema_version=target_schema_version)\n            )),\n        ),
+        payloads=(
+            *_snapshot_derived_migration_payloads(snapshot),
+            (
+                snapshot.database_id,
+                "snapshot:migration:plan",
+                _canonical_recovery_migration_plan(
+                    build_recovery_migration_plan(
+                        snapshot, target_schema_version=target_schema_version
+                    )
+                ),
+            ),
+        ),
     )
 
 
@@ -744,7 +755,18 @@ def verify_complete_recovery_migration_bundle_for_snapshot(
     expected = {
         (record_id, purpose): payload
         for record_id, purpose, payload
-        in (\n            *_snapshot_derived_migration_payloads(snapshot),\n            (snapshot.database_id, "snapshot:migration:plan", _canonical_recovery_migration_plan(\n                build_recovery_migration_plan(snapshot, target_schema_version=bundle.target_schema_version)\n            )),\n        )
+        in (
+            *_snapshot_derived_migration_payloads(snapshot),
+            (
+                snapshot.database_id,
+                "snapshot:migration:plan",
+                _canonical_recovery_migration_plan(
+                    build_recovery_migration_plan(
+                        snapshot, target_schema_version=bundle.target_schema_version
+                    )
+                ),
+            ),
+        )
     }
     actual: dict[tuple[str, str], bytes] = {}
     for artifact in bundle.artifacts:
