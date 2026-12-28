@@ -259,3 +259,17 @@ The allocator now rejects a high-water mark at or above the signed SQLite INTEGE
 Validation: exact PR head `26561828c3c4f9f0e87fdaa87e6e50d5b9a5a9f1` passed GitHub Actions Run `52329306962` with **1,195 tests passed** in 53.71 seconds. The workflow checked out PR merge commit `63df25bbc08019ef862963b4ac122b5bee7a59a5`, which contains that exact PR head. The additional test `test_recovery_event_id_allocator_exhaustion_fails_without_overflow` verifies the exhaustion error and unchanged high-water state.
 
 This validation covers the local Schema v7 allocator and its exhaustion boundary only. It does not establish that remote signing or remote verification is safe inside the current store; Gate 1's prepare/sign/local-verify/CAS refactor remains outstanding.
+
+## 18. Gate 1 contract foundation (not yet wired into the store)
+
+The branch now defines `src/aios_harness/authentication.py` with distinct contracts:
+
+- `RemotePreparedCallSigner.sign(key_id, canonical_payload)` represents host-managed signing that may perform network/KMS I/O.
+- `LocalPreparedCallVerifier.verify(canonical_payload, authenticator)` represents deterministic verification using locally available public material.
+- `LocalPreparedCallVerifierResolver.resolve_local(key_id)` explicitly represents no-network verifier resolution.
+- `PreparedAuthenticationArtifact` is an immutable purpose/key/payload/authenticator tuple.
+- `PreparedAuthenticationBundle` binds a record ID, expected record version, reserved event ID, one key identity, and unique immutable authentication artifacts.
+
+The bundle validates its structural invariants but does not itself authorize persistence. The SQLite transaction must still re-read the snapshot, enforce CAS conditions, and locally verify every artifact before committing.
+
+Initial tests cover immutable bundles, invalid event reservations, key-identity mismatch, duplicate artifact purposes, and empty authentication material. These contracts are a preparatory API foundation only: the existing `SQLitePreparedCallRecoveryStore` has not yet been rewired to consume them, and its current protector/resolver paths remain transaction-unsafe for remote KMS use. Do not configure a remote signer or remote verifier against the existing store.
