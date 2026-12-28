@@ -331,6 +331,12 @@ class ApprovalGatedToolRuntime:
         if authorize_restart(request) is not True:
             raise ToolRuntimePolicyError("current host policy denied restart continuation")
 
+        durable_before = self.recovery_coordinator.recovery_store.get(recovery_record_id)
+        if durable_before.run_id != request.run_id or durable_before.state not in {
+            PreparedCallState.AWAITING_APPROVAL, PreparedCallState.APPROVED,
+        }:
+            raise ToolRuntimePolicyError("recovery record is not an eligible unclaimed restart candidate")
+
         reconciler = RestartRecoveryReconciler(
             recovery_store=self.recovery_coordinator.recovery_store,
             approval_service=self.approval_service,
@@ -371,7 +377,8 @@ class ApprovalGatedToolRuntime:
             )
             raise ToolRuntimePolicyError("checkpoint unavailable after durable claim; execution was not attempted")
         checkpoint_steps = [item for item in checkpoint.steps if item.step_id == request.step_id]
-        if len(checkpoint_steps) != 1 or checkpoint.run.task_id != task.task_id or checkpoint.plan.plan_id != plan.plan_id:
+        if (len(checkpoint_steps) != 1 or checkpoint.run.task_id != task.task_id
+            or checkpoint.plan != plan or checkpoint.run.run_id != request.run_id):
             self.tool_gateway.discard_prepared(restored.prepared.prepared_call_ref)
             self.recovery_coordinator.recovery_store.transition(
                 recovery_record_id, expected_version=claimed.version,
