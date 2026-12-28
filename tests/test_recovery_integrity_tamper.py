@@ -35,6 +35,7 @@ from aios_harness.recovery import (
     _legacy_prefix_digest,
     _verify_audit_event_authenticator,
     _verify_event_chain_head_authenticator,
+    _apply_recovery_schema_v5,
     SQLitePreparedCallRecoveryStore,
 )
 
@@ -1317,6 +1318,66 @@ def test_recovery_v6_migration_signs_outside_write_transaction_and_rejects_stale
             "SELECT 1 FROM sqlite_master WHERE type = 'table' "
             "AND name = 'prepared_call_recovery_event_id_heads'"
         ).fetchone() is None
+
+
+def test_recovery_v5_apply_primitive_preserves_caller_transaction_and_rolls_back():
+    connection = sqlite3.connect(":memory:")
+    connection.row_factory = sqlite3.Row
+    connection.execute(
+        "CREATE TABLE prepared_call_recovery (record_id TEXT PRIMARY KEY)"
+    )
+    connection.execute(
+        "INSERT INTO prepared_call_recovery (record_id) VALUES (?)",
+        ("record:primitive",),
+    )
+    connection.commit()
+
+    connection.execute("BEGIN IMMEDIATE")
+    _apply_recovery_schema_v5(
+        connection, (("record:primitive", "key:v4-anchor"),),
+    )
+
+    assert connection.in_transaction
+    assert connection.execute("PRAGMA user_version").fetchone()[0] == 5
+    assert connection.execute(
+        "SELECT key_id FROM prepared_call_recovery WHERE record_id = ?",
+        ("record:primitive",),
+    ).fetchone()["key_id"] == "key:v4-anchor"
+
+    connection.execute("ROLLBACK")
+    columns = {
+        row["name"] for row in connection.execute(
+            "PRAGMA table_info(prepared_call_recovery)"
+        ).fetchall()
+    }
+    assert "key_id" not in columns
+    assert connection.execute("PRAGMA user_version").fetchone()[0] == 0
+    connection.close()
+
+
+def test_recovery_v5_apply_primitive_preserves_matching_existing_key_identity():
+    connection = sqlite3.connect(":memory:")
+    connection.row_factory = sqlite3.Row
+    connection.execute(
+        "CREATE TABLE prepared_call_recovery (record_id TEXT PRIMARY KEY, key_id TEXT)"
+    )
+    connection.execute(
+        "INSERT INTO prepared_call_recovery (record_id, key_id) VALUES (?, ?)",
+        ("record:existing", "key:historical"),
+    )
+    connection.commit()
+
+    connection.execute("BEGIN IMMEDIATE")
+    _apply_recovery_schema_v5(
+        connection, (("record:existing", "key:historical"),),
+    )
+    assert connection.in_transaction
+    assert connection.execute(
+        "SELECT key_id FROM prepared_call_recovery WHERE record_id = ?",
+        ("record:existing",),
+    ).fetchone()["key_id"] == "key:historical"
+    connection.execute("ROLLBACK")
+    connection.close()
 
 
 def test_recovery_v5_to_v6_migration_rejects_preexisting_cross_record_event_id_swap(tmp_path):
