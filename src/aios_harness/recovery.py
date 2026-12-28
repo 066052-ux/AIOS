@@ -844,10 +844,10 @@ class SQLitePreparedCallRecoveryStore:
                 if self._db.in_transaction:
                     self._db.execute("ROLLBACK")
                 raise
-            except sqlite3.Error as exc:
+            except sqlite3.Error:
                 if self._db.in_transaction:
                     self._db.execute("ROLLBACK")
-                raise RecoveryStoreError("unable to reserve recovery event ID") from exc
+                raise
             except Exception:
                 if self._db.in_transaction:
                     self._db.execute("ROLLBACK")
@@ -1529,7 +1529,10 @@ class SQLitePreparedCallRecoveryStore:
             or record.state is not PreparedCallState.PREPARED
         ):
             raise ValueError("create requires a version-1 PREPARED recovery record")
-        event_id = self._reserve_event_id()
+        try:
+            event_id = self._reserve_event_id()
+        except sqlite3.Error as exc:
+            raise RecoveryStoreError("unable to create recovery record") from exc
         raw = _canonical(record).decode("utf-8")
         mac = self._protector.protect(raw.encode("utf-8"))
         if not isinstance(mac, bytes) or not mac:
@@ -1617,7 +1620,10 @@ class SQLitePreparedCallRecoveryStore:
         if adapter_idempotency_ref is not None:
             _required(adapter_idempotency_ref, "adapter_idempotency_ref")
         now = datetime.now(timezone.utc).isoformat()
-        event_id = self._reserve_event_id()
+        try:
+            event_id = self._reserve_event_id()
+        except sqlite3.Error as exc:
+            raise RecoveryStoreError("transactional recovery transition failed") from exc
         with self._lock:
             try:
                 self._db.execute("BEGIN IMMEDIATE")
