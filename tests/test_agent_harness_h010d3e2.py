@@ -28,7 +28,7 @@ from aios_harness.reconciliation import (
     RestartBindingError, RestartRecoveryClass, RestartRecoveryReconciler,
 )
 from aios_harness.state import RunState, StepState, transition_run, transition_step
-from aios_harness.tool_runtime import ApprovalGatedToolRuntime, ToolRunRequest
+from aios_harness.tool_runtime import ApprovalGatedToolRuntime, ToolRunRequest, ToolRuntimePolicyError
 
 
 class Policy:
@@ -802,3 +802,30 @@ def test_e3_two_restart_workers_race_and_only_one_invokes_adapter(tmp_path):
     assert recovery.get(pending.recovery_record_id).state is PreparedCallState.SUCCEEDED
     assert approval.get(pending.approval_ref).status is ApprovalStatus.CONSUMED
     assert policy.calls == 1
+
+
+
+def test_e3_restart_rejects_checkpoint_step_outside_approval_wait_states(tmp_path):
+    case = make_case(tmp_path)
+    runtime, approval, adapter, _, recovery, checkpoints, request, pending, record, _ = case
+    approval.approve(pending.approval_ref, approver_ref="approver:1")
+    checkpoint = checkpoints.load(request.run_id)
+    invalid_step = replace(checkpoint.steps[0], state=StepState.SUCCEEDED)
+    checkpoints.save(
+        replace(
+            checkpoint, steps=(invalid_step,),
+            checkpoint_version=checkpoint.checkpoint_version + 1,
+        ),
+        expected_version=checkpoint.checkpoint_version,
+    )
+
+    with pytest.raises(ToolRuntimePolicyError, match="step is not in an approval-waiting or ready state"):
+        runtime.resume_approved(
+            request, recovery_record_id=pending.recovery_record_id,
+            tool_spec_digest=record.tool_spec_digest, policy_version="policy:e2:v1",
+            authorize_restart=lambda submitted: True,
+        )
+
+    assert recovery.get(pending.recovery_record_id).state is PreparedCallState.UNKNOWN
+    assert approval.get(pending.approval_ref).status is ApprovalStatus.APPROVED
+    assert adapter.calls == []
