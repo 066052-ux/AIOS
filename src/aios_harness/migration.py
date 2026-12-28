@@ -2044,3 +2044,184 @@ def apply_recovery_migration_v3_to_v4(
         if connection.in_transaction:
             connection.execute("ROLLBACK")
         raise
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedRecoveryV4ToV5:
+    """Snapshot-bound v4→v5 record-key identity migration."""
+
+    migration: PreparedRecoveryMigration
+    verifiers: tuple[tuple[str, LocalPreparedCallVerifier], ...]
+    record_key_ids: tuple[tuple[str, str], ...]
+    manifest_payload: bytes
+    manifest_authenticator: bytes
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.migration, PreparedRecoveryMigration):
+            raise TypeError("migration must be a PreparedRecoveryMigration")
+        if not isinstance(self.verifiers, tuple):
+            raise ValueError("verifiers must be a tuple")
+        verifier_ids = [item[0] for item in self.verifiers]
+        if verifier_ids != sorted(verifier_ids) or len(verifier_ids) != len(set(verifier_ids)):
+            raise ValueError("verifiers must be unique and sorted by key_id")
+        if not isinstance(self.record_key_ids, tuple):
+            raise ValueError("record_key_ids must be a tuple")
+        record_ids = [item[0] for item in self.record_key_ids]
+        if record_ids != sorted(record_ids) or len(record_ids) != len(set(record_ids)):
+            raise ValueError("record key identities must be unique and sorted by record_id")
+        if any(
+            not isinstance(record_id, str) or not record_id
+            or not isinstance(key_id, str) or not key_id
+            for record_id, key_id in self.record_key_ids
+        ):
+            raise ValueError("record key identity entries are malformed")
+        if not isinstance(self.manifest_payload, bytes) or not self.manifest_payload:
+            raise ValueError("v4→v5 manifest payload must be non-empty bytes")
+        if not isinstance(self.manifest_authenticator, bytes) or not self.manifest_authenticator:
+            raise ValueError("v4→v5 manifest authenticator must be non-empty bytes")
+
+
+_V4_V5_KEY_MANIFEST_DOMAIN = b"AIOS-H010-D3-V4-V5-KEY-MANIFEST-v1\\0"
+
+
+def _snapshot_v4_v5_record_key_ids(
+    snapshot: RecoveryMigrationSnapshot,
+) -> tuple[tuple[str, str], ...]:
+    _, records = _snapshot_table_dicts(snapshot, "prepared_call_recovery")
+    _, anchors = _snapshot_table_dicts(snapshot, "prepared_call_recovery_legacy_anchors")
+    record_ids = [row.get("record_id") for row in records]
+    if (
+        any(not isinstance(value, str) or not value for value in record_ids)
+        or len(record_ids) != len(set(record_ids))
+    ):
+        raise ValueError("v4 recovery record identities are invalid or duplicated")
+    anchors_by_id = {}
+    for anchor in anchors:
+        record_id, key_id = anchor.get("record_id"), anchor.get("key_id")
+        if (
+            not isinstance(record_id, str) or not record_id
+            or record_id in anchors_by_id
+            or not isinstance(key_id, str) or not key_id
+        ):
+            raise ValueError("v4 legacy anchor key identities are invalid or duplicated")
+        anchors_by_id[record_id] = key_id
+    if set(record_ids) != set(anchors_by_id):
+        raise ValueError("v4 record and anchor key identity inventories differ")
+    return tuple((record_id, anchors_by_id[record_id]) for record_id in sorted(record_ids))
+
+
+def _v4_v5_key_manifest_payload(
+    migration: PreparedRecoveryMigration,
+    verifiers: tuple[tuple[str, LocalPreparedCallVerifier], ...],
+    record_key_ids: tuple[tuple[str, str], ...],
+) -> bytes:
+    material = {
+        "database_id": migration.snapshot.database_id,
+        "migration_id": migration.plan.migration_id,
+        "protocol_version": 1,
+        "record_key_ids": [
+            {"key_id": key_id, "record_id": record_id}
+            for record_id, key_id in record_key_ids
+        ],
+        "signing_key_id": migration.bundle.key_id,
+        "snapshot_digest": migration.snapshot.digest.hex(),
+        "source_schema_version": 4,
+        "target_schema_version": 5,
+        "verifier_key_ids": [key_id for key_id, _ in verifiers],
+    }
+    return _V4_V5_KEY_MANIFEST_DOMAIN + json.dumps(
+        material, ensure_ascii=False, sort_keys=True,
+        separators=(",", ":"), allow_nan=False,
+    ).encode("utf-8")
+
+
+def prepare_recovery_migration_v4_to_v5(
+    snapshot: RecoveryMigrationSnapshot,
+    *,
+    verifiers: tuple[tuple[str, LocalPreparedCallVerifier], ...],
+    signing_key_id: str,
+    signer: RemotePreparedCallSigner,
+) -> PreparedRecoveryV4ToV5:
+    """Verify all v4 record/event/anchor/head identities and pre-sign the migration."""
+    if snapshot.schema_version != 4:
+        raise ValueError("v4→v5 preparation requires a schema v4 snapshot")
+    verifier_ids = [item[0] for item in verifiers]
+    if verifier_ids != sorted(verifier_ids) or len(verifier_ids) != len(set(verifier_ids)):
+        raise ValueError("verifiers must be unique and sorted by key_id")
+    for key_id, verifier in verifiers:
+        if (
+            not isinstance(key_id, str) or not key_id
+            or getattr(verifier, "key_id", None) != key_id
+            or not callable(getattr(verifier, "verify", None))
+        ):
+            raise ValueError("each verifier must match its exact key_id")
+    # This validates every record using the legacy anchor key ID, every anchor,
+    # all authenticated events, and every chain head using its own exact key ID.
+    _snapshot_v3_v4_chain_head_expectations(snapshot, verifiers, signing_key_id)
+    record_key_ids = _snapshot_v4_v5_record_key_ids(snapshot)
+    migration = prepare_recovery_migration(
+        snapshot, target_schema_version=5, key_id=signing_key_id, signer=signer,
+    )
+    manifest = _v4_v5_key_manifest_payload(migration, verifiers, record_key_ids)
+    authenticator = signer.sign(signing_key_id, manifest)
+    if not isinstance(authenticator, bytes) or not authenticator:
+        raise ValueError("v4→v5 key manifest signer must return non-empty bytes")
+    return PreparedRecoveryV4ToV5(
+        migration, verifiers, record_key_ids, manifest, authenticator,
+    )
+
+
+def verify_prepared_recovery_migration_v4_to_v5(
+    prepared: PreparedRecoveryV4ToV5,
+    *, verifier: LocalPreparedCallVerifier,
+) -> None:
+    if not isinstance(prepared, PreparedRecoveryV4ToV5):
+        raise TypeError("prepared must be a PreparedRecoveryV4ToV5")
+    migration = prepared.migration
+    if (
+        migration.snapshot.schema_version != 4
+        or migration.plan.source_schema_version != 4
+        or migration.plan.target_schema_version != 5
+        or migration.bundle.key_id != getattr(verifier, "key_id", None)
+    ):
+        raise ValueError("prepared artifact is not a canonical v4→v5 migration for this key")
+    verify_prepared_recovery_migration(migration, verifier)
+    _snapshot_v3_v4_chain_head_expectations(
+        migration.snapshot, prepared.verifiers, verifier.key_id,
+    )
+    expected_record_keys = _snapshot_v4_v5_record_key_ids(migration.snapshot)
+    if expected_record_keys != prepared.record_key_ids:
+        raise ValueError("prepared v4→v5 record key identity inventory is incomplete or altered")
+    expected_manifest = _v4_v5_key_manifest_payload(
+        migration, prepared.verifiers, prepared.record_key_ids,
+    )
+    if (
+        expected_manifest != prepared.manifest_payload
+        or not verifier.verify(expected_manifest, prepared.manifest_authenticator)
+    ):
+        raise ValueError("prepared v4→v5 key manifest verification failed")
+
+
+def apply_recovery_migration_v4_to_v5(
+    connection: sqlite3.Connection,
+    prepared: PreparedRecoveryV4ToV5,
+    *, verifier: LocalPreparedCallVerifier,
+) -> None:
+    """Atomically persist record key IDs after snapshot-bound history verification."""
+    if not isinstance(connection, sqlite3.Connection):
+        raise TypeError("connection must be a sqlite3.Connection")
+    if not isinstance(prepared, PreparedRecoveryV4ToV5):
+        raise TypeError("prepared must be a PreparedRecoveryV4ToV5")
+    if connection.in_transaction:
+        raise RuntimeError("v4→v5 migration requires an idle connection")
+    try:
+        connection.execute("BEGIN IMMEDIATE")
+        assert_recovery_migration_snapshot_unchanged(connection, prepared.migration.snapshot)
+        verify_prepared_recovery_migration_v4_to_v5(prepared, verifier=verifier)
+        from .recovery import _apply_recovery_schema_v5
+        _apply_recovery_schema_v5(connection, prepared.record_key_ids)
+        connection.execute("COMMIT")
+    except Exception:
+        if connection.in_transaction:
+            connection.execute("ROLLBACK")
+        raise
