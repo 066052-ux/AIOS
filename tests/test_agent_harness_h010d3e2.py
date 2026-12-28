@@ -2272,7 +2272,7 @@ def test_recovery_v4_migration_preserves_old_key_when_active_key_rotates(tmp_pat
     try:
         assert rotated.get(record.record_id) == record
         with sqlite3.connect(db_path) as raw:
-            assert raw.execute("PRAGMA user_version").fetchone()[0] == 5
+            assert raw.execute("PRAGMA user_version").fetchone()[0] == 6
             assert raw.execute(
                 "SELECT key_id FROM prepared_call_recovery WHERE record_id = ?",
                 (record.record_id,),
