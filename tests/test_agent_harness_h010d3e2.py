@@ -191,7 +191,7 @@ def test_h003_discard_and_invoke_race_consumes_capability_at_most_once(tmp_path)
     case = make_case(tmp_path)
     runtime, approval, adapter, _, _, _, _, pending, _, _ = case
     approval.approve(pending.approval_ref, approver_ref="approver:1")
-    prepared_ref = pending.prepared.prepared_call_ref
+    prepared_ref = runtime._pending[case[6].run_id].prepared.prepared_call_ref
     barrier = Barrier(2)
 
     def discard():
