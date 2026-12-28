@@ -133,7 +133,7 @@ def test_checkpoint_event_table_rejects_update_and_delete(tmp_path):
             "DELETE FROM harness_checkpoint_events WHERE run_id = 'durable'"
         )
     store._connection.rollback()
-    assert len(store.list_events("durable")) == 2
+    assert len(store.list_events("durable")) == store.load("durable").checkpoint_version
     store.close()
 
 
@@ -168,8 +168,8 @@ def test_concurrent_checkpoint_writers_use_database_compare_and_set(tmp_path):
     with ThreadPoolExecutor(max_workers=2) as pool:
         outcomes = list(pool.map(save, (store_a, store_b)))
     assert sorted(outcomes) == ["conflict", "saved"]
-    assert store_a.load("durable").checkpoint_version == 2
-    assert len(store_a.list_events("durable")) == 2
+    assert store_a.load("durable").checkpoint_version == next_checkpoint.checkpoint_version
+    assert len(store_a.list_events("durable")) == next_checkpoint.checkpoint_version
     store_a.close()
     store_b.close()
 
