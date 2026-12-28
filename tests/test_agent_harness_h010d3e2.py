@@ -1372,3 +1372,59 @@ def test_e4_prepare_discards_h003_capability_when_d3_record_creation_fails(tmp_p
 
     assert len(prepared_refs) == 1
     assert runtime.tool_gateway.discard_prepared(prepared_refs[0]) is False
+
+
+def test_e4_restart_discards_restored_h003_capability_when_h004_read_fails(tmp_path, monkeypatch):
+    case = make_case(tmp_path)
+    runtime, approval, adapter, _, recovery, _, request, pending, record, _ = case
+    approval.approve(pending.approval_ref, approver_ref="approver:1")
+    original_get = approval.get
+    calls = 0
+
+    def fail_second_get(approval_ref):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise RuntimeError("injected H004 approval read failure")
+        return original_get(approval_ref)
+
+    monkeypatch.setattr(approval, "get", fail_second_get)
+    with pytest.raises(RuntimeError, match="H004 approval read failure"):
+        runtime.resume_approved(
+            request, recovery_record_id=pending.recovery_record_id,
+            tool_spec_digest=record.tool_spec_digest, policy_version="policy:e2:v1",
+            authorize_restart=lambda submitted: True,
+        )
+
+    assert calls == 2
+    assert recovery.get(pending.recovery_record_id).state is PreparedCallState.APPROVED
+    assert runtime.tool_gateway._prepared == {}
+    assert adapter.calls == []
+
+
+def test_e4_restart_discards_h003_and_marks_claim_unknown_when_checkpoint_read_fails(tmp_path, monkeypatch):
+    case = make_case(tmp_path)
+    runtime, approval, adapter, _, recovery, checkpoints, request, pending, record, _ = case
+    approval.approve(pending.approval_ref, approver_ref="approver:1")
+    original_load = checkpoints.load
+    calls = 0
+
+    def fail_second_load(run_id):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise RuntimeError("injected H002 checkpoint read failure")
+        return original_load(run_id)
+
+    monkeypatch.setattr(checkpoints, "load", fail_second_load)
+    with pytest.raises(RuntimeError, match="H002 checkpoint read failure"):
+        runtime.resume_approved(
+            request, recovery_record_id=pending.recovery_record_id,
+            tool_spec_digest=record.tool_spec_digest, policy_version="policy:e2:v1",
+            authorize_restart=lambda submitted: True,
+        )
+
+    assert calls == 2
+    assert recovery.get(pending.recovery_record_id).state is PreparedCallState.UNKNOWN
+    assert runtime.tool_gateway._prepared == {}
+    assert adapter.calls == []
