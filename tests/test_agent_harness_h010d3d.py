@@ -118,11 +118,11 @@ def test_durable_restore_after_restart_consumes_original_approval_once(tmp_path)
     approval2 = ApprovalService(
         ActorAuthorizer(), store=SQLiteApprovalStore(tmp_path / "approval.db"),
     )
+    authorizer2 = SQLitePreparedCallRestoreAuthorizer(recovery, approval2)
     gateway2 = ToolGateway(
         registry, policy, approval_verifier=approval2,
-        prepared_call_restore_authorizer=SQLitePreparedCallRestoreAuthorizer(recovery, approval2),
+        prepared_call_restore_authorizer=authorizer2,
     )
-    authorizer2 = gateway2._prepared_call_restore_authorizer
     coordinator2 = PreparedCallRecoveryCoordinator(
         recovery_store=recovery, approval_service=approval2,
         tool_gateway=gateway2, restore_authorizer=authorizer2,
