@@ -1196,6 +1196,11 @@ def test_recovery_v5_to_v6_migration_rejects_preexisting_cross_record_event_id_s
             "SELECT event_id FROM prepared_call_recovery_events WHERE record_id = ?",
             (second.record_id,),
         ).fetchone()[0]
+        # Simulate direct database-file tampering: append-only triggers are
+        # application-level guards, not protection against an attacker who can
+        # rewrite the SQLite schema and rows.
+        raw.execute("DROP TRIGGER prepared_call_recovery_events_no_update")
+        raw.execute("DROP TRIGGER prepared_call_recovery_events_no_delete")
         # Move the first row out of the way before swapping globally unique IDs.
         raw.execute(
             "UPDATE prepared_call_recovery_events SET event_id = 1000000 WHERE record_id = ?",
