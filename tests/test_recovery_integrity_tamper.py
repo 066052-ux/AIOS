@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from dataclasses import replace
 import hashlib
 import json
 import multiprocessing
@@ -19,6 +20,8 @@ from aios_harness.recovery import (
     _audit_event_digest,
     _canonical,
     _canonical_event_envelope,
+    _legacy_anchor_payload,
+    _legacy_prefix_digest,
     _verify_audit_event_authenticator,
     SQLitePreparedCallRecoveryStore,
 )
@@ -149,6 +152,9 @@ def _hold_uncommitted_recovery_write(db_path, record_id, ready):
 
 def test_recovery_v1_database_migrates_legacy_events_as_unverified(tmp_path):
     db_path = tmp_path / "legacy-v1.db"
+    legacy_record = replace(_record(), record_id="recovery:legacy")
+    legacy_raw = _canonical(legacy_record).decode("utf-8")
+    protector = HMACSHA256RecordProtector(_KEY)
     with sqlite3.connect(db_path) as raw:
         raw.executescript("""
             CREATE TABLE prepared_call_recovery (
@@ -174,14 +180,23 @@ def test_recovery_v1_database_migrates_legacy_events_as_unverified(tmp_path):
             PRAGMA user_version = 1;
         """)
         raw.execute(
-            "INSERT INTO prepared_call_recovery VALUES (?, 1, 'prepared', '{}', ?, ?)",
-            ("recovery:legacy", b"legacy-authenticator", "2026-01-01T00:00:00+00:00"),
+            "INSERT INTO prepared_call_recovery VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                legacy_record.record_id, legacy_record.version, legacy_record.state.value,
+                legacy_raw, protector.protect(legacy_raw.encode("utf-8")),
+                legacy_record.updated_at,
+            ),
         )
         raw.execute(
             "INSERT INTO prepared_call_recovery_events"
             "(record_id, record_version, event_type, payload_json, created_at) "
-            "VALUES (?, 1, 'record.created', '{}', ?)",
-            ("recovery:legacy", "2026-01-01T00:00:00+00:00"),
+            "VALUES (?, 1, 'record.created', ?, ?)",
+            (
+                "recovery:legacy",
+                json.dumps({"state": "prepared", "reason_code": legacy_record.reason_code},
+                           sort_keys=True, separators=(",", ":")),
+                legacy_record.updated_at,
+            ),
         )
 
     migrated = _store(db_path)
@@ -198,7 +213,13 @@ def test_recovery_v1_database_migrates_legacy_events_as_unverified(tmp_path):
                 "created_at, integrity_status, protocol_version, key_id, previous_digest, "
                 "event_digest, authenticator FROM prepared_call_recovery_events"
             ).fetchone()
-        assert version == 2
+            anchor = raw.execute(
+                "SELECT record_id, prefix_last_event_id, prefix_record_version, prefix_digest, "
+                "key_id, protocol_version, anchored_at, authenticator "
+                "FROM prepared_call_recovery_legacy_anchors WHERE record_id = ?",
+                ("recovery:legacy",),
+            ).fetchone()
+        assert version == 3
         assert {
             "integrity_status", "protocol_version", "key_id",
             "previous_digest", "event_digest", "authenticator",
@@ -208,13 +229,26 @@ def test_recovery_v1_database_migrates_legacy_events_as_unverified(tmp_path):
             "2026-01-01T00:00:00+00:00",
         )
         assert event[6:] == ("legacy_unverified", None, None, None, None, None)
+        assert anchor[:3] == ("recovery:legacy", 1, 1)
+        assert anchor[3] == _legacy_prefix_digest([{
+            "event_id": event[0], "record_id": event[1],
+            "record_version": event[2], "event_type": event[3],
+            "payload_json": event[4], "created_at": event[5],
+        }])
+        assert anchor[4:6] == (protector.key_id, 1)
+        anchor_payload = _legacy_anchor_payload(
+            record_id=anchor[0], prefix_last_event_id=anchor[1],
+            prefix_record_version=anchor[2], prefix_digest=anchor[3],
+            key_id=anchor[4], anchored_at=anchor[6],
+        )
+        assert protector.verify(anchor_payload, anchor[7])
     finally:
         migrated.close()
 
     reopened = _store(db_path)
     try:
         with sqlite3.connect(db_path) as raw:
-            assert raw.execute("PRAGMA user_version").fetchone()[0] == 2
+            assert raw.execute("PRAGMA user_version").fetchone()[0] == 3
             assert raw.execute(
                 "SELECT integrity_status FROM prepared_call_recovery_events "
                 "WHERE record_id = 'recovery:legacy'"
@@ -239,6 +273,21 @@ def test_recovery_fresh_database_uses_v2_event_integrity_schema(tmp_path):
             ).fetchone()
         # Event signing is a later integration phase; do not mislabel unsigned rows.
         assert status == ("legacy_unverified", None, None, None, None, None)
+        anchor = raw.execute(
+            "SELECT prefix_last_event_id, prefix_record_version, prefix_digest, "
+            "key_id, protocol_version, anchored_at, authenticator "
+            "FROM prepared_call_recovery_legacy_anchors WHERE record_id = ?",
+            (record.record_id,),
+        ).fetchone()
+        assert anchor is not None
+        assert anchor[:2] == (1, 1)
+        assert anchor[3:5] == (HMACSHA256RecordProtector(_KEY).key_id, 1)
+        anchor_payload = _legacy_anchor_payload(
+            record_id=record.record_id, prefix_last_event_id=anchor[0],
+            prefix_record_version=anchor[1], prefix_digest=anchor[2],
+            key_id=anchor[3], anchored_at=anchor[5],
+        )
+        assert HMACSHA256RecordProtector(_KEY).verify(anchor_payload, anchor[6])
     finally:
         store.close()
 
