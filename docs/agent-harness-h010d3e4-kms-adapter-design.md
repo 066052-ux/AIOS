@@ -451,3 +451,8 @@ The eventual migration coordinator must call this guard only after acquiring `BE
 `verify_prepared_recovery_migration_bundle_for_snapshot()` checks that the bundle's database identity, source schema version, and digest exactly match the supplied immutable snapshot before performing manifest and artifact signature verification. A valid signature over a different snapshot is rejected with `RecoveryMigrationSnapshotConflict`.
 
 This prevents a correctly signed but stale or cross-database bundle from being accepted by a caller that has the current snapshot available. The final transactional revalidation guard remains separately required immediately before writes.
+
+
+### 18.15 Snapshot schema coverage against the production recovery schema
+
+The snapshot table allowlist has been checked against the actual SQLitePreparedCallRecoveryStore v7 schema: the recovery record, event log, legacy anchors, event-chain heads, event-ID heads, and event-ID allocator. Snapshot coverage tests instantiate the real store, create a recovery record, and assert that all six tables, their expected rows, the event index, and append-only triggers are represented. Synthetic SQLite fixtures remain useful for focused isolation tests but are not the sole evidence of schema coverage.
