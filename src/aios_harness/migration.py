@@ -567,6 +567,18 @@ def _snapshot_derived_migration_payloads(
     ):
         raise ValueError("snapshot canonical payload metadata is inconsistent")
 
+    table_names = [
+        item.get("name") for item in envelope["tables"]
+        if isinstance(item, dict)
+    ]
+    if (
+        len(table_names) != len(_MIGRATION_SNAPSHOT_TABLES)
+        or set(table_names) != set(_MIGRATION_SNAPSHOT_TABLES)
+    ):
+        raise ValueError("snapshot table inventory does not match the migration allowlist")
+    if not isinstance(envelope.get("event_autoincrement_sequence", []), list):
+        raise ValueError("snapshot event sequence inventory is malformed")
+
     database_record_id = f"database:{snapshot.database_id}"
     payloads: list[tuple[str, str, bytes]] = []
 
