@@ -1975,7 +1975,9 @@ def prepare_recovery_migration_v3_to_v4(
 
 def verify_prepared_recovery_migration_v3_to_v4(
     prepared: PreparedRecoveryV3ToV4,
-    *, verifier: LocalPreparedCallVerifier,
+    *,
+    verifier: LocalPreparedCallVerifier,
+    historical_verifiers: tuple[tuple[str, LocalPreparedCallVerifier], ...] | None = None,
 ) -> None:
     if not isinstance(prepared, PreparedRecoveryV3ToV4):
         raise TypeError("prepared must be a PreparedRecoveryV3ToV4")
@@ -1988,8 +1990,16 @@ def verify_prepared_recovery_migration_v3_to_v4(
     ):
         raise ValueError("prepared artifact is not a canonical v3→v4 migration for this key")
     verify_prepared_recovery_migration(migration, verifier)
+    trusted_historical_verifiers = (
+        prepared.legacy_anchor_verifiers
+        if historical_verifiers is None else historical_verifiers
+    )
+    if tuple(key_id for key_id, _ in trusted_historical_verifiers) != tuple(
+        key_id for key_id, _ in prepared.legacy_anchor_verifiers
+    ):
+        raise ValueError("external historical verifier inventory does not match the signed key inventory")
     expectations = _snapshot_v3_v4_chain_head_expectations(
-        migration.snapshot, prepared.legacy_anchor_verifiers, verifier.key_id,
+        migration.snapshot, trusted_historical_verifiers, verifier.key_id,
     )
     if len(expectations) != len(prepared.heads):
         raise ValueError("prepared chain-head inventory is incomplete")
@@ -2175,7 +2185,9 @@ def prepare_recovery_migration_v4_to_v5(
 
 def verify_prepared_recovery_migration_v4_to_v5(
     prepared: PreparedRecoveryV4ToV5,
-    *, verifier: LocalPreparedCallVerifier,
+    *,
+    verifier: LocalPreparedCallVerifier,
+    historical_verifiers: tuple[tuple[str, LocalPreparedCallVerifier], ...] | None = None,
 ) -> None:
     if not isinstance(prepared, PreparedRecoveryV4ToV5):
         raise TypeError("prepared must be a PreparedRecoveryV4ToV5")
@@ -2188,14 +2200,21 @@ def verify_prepared_recovery_migration_v4_to_v5(
     ):
         raise ValueError("prepared artifact is not a canonical v4→v5 migration for this key")
     verify_prepared_recovery_migration(migration, verifier)
+    trusted_historical_verifiers = (
+        prepared.verifiers if historical_verifiers is None else historical_verifiers
+    )
+    if tuple(key_id for key_id, _ in trusted_historical_verifiers) != tuple(
+        key_id for key_id, _ in prepared.verifiers
+    ):
+        raise ValueError("external historical verifier inventory does not match the signed key inventory")
     _snapshot_v3_v4_chain_head_expectations(
-        migration.snapshot, prepared.verifiers, verifier.key_id,
+        migration.snapshot, trusted_historical_verifiers, verifier.key_id,
     )
     expected_record_keys = _snapshot_v4_v5_record_key_ids(migration.snapshot)
     if expected_record_keys != prepared.record_key_ids:
         raise ValueError("prepared v4→v5 record key identity inventory is incomplete or altered")
     expected_manifest = _v4_v5_key_manifest_payload(
-        migration, prepared.verifiers, prepared.record_key_ids,
+        migration, trusted_historical_verifiers, prepared.record_key_ids,
     )
     if (
         expected_manifest != prepared.manifest_payload
@@ -2439,7 +2458,9 @@ def prepare_recovery_migration_v5_to_v6(
 
 def verify_prepared_recovery_migration_v5_to_v6(
     prepared: PreparedRecoveryV5ToV6,
-    *, verifier: LocalPreparedCallVerifier,
+    *,
+    verifier: LocalPreparedCallVerifier,
+    historical_verifiers: tuple[tuple[str, LocalPreparedCallVerifier], ...] | None = None,
 ) -> None:
     if not isinstance(prepared, PreparedRecoveryV5ToV6):
         raise TypeError("prepared must be a PreparedRecoveryV5ToV6")
@@ -2452,8 +2473,15 @@ def verify_prepared_recovery_migration_v5_to_v6(
     ):
         raise ValueError("prepared artifact is not a canonical v5→v6 migration for this key")
     verify_prepared_recovery_migration(migration, verifier)
+    trusted_historical_verifiers = (
+        prepared.verifiers if historical_verifiers is None else historical_verifiers
+    )
+    if tuple(key_id for key_id, _ in trusted_historical_verifiers) != tuple(
+        key_id for key_id, _ in prepared.verifiers
+    ):
+        raise ValueError("external historical verifier inventory does not match the signed key inventory")
     _snapshot_v3_v4_chain_head_expectations(
-        migration.snapshot, prepared.verifiers, verifier.key_id,
+        migration.snapshot, trusted_historical_verifiers, verifier.key_id,
     )
     expected_material = _snapshot_v5_v6_event_identity_material(migration.snapshot)
     expected_heads = []
@@ -2691,11 +2719,30 @@ def verify_prepared_recovery_migration_sequence(
                 step, legacy_record_verifier=legacy_verifier, verifier=stage_verifier,
             )
         elif isinstance(step, PreparedRecoveryV3ToV4):
-            verify_prepared_recovery_migration_v3_to_v4(step, verifier=stage_verifier)
+            historical = tuple(
+                (key_id, verifier_map[key_id])
+                for key_id, _ in step.legacy_anchor_verifiers
+                if key_id in verifier_map
+            )
+            verify_prepared_recovery_migration_v3_to_v4(
+                step, verifier=stage_verifier, historical_verifiers=historical,
+            )
         elif isinstance(step, PreparedRecoveryV4ToV5):
-            verify_prepared_recovery_migration_v4_to_v5(step, verifier=stage_verifier)
+            historical = tuple(
+                (key_id, verifier_map[key_id])
+                for key_id, _ in step.verifiers if key_id in verifier_map
+            )
+            verify_prepared_recovery_migration_v4_to_v5(
+                step, verifier=stage_verifier, historical_verifiers=historical,
+            )
         elif isinstance(step, PreparedRecoveryV5ToV6):
-            verify_prepared_recovery_migration_v5_to_v6(step, verifier=stage_verifier)
+            historical = tuple(
+                (key_id, verifier_map[key_id])
+                for key_id, _ in step.verifiers if key_id in verifier_map
+            )
+            verify_prepared_recovery_migration_v5_to_v6(
+                step, verifier=stage_verifier, historical_verifiers=historical,
+            )
 
 
 def apply_recovery_migration_sequence(
