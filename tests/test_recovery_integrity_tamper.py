@@ -11,6 +11,8 @@ import time
 import pytest
 
 from aios_harness.migration import (
+    apply_recovery_migration_v6_to_v7,
+    RecoveryMigrationSnapshotConflict,
     capture_recovery_migration_snapshot,
     prepare_complete_recovery_migration_bundle_from_snapshot,
     verify_complete_recovery_migration_bundle_for_snapshot,
@@ -1975,3 +1977,123 @@ def test_prepared_recovery_migration_rejects_bundle_for_another_snapshot():
     with pytest.raises(ValueError, match="does not match its snapshot"):
         replace(prepared, snapshot=altered_snapshot)
 
+
+
+def _schema_v6_migration_fixture(path):
+    connection = sqlite3.connect(path)
+    connection.execute("PRAGMA user_version = 6")
+    connection.execute(
+        "CREATE TABLE prepared_call_recovery (record_id TEXT PRIMARY KEY)"
+    )
+    connection.execute(
+        "CREATE TABLE prepared_call_recovery_events ("
+        "event_id INTEGER PRIMARY KEY AUTOINCREMENT, record_id TEXT NOT NULL)"
+    )
+    connection.execute(
+        "CREATE TABLE prepared_call_recovery_legacy_anchors (record_id TEXT PRIMARY KEY)"
+    )
+    connection.execute(
+        "CREATE TABLE prepared_call_recovery_event_chain_heads (record_id TEXT PRIMARY KEY)"
+    )
+    connection.execute(
+        "CREATE TABLE prepared_call_recovery_event_id_heads (record_id TEXT PRIMARY KEY)"
+    )
+    connection.executemany(
+        "INSERT INTO prepared_call_recovery_events (event_id, record_id) VALUES (?, ?)",
+        [(4, "record:one"), (11, "record:two")],
+    )
+    connection.commit()
+    return connection
+
+
+def _prepare_v6_to_v7_fixture(connection, protector, database_id):
+    with sqlite3.connect(connection.execute("PRAGMA database_list").fetchone()[2]) as raw:
+        snapshot = capture_recovery_migration_snapshot(raw, database_id=database_id)
+
+    class Signer:
+        def sign(self, key_id, canonical_payload):
+            assert key_id == protector.key_id
+            return protector.protect(canonical_payload)
+
+    return prepare_recovery_migration(
+        snapshot,
+        target_schema_version=7,
+        key_id=protector.key_id,
+        signer=Signer(),
+    )
+
+
+def test_atomic_v6_to_v7_migration_seeds_allocator_from_authenticated_snapshot(tmp_path):
+    db_path = tmp_path / "atomic-v6-v7.db"
+    connection = _schema_v6_migration_fixture(db_path)
+    protector = HMACSHA256RecordProtector(_KEY)
+    try:
+        prepared = _prepare_v6_to_v7_fixture(
+            connection, protector, "recovery-db:atomic-v6-v7",
+        )
+        assert apply_recovery_migration_v6_to_v7(
+            connection, prepared, protector,
+        ) == 11
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 7
+        assert connection.execute(
+            "SELECT high_water FROM prepared_call_recovery_event_id_allocator"
+        ).fetchone()[0] == 11
+        assert not connection.in_transaction
+    finally:
+        connection.close()
+
+
+def test_atomic_v6_to_v7_rejects_snapshot_conflict_without_partial_ddl(tmp_path):
+    db_path = tmp_path / "atomic-v6-v7-conflict.db"
+    connection = _schema_v6_migration_fixture(db_path)
+    protector = HMACSHA256RecordProtector(_KEY)
+    try:
+        prepared = _prepare_v6_to_v7_fixture(
+            connection, protector, "recovery-db:atomic-v6-v7-conflict",
+        )
+        connection.execute(
+            "INSERT INTO prepared_call_recovery_events (record_id) VALUES (?)",
+            ("record:late",),
+        )
+        connection.commit()
+        with pytest.raises(RecoveryMigrationSnapshotConflict):
+            apply_recovery_migration_v6_to_v7(connection, prepared, protector)
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 6
+        assert connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' "
+            "AND name='prepared_call_recovery_event_id_allocator'"
+        ).fetchone() is None
+        assert not connection.in_transaction
+    finally:
+        connection.close()
+
+
+def test_atomic_v6_to_v7_rolls_back_ddl_and_version_on_injected_apply_failure(
+    tmp_path, monkeypatch,
+):
+    import aios_harness.recovery as recovery_module
+
+    db_path = tmp_path / "atomic-v6-v7-rollback.db"
+    connection = _schema_v6_migration_fixture(db_path)
+    protector = HMACSHA256RecordProtector(_KEY)
+    original_apply = recovery_module._apply_recovery_schema_v7
+
+    def fail_after_apply(conn, high_water):
+        original_apply(conn, high_water)
+        raise RuntimeError("injected v7 apply failure")
+
+    try:
+        prepared = _prepare_v6_to_v7_fixture(
+            connection, protector, "recovery-db:atomic-v6-v7-rollback",
+        )
+        monkeypatch.setattr(recovery_module, "_apply_recovery_schema_v7", fail_after_apply)
+        with pytest.raises(RuntimeError, match="injected v7 apply failure"):
+            apply_recovery_migration_v6_to_v7(connection, prepared, protector)
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 6
+        assert connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' "
+            "AND name='prepared_call_recovery_event_id_allocator'"
+        ).fetchone() is None
+        assert not connection.in_transaction
+    finally:
+        connection.close()
