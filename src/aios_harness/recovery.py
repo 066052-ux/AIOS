@@ -42,6 +42,10 @@ class RecoveryProtectionError(RecoveryStoreError):
     pass
 
 
+class RecoveryKeyUnavailable(RecoveryStoreError):
+    """The exact historical key version required for verification is unavailable."""
+
+
 class PreparedCallState(str, Enum):
     PREPARED = "prepared"
     AWAITING_APPROVAL = "awaiting_approval"
@@ -182,18 +186,78 @@ class PreparedCallRecoveryRecord:
             raise ValueError("idempotency_key_digest must be a lowercase SHA-256 hex digest")
 
 
-class PreparedCallRecordProtector(Protocol):
-    """Host-supplied authenticated integrity boundary for recovery records.
-
-    key_id is a stable, non-secret identifier for the active verification key.
-    Hosts using a key-management service should supply its immutable key version.
-    """
+class PreparedCallRecordVerifier(Protocol):
+    """Read-only verifier for one immutable historical key version."""
 
     @property
     def key_id(self) -> str: ...
 
-    def protect(self, canonical_payload: bytes) -> bytes: ...
     def verify(self, canonical_payload: bytes, authenticator: bytes) -> bool: ...
+
+
+class PreparedCallRecordProtector(PreparedCallRecordVerifier, Protocol):
+    """Active host-supplied signer and verifier for newly written records."""
+
+    def protect(self, canonical_payload: bytes) -> bytes: ...
+
+
+class PreparedCallRecordKeyResolver(Protocol):
+    """Resolve an exact persisted key ID; implementations must never fall back."""
+
+    def resolve(self, key_id: str) -> PreparedCallRecordVerifier: ...
+
+
+class StaticPreparedCallRecordKeyResolver:
+    """Immutable exact-ID resolver, useful for tests and host-side key registries.
+
+    This class stores verifier objects only in process memory. Production hosts
+    should resolve immutable key versions from their KMS/HSM-backed registry.
+    """
+
+    def __init__(self, verifiers: dict[str, PreparedCallRecordVerifier]) -> None:
+        if not isinstance(verifiers, dict) or not verifiers:
+            raise RecoveryProtectionError("key resolver requires a non-empty verifier mapping")
+        resolved: dict[str, PreparedCallRecordVerifier] = {}
+        for key_id, verifier in verifiers.items():
+            if (
+                not isinstance(key_id, str) or not key_id.strip()
+                or not isinstance(getattr(verifier, "key_id", None), str)
+                or verifier.key_id != key_id
+                or not callable(getattr(verifier, "verify", None))
+            ):
+                raise RecoveryProtectionError("key resolver entries must match exact verifier key IDs")
+            resolved[key_id] = verifier
+        self._verifiers = resolved
+
+    def resolve(self, key_id: str) -> PreparedCallRecordVerifier:
+        if not isinstance(key_id, str) or not key_id.strip():
+            raise RecoveryKeyUnavailable("recovery key ID is invalid or unavailable")
+        verifier = self._verifiers.get(key_id)
+        if verifier is None:
+            raise RecoveryKeyUnavailable(f"recovery verification key is unavailable: {key_id}")
+        if verifier.key_id != key_id:
+            raise RecoveryKeyUnavailable("resolved recovery verifier key identity mismatch")
+        return verifier
+
+
+def _resolve_recovery_verifier(
+    resolver: PreparedCallRecordKeyResolver, key_id: str,
+) -> PreparedCallRecordVerifier:
+    """Resolve and identity-check one exact historical key version."""
+    try:
+        verifier = resolver.resolve(key_id)
+    except RecoveryKeyUnavailable:
+        raise
+    except Exception as exc:
+        raise RecoveryKeyUnavailable(f"recovery verification key is unavailable: {key_id}") from exc
+    if (
+        verifier is None
+        or not isinstance(getattr(verifier, "key_id", None), str)
+        or verifier.key_id != key_id
+        or not callable(getattr(verifier, "verify", None))
+    ):
+        raise RecoveryKeyUnavailable("resolved recovery verifier key identity mismatch")
+    return verifier
 
 
 class HMACSHA256RecordProtector:
