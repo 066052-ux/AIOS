@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
-from threading import Barrier
 from dataclasses import replace
+import multiprocessing
+import os
+from pathlib import Path
+from threading import Barrier
 
 import pytest
 
@@ -998,3 +1001,188 @@ def test_e4_terminal_recovery_persistence_failure_after_adapter_is_not_replayed(
             authorize_restart=lambda submitted: True,
         )
     assert len(adapter.calls) == 1
+
+
+class _ProcessMarkerAdapter:
+    def __init__(self, marker_path):
+        self.marker_path = marker_path
+
+    def invoke(self, call, *, timeout_seconds):
+        with open(self.marker_path, "a", encoding="utf-8") as marker:
+            marker.write("invoked\\n")
+            marker.flush()
+            os.fsync(marker.fileno())
+        return AdapterResult(ToolOutcome.SUCCEEDED, normalized_output_ref="result:process-crash")
+
+
+def _e4_crash_worker(
+    database_dir, request, recovery_record_id, tool_spec_digest,
+    mode, ready_event, release_event, marker_path,
+):
+    """Spawn-safe worker that pauses at a durable crash boundary."""
+    runtime, _, _, checkpoints, _ = _make_independent_runtime(
+        Path(database_dir), _ProcessMarkerAdapter(marker_path),
+    )
+    if mode == "after_claim_before_adapter":
+        class BlockingCheckpointStore:
+            def load(self, run_id):
+                return checkpoints.load(run_id)
+
+            def save(self, checkpoint, *, expected_version):
+                if checkpoint.run.state is RunState.RUNNING:
+                    ready_event.set()
+                    if not release_event.wait(30):
+                        raise RuntimeError("parent did not release crash barrier")
+                return checkpoints.save(checkpoint, expected_version=expected_version)
+
+        runtime.checkpoint_store = BlockingCheckpointStore()
+    elif mode == "after_adapter_before_terminal":
+        recovery = runtime.recovery_coordinator.recovery_store
+        original_transition = recovery.transition
+
+        def block_terminal_transition(
+            record_id, *, expected_version, new_state, reason_code,
+            approval_ref=None, adapter_idempotency_ref=None,
+        ):
+            if new_state is PreparedCallState.SUCCEEDED:
+                ready_event.set()
+                if not release_event.wait(30):
+                    raise RuntimeError("parent did not release crash barrier")
+            return original_transition(
+                record_id, expected_version=expected_version,
+                new_state=new_state, reason_code=reason_code,
+                approval_ref=approval_ref,
+                adapter_idempotency_ref=adapter_idempotency_ref,
+            )
+
+        recovery.transition = block_terminal_transition
+
+    else:
+        raise ValueError("unknown process crash mode")
+
+    runtime.resume_approved(
+        request, recovery_record_id=recovery_record_id,
+        tool_spec_digest=tool_spec_digest, policy_version="policy:e2:v1",
+        authorize_restart=lambda submitted: True,
+    )
+
+
+def _run_e4_process_crash(tmp_path, case, mode):
+    runtime, approval, _, _, recovery, checkpoints, request, pending, record, _ = case
+    approval.approve(pending.approval_ref, approver_ref="approver:1")
+    # Close every parent-side SQLite connection before the spawned process opens
+    # its own connections. The worker receives only serializable request data.
+    recovery.close()
+    checkpoints.close()
+    approval._store.close()
+
+    marker_path = str(tmp_path / "adapter-invocations.log")
+    context = multiprocessing.get_context("spawn")
+    ready = context.Event()
+    release = context.Event()
+    process = context.Process(
+        target=_e4_crash_worker,
+        args=(
+            str(tmp_path), request, pending.recovery_record_id,
+            record.tool_spec_digest, mode, ready, release, marker_path,
+        ),
+    )
+    process.start()
+    try:
+        assert ready.wait(30), "worker did not reach the requested crash boundary"
+    finally:
+        if process.is_alive():
+            process.terminate()
+        process.join(10)
+    assert process.exitcode is not None
+    assert process.exitcode != 0
+    return marker_path, request, pending, record
+
+
+def _reopen_e4_stores(tmp_path):
+    recovery = SQLitePreparedCallRecoveryStore(
+        str(tmp_path / "recovery.db"),
+        protector=HMACSHA256RecordProtector(b"e" * 32),
+    )
+    approval = ApprovalService(
+        ActorAuthorizer(), store=SQLiteApprovalStore(tmp_path / "approval.db"),
+    )
+    checkpoints = SQLiteCheckpointStore(str(tmp_path / "checkpoints.db"))
+    return recovery, approval, checkpoints
+
+
+def test_e4_spawned_process_killed_after_claim_before_adapter_is_not_replayed(tmp_path):
+    case = make_case(tmp_path)
+    marker_path, request, pending, record = _run_e4_process_crash(
+        tmp_path, case, "after_claim_before_adapter",
+    )
+    assert not Path(marker_path).exists()
+
+    recovery, approval, checkpoints = _reopen_e4_stores(tmp_path)
+    reconciler = RestartRecoveryReconciler(
+        recovery_store=recovery, approval_service=approval,
+        checkpoint_store=checkpoints,
+    )
+    result = reconciler.reconcile(
+        pending.recovery_record_id, request.tool_request,
+        tool_spec_digest=record.tool_spec_digest, policy_version="policy:e2:v1",
+    )
+    assert result.classification is RestartRecoveryClass.UNKNOWN_RECONCILE
+    assert result.recovery_state is PreparedCallState.UNKNOWN
+    assert result.approval_status is ApprovalStatus.APPROVED
+    assert checkpoints.load(request.run_id).run.state is RunState.AWAITING_APPROVAL
+
+    replay_adapter = _ProcessMarkerAdapter(marker_path)
+    replay_runtime, _, _, replay_checkpoints, _ = _make_independent_runtime(tmp_path, replay_adapter)
+    with pytest.raises(ToolRuntimePolicyError, match="not an eligible unclaimed restart candidate"):
+        replay_runtime.resume_approved(
+            request, recovery_record_id=pending.recovery_record_id,
+            tool_spec_digest=record.tool_spec_digest, policy_version="policy:e2:v1",
+            authorize_restart=lambda submitted: True,
+        )
+    assert not Path(marker_path).exists()
+
+    recovery.close()
+    approval._store.close()
+    checkpoints.close()
+    replay_runtime.recovery_coordinator.recovery_store.close()
+    replay_checkpoints.close()
+
+
+def test_e4_spawned_process_killed_after_adapter_return_before_terminal_is_not_replayed(tmp_path):
+    case = make_case(tmp_path)
+    marker_path, request, pending, record = _run_e4_process_crash(
+        tmp_path, case, "after_adapter_before_terminal",
+    )
+    assert Path(marker_path).read_text(encoding="utf-8").splitlines() == ["invoked"]
+
+    recovery, approval, checkpoints = _reopen_e4_stores(tmp_path)
+    reconciler = RestartRecoveryReconciler(
+        recovery_store=recovery, approval_service=approval,
+        checkpoint_store=checkpoints,
+    )
+    result = reconciler.reconcile(
+        pending.recovery_record_id, request.tool_request,
+        tool_spec_digest=record.tool_spec_digest, policy_version="policy:e2:v1",
+    )
+    assert result.classification is RestartRecoveryClass.UNKNOWN_RECONCILE
+    assert result.recovery_state is PreparedCallState.UNKNOWN
+    assert result.approval_status is ApprovalStatus.CONSUMED
+    assert result.checkpoint_state is RunState.FAILED
+    assert checkpoints.load(request.run_id).steps[0].state is StepState.UNKNOWN
+
+    replay_adapter = _ProcessMarkerAdapter(marker_path)
+    replay_runtime, _, _, replay_checkpoints, _ = _make_independent_runtime(tmp_path, replay_adapter)
+    with pytest.raises(ToolRuntimePolicyError, match="not an eligible unclaimed restart candidate"):
+        replay_runtime.resume_approved(
+            request, recovery_record_id=pending.recovery_record_id,
+            tool_spec_digest=record.tool_spec_digest, policy_version="policy:e2:v1",
+            authorize_restart=lambda submitted: True,
+        )
+    assert Path(marker_path).read_text(encoding="utf-8").splitlines() == ["invoked"]
+
+    recovery.close()
+    approval._store.close()
+    checkpoints.close()
+    replay_runtime.recovery_coordinator.recovery_store.close()
+    replay_checkpoints.close()
