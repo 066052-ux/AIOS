@@ -1509,3 +1509,60 @@ def test_e4_restart_discards_h003_and_marks_claim_unknown_when_checkpoint_read_f
     assert recovery.get(pending.recovery_record_id).state is PreparedCallState.UNKNOWN
     assert set(runtime.tool_gateway._prepared) == prepared_before
     assert adapter.calls == []
+
+
+def test_e4_approval_binding_failure_aborts_durable_record_and_discards_h003(tmp_path):
+    case = make_case(tmp_path)
+    runtime, approval, adapter, policy, recovery, _, request, _, _, _ = case
+    coordinator = runtime.recovery_coordinator
+    captured = {}
+    original_prepare = runtime.tool_gateway.prepare
+    original_create_record = coordinator.create_record
+    original_create_request = approval.create_request
+    original_discard = runtime.tool_gateway.discard_prepared
+
+    def capture_prepare(tool_request):
+        prepared = original_prepare(tool_request)
+        captured["prepared_ref"] = prepared.prepared_call_ref
+        return prepared
+
+    def capture_create_record(**kwargs):
+        record = original_create_record(**kwargs)
+        captured["record_id"] = record.record_id
+        return record
+
+    def capture_create_request(permission, decision, *, requested_by):
+        record = original_create_request(
+            permission, decision, requested_by=requested_by,
+        )
+        captured["approval_ref"] = record.approval_ref
+        return record
+
+    discarded = []
+
+    def capture_discard(prepared_ref):
+        result = original_discard(prepared_ref)
+        discarded.append((prepared_ref, result))
+        return result
+
+    runtime.tool_gateway.prepare = capture_prepare
+    coordinator.create_record = capture_create_record
+    approval.create_request = capture_create_request
+    runtime.tool_gateway.discard_prepared = capture_discard
+
+    def fail_binding(_record_id, _approval_ref):
+        raise RuntimeError("injected H004-D3 approval binding failure")
+
+    coordinator.bind_approval = fail_binding
+
+    with pytest.raises(RuntimeError, match="injected H004-D3 approval binding failure"):
+        runtime.prepare(request)
+
+    durable = recovery.get(captured["record_id"])
+    assert durable.state is PreparedCallState.ABORTED
+    assert durable.reason_code == "prepare_approval_binding_failed"
+    assert approval.get(captured["approval_ref"]).status is ApprovalStatus.PENDING
+    assert discarded == [(captured["prepared_ref"], True)]
+    assert runtime._pending == {}
+    assert adapter.calls == []
+    assert policy.calls == 1
