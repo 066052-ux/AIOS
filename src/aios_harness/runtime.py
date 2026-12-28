@@ -14,7 +14,8 @@ from .evaluator import (
 )
 from .kernel import (
     CheckpointStore, ExecutionBudget, ExecutionCheckpoint, ExecutionResult,
-    ExecutionUsage, LocalExecutionKernel, StepExecutionResult, UnknownStepOutcome,
+    ExecutionUsage, InMemoryCheckpointStore, LocalExecutionKernel, StepExecutionResult,
+    UnknownStepOutcome,
 )
 from .model_gateway import (
     ModelGateway, ModelGatewayResult, ModelOutcome, ModelRequest, context_messages,
@@ -122,25 +123,24 @@ class AgentHarnessRuntime:
     def __init__(
         self,
         *,
-        context_gateway: ContextGateway,
-        model_gateway: ModelGateway,
-        checkpoint_store: CheckpointStore,
+        context_gateway: ContextGateway | None = None,
+        model_gateway: ModelGateway | None = None,
+        checkpoint_store: CheckpointStore | None = None,
         evaluator: DeterministicEvaluator | None = None,
         recovery_planner: RecoveryPlanner | None = None,
         telemetry: OperationalTelemetry | None = None,
         policy: RuntimePolicy | None = None,
     ) -> None:
-        for name, component, method in (
-            ("context_gateway", context_gateway, "retrieve"),
-            ("model_gateway", model_gateway, "invoke"),
-            ("checkpoint_store", checkpoint_store, "load"),
-        ):
-            if not callable(getattr(component, method, None)):
-                raise ValueError(f"{name} does not implement {method}")
+        if context_gateway is not None and not callable(getattr(context_gateway, "retrieve", None)):
+            raise ValueError("context_gateway does not implement retrieve")
+        if model_gateway is not None and not callable(getattr(model_gateway, "invoke", None)):
+            raise ValueError("model_gateway does not implement invoke")
+        if checkpoint_store is not None and not all(callable(getattr(checkpoint_store, name, None)) for name in ("load", "save")):
+            raise ValueError("checkpoint_store must implement load and save")
         self.context_gateway = context_gateway
         self.model_gateway = model_gateway
-        self.checkpoint_store = checkpoint_store
-        self.kernel = LocalExecutionKernel(checkpoint_store)
+        self.checkpoint_store = checkpoint_store or InMemoryCheckpointStore()
+        self.kernel = LocalExecutionKernel(self.checkpoint_store)
         self.evaluator = evaluator or DeterministicEvaluator()
         self.recovery_planner = recovery_planner or RecoveryPlanner()
         self.telemetry = telemetry
@@ -181,16 +181,31 @@ class AgentHarnessRuntime:
             actual = (model.task_id, model.run_id, model.plan_id, model.plan_version, model.actor_ref, model.scope)
             if actual != expected or model.step_id not in {step.step_id for step in plan.steps}:
                 raise RuntimeIdentityError("ModelRequest identity does not match task, run, and plan")
-        if request.checkpoint is not None:
-            raise RuntimePolicyError("checkpoint resume is not enabled in H010-C")
+        resumed = request.checkpoint is not None
+        if resumed:
+            checkpoint = request.checkpoint
+            assert checkpoint is not None
+            if (checkpoint.run.run_id != request.run_id or checkpoint.run.task_id != task.task_id
+                    or checkpoint.plan.plan_id != plan.plan_id or checkpoint.plan.version != plan.version):
+                raise RuntimeIdentityError("checkpoint identity does not match this run request")
+            if checkpoint.plan != plan:
+                raise RuntimeIdentityError("checkpoint plan payload differs from the supplied plan")
+            if checkpoint.run.state.value != "PAUSED":
+                raise RuntimePolicyError("only a PAUSED checkpoint can enter the resume path")
+            if checkpoint.budget != request.budget:
+                raise RuntimePolicyError("resume cannot replace the persisted execution budget")
         return RuntimePreflight(
             task.task_id, request.run_id, plan.plan_id, plan.version,
             tuple(step.step_id for step in plan.steps), task.task_class,
-            request.budget.max_steps, False,
+            request.budget.max_steps, resumed,
         )
 
     def run(self, request: RunRequest, *, evaluation_profile: EvaluationProfile | None = None) -> RunResult:
         preflight = self.preflight(request)
+        if request.checkpoint is not None:
+            raise RuntimePolicyError("checkpoint resume is not enabled in H010-C")
+        if self.context_gateway is None or self.model_gateway is None:
+            raise RuntimePolicyError("runtime execution requires injected context and model gateways")
         if len(request.plan.steps) != 1:
             raise RuntimePolicyError("H010-C currently requires exactly one model-backed plan step")
         if request.context_request is None or request.model_request is None:
