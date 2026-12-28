@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import FrozenInstanceError
+from dataclasses import FrozenInstanceError, replace
 
 import pytest
 
@@ -121,3 +121,20 @@ def test_migration_bundle_rejects_invalid_or_duplicate_inputs(kwargs):
 
     with pytest.raises(ValueError):
         prepare_recovery_migration_bundle(signer=Signer(), **kwargs)
+
+
+def test_migration_bundle_verification_rejects_tampered_artifact_payload():
+    signer = HMACSHA256RecordProtector(
+        b"migration-key-material-32-bytes!!", key_id="kms:migration:v1",
+    )
+    bundle = prepare_recovery_migration_bundle(
+        database_id="recovery-db:test", source_schema_version=1, target_schema_version=7,
+        snapshot_digest=b"S" * 32, key_id=signer.key_id, signer=signer,
+        payloads=(("record:a", "legacy_anchor", b"anchor"),),
+    )
+    artifact = bundle.artifacts[0]
+    tampered = replace(artifact, canonical_payload=artifact.canonical_payload + b"tampered")
+    bad_bundle = replace(bundle, artifacts=(tampered,))
+
+    with pytest.raises(ValueError, match="verification failed"):
+        verify_prepared_recovery_migration_bundle(bad_bundle, signer)
