@@ -17,6 +17,7 @@ from aios_harness.migration import (
     apply_recovery_migration_v4_to_v5,
     apply_recovery_migration_v5_to_v6,
     apply_recovery_migration_sequence,
+    prepare_full_recovery_migration_sequence,
     prepare_recovery_migration_v4_to_v5,
     prepare_recovery_migration_v5_to_v6,
     prepare_recovery_migration_v2_to_v3,
@@ -3302,6 +3303,94 @@ def test_atomic_migration_sequence_applies_v5_to_v7_with_typed_and_generic_stage
             "WHERE singleton = 1"
         ).fetchone()
         assert allocator is not None and allocator[0] > 0
+        assert not connection.in_transaction
+    finally:
+        connection.close()
+
+
+def test_full_prepared_migration_sequence_v2_to_v7_is_atomic_and_non_mutating(
+    tmp_path,
+):
+    protector = HMACSHA256RecordProtector(_KEY)
+    database_id = "recovery-db:full-sequence-v2-v7"
+    connection = _schema_v2_migration_fixture(
+        tmp_path / "full-sequence-v2-v7.db", protector,
+    )
+
+    class Signer:
+        def sign(self, key_id, canonical_payload):
+            assert key_id == protector.key_id
+            assert not connection.in_transaction
+            return protector.protect(canonical_payload)
+
+    try:
+        prepared = prepare_full_recovery_migration_sequence(
+            connection,
+            database_id=database_id,
+            signing_key_id=protector.key_id,
+            signer=Signer(),
+            verifiers=((protector.key_id, protector),),
+        )
+        # Preparation advances only its private shadow copy.
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert not connection.in_transaction
+
+        target = apply_recovery_migration_sequence(
+            connection, prepared,
+            verifiers=((protector.key_id, protector),),
+            legacy_record_verifiers=((protector.key_id, protector),),
+        )
+        assert target == 7
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 7
+        for table in (
+            "prepared_call_recovery_legacy_anchors",
+            "prepared_call_recovery_event_chain_heads",
+            "prepared_call_recovery_event_id_heads",
+            "prepared_call_recovery_event_id_allocator",
+        ):
+            assert connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+                (table,),
+            ).fetchone() is not None
+        assert connection.execute(
+            "SELECT key_id FROM prepared_call_recovery WHERE record_id = ?",
+            (_record().record_id,),
+        ).fetchone()[0] == protector.key_id
+        assert not connection.in_transaction
+    finally:
+        connection.close()
+
+
+def test_full_prepared_migration_sequence_v1_to_v7_handles_empty_legacy_store(
+    tmp_path,
+):
+    protector = HMACSHA256RecordProtector(_KEY)
+    connection = _schema_v1_migration_fixture(
+        tmp_path / "full-sequence-v1-v7.db",
+    )
+
+    class Signer:
+        def sign(self, key_id, canonical_payload):
+            assert key_id == protector.key_id
+            assert not connection.in_transaction
+            return protector.protect(canonical_payload)
+
+    try:
+        prepared = prepare_full_recovery_migration_sequence(
+            connection,
+            database_id="recovery-db:full-sequence-v1-v7",
+            signing_key_id=protector.key_id,
+            signer=Signer(),
+            verifiers=((protector.key_id, protector),),
+        )
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 1
+        target = apply_recovery_migration_sequence(
+            connection, prepared,
+            verifiers=((protector.key_id, protector),),
+            legacy_record_verifiers=((protector.key_id, protector),),
+        )
+        assert target == 7
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 7
         assert not connection.in_transaction
     finally:
         connection.close()
