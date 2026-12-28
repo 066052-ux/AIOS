@@ -639,3 +639,12 @@ This is an adjacent v5→v6 migration primitive, not a unified v1→v7 migration
 The sequence coordinator consumes prepared artifacts and intermediate snapshots; it does not itself simulate or prepare those intermediate schema states. Preparation must therefore construct and sign each stage against the exact expected post-state of the preceding stage. This is intentional: the apply coordinator refuses to infer or manufacture migration artifacts while holding the database write lock.
 
 The coordinator provides atomicity for the schema/data changes within one SQLite database transaction. It does not provide atomicity with external KMS systems, other databases, or external side effects. All remote signing must finish before apply begins.
+#### 18.37 Full v1→v7 sequence preparation from a live SQLite connection
+
+`prepare_full_recovery_migration_sequence` accepts an idle source connection, database identity, active signing key, and the exact local historical verifier inventory. It creates a private in-memory SQLite backup and advances only that shadow database through the adjacent schema primitives. For each version, it captures the exact intermediate logical snapshot, prepares the typed or generic stage artifact, signs outside any SQLite transaction, then applies the transaction-neutral primitive to the shadow copy before preparing the next stage.
+
+The supported source range is schema v1 through v6; the target is schema v7. The returned `PreparedRecoveryMigrationSequence` contains the ordered v1→v2, v2→v3, v3→v4, v4→v5, v5→v6, and v6→v7 stages that apply to the source version onward. The source connection is not modified during preparation. The existing sequence apply function later rechecks the initial snapshot and every intermediate snapshot under one `BEGIN IMMEDIATE`, then commits all steps once.
+
+Historical verifier inventory must be complete and key-ID exact. Because schema v3 has a single key identity for both legacy record verification and anchor authentication, `legacy_record_key_id` must equal the signing key ID for this protocol version. No implicit key substitution or historical key fallback is performed.
+
+The shadow database is a logical preparation aid, not a durable backup or a second source of truth. The source database is protected by the initial snapshot compare-and-swap at apply time. The coordinator still does not detect whole-database rollback without an external trusted anchor, and the sequence does not provide atomicity with remote KMS, another database, or external side effects.
