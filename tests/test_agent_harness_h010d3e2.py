@@ -68,6 +68,26 @@ class Adapter:
         return AdapterResult(ToolOutcome.SUCCEEDED, normalized_output_ref="result:e2")
 
 
+def _race_recovery_record_in_process(db_path, record_id, start_event, result_queue):
+    store = SQLitePreparedCallRecoveryStore(
+        db_path, protector=HMACSHA256RecordProtector(b"e" * 32),
+    )
+    try:
+        if not start_event.wait(timeout=10):
+            raise TimeoutError("cross-process CAS race start barrier timed out")
+        try:
+            updated = store.transition(
+                record_id, expected_version=1,
+                new_state=PreparedCallState.ABORTED,
+                reason_code="cross_process_same_record_abort",
+            )
+            result_queue.put(("success", updated.state.value, updated.version))
+        except RecoveryVersionConflict:
+            result_queue.put(("version_conflict", record_id))
+    finally:
+        store.close()
+
+
 def _transition_recovery_record_in_process(db_path, record_id, start_event, result_queue):
     store = SQLitePreparedCallRecoveryStore(
         db_path, protector=HMACSHA256RecordProtector(b"e" * 32),
@@ -824,6 +844,66 @@ def test_recovery_store_concurrent_cas_allows_only_one_transition(tmp_path):
     assert final.state is PreparedCallState.ABORTED
     assert final.version == record.version + 1
     assert len(recovery_a.list_events(record.record_id)) == 3
+
+
+def test_recovery_store_same_record_cas_race_across_processes_has_one_winner(tmp_path):
+    case = make_case(tmp_path)
+    recovery = case[4]
+    original = recovery.get(case[7].recovery_record_id)
+    record_id = "recovery:cross-process-same-record-race"
+    raced = replace(
+        original,
+        record_id=record_id,
+        state=PreparedCallState.PREPARED,
+        version=1,
+        reason_code="created",
+        approval_ref=None,
+    )
+    recovery.create(raced)
+    db_path = str(tmp_path / "recovery.db")
+    recovery.close()
+
+    context = multiprocessing.get_context("spawn")
+    start_event = context.Event()
+    result_queue = context.Queue()
+    processes = [
+        context.Process(
+            target=_race_recovery_record_in_process,
+            args=(db_path, record_id, start_event, result_queue),
+        )
+        for _ in range(2)
+    ]
+    for process in processes:
+        process.start()
+    start_event.set()
+
+    results = [result_queue.get(timeout=15) for _ in processes]
+    for process in processes:
+        process.join(timeout=15)
+        if process.is_alive():
+            process.terminate()
+            process.join(timeout=5)
+            pytest.fail("cross-process same-record CAS worker did not exit")
+        assert process.exitcode == 0
+
+    assert sum(result[0] == "success" for result in results) == 1
+    assert sum(result[0] == "version_conflict" for result in results) == 1
+    winner = next(result for result in results if result[0] == "success")
+    assert winner[1:] == (PreparedCallState.ABORTED.value, 2)
+
+    reopened = SQLitePreparedCallRecoveryStore(
+        db_path, protector=HMACSHA256RecordProtector(b"e" * 32),
+    )
+    try:
+        durable = reopened.get(record_id)
+        assert durable.state is PreparedCallState.ABORTED
+        assert durable.version == 2
+        events = reopened.list_events(record_id)
+        assert len(events) == 2
+        assert events[-1]["record_version"] == 2
+        assert events[-1]["payload"]["to_state"] == PreparedCallState.ABORTED.value
+    finally:
+        reopened.close()
 
 
 def test_recovery_store_different_records_transition_across_processes(tmp_path):
