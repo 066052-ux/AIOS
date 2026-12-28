@@ -467,3 +467,10 @@ The snapshot table allowlist has been checked against the actual SQLitePreparedC
 The complete-inventory derivation also rejects snapshots whose table-name set is not exactly the six-table migration allowlist. This prevents a syntactically valid, re-digested snapshot that omits an allowlisted table from being treated as complete. This remains a logical snapshot contract, not a defense against a caller that substitutes a wholly different trusted database identity or an out-of-band database rollback.
 
 The complete-inventory parser also validates the snapshot envelope's schema-object tuple shape, event AUTOINCREMENT sequence shape, table presence/absence consistency, non-empty column metadata for present tables, unique column names, and row-to-column cardinality. Malformed or internally inconsistent snapshot envelopes are rejected before any remote signing request is made.
+
+
+### 18.17 Deterministic schema migration plan
+
+`build_recovery_migration_plan(snapshot, target_schema_version=...)` now emits an immutable, snapshot-bound plan for adjacent schema transitions within the currently implemented v1–v7 schema history. The plan binds database identity, source/target versions, snapshot digest, and deterministic migration ID. It enumerates each adjacent transition and its required invariants: v1→v2 authentication metadata; v2→v3 legacy-prefix anchors (without re-certifying legacy events); v3→v4 authenticated event chain; v4→v5 key identity/resolution; v5→v6 event identity head; v6→v7 monotonic event-ID allocator.
+
+This is a reviewable planning primitive only. It does not execute or transform schema/data, does not prove that each legacy migration can be safely replayed against every database shape, and does not yet implement a coordinator. Targets above v7 are rejected until a concrete schema migration and acceptance matrix are defined. The executor must consume the immutable plan, derive its writes from the captured snapshot, prepare remote signatures outside SQLite transactions, then acquire `BEGIN IMMEDIATE`, revalidate the snapshot, verify locally, apply all changes, update `user_version`, and commit atomically.
