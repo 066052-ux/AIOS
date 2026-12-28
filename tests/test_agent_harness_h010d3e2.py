@@ -731,13 +731,11 @@ def test_recovery_store_independent_records_transition_concurrently_without_cros
         protector=HMACSHA256RecordProtector(b"e" * 32),
     )
     original = recovery_a.get(case[7].recovery_record_id)
+    # Keep the immutable request-binding fields unchanged; only the
+    # storage identity differs, so the persisted digest remains verifiable.
     independent = replace(
         original,
         record_id="recovery:independent",
-        run_id="run:independent",
-        task_id="task:independent",
-        plan_id="plan:independent",
-        step_id="step:independent",
         approval_ref=None,
     )
     recovery_a.create(independent)
