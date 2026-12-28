@@ -172,6 +172,7 @@ on:
       - feat/aios-agent-harness-h010d3d-recovery-runtime
       - feat/aios-agent-harness-h010d3e-runtime-recovery-integration-design
       - feat/aios-agent-harness-h010d3e1-runtime-bridge
+      - feat/aios-agent-harness-h010d3e2-restart-reconciliation-design
 
 jobs:
   test:
