@@ -4,7 +4,7 @@ from aios_harness.context import ContextRequest
 from aios_harness.contracts import (
     Plan, PlanStep, RiskTier, SideEffectClass, TaskClass, TaskEnvelope,
 )
-from aios_harness.kernel import ExecutionBudget, LocalExecutionKernel, StepExecutionResult
+from aios_harness.kernel import ExecutionBudget, ExecutionControl, LocalExecutionKernel, StepExecutionResult
 from aios_harness.runtime import (
     AgentHarnessRuntime, RunRequest, RuntimeIdentityError, RuntimePolicyError,
 )
@@ -101,8 +101,12 @@ def test_preflight_accepts_matching_context_request():
 def test_preflight_validates_persisted_checkpoint_identity_and_budget():
     task = make_task()
     plan = make_plan(PlanStep("s1", "local"))
+    control = ExecutionControl()
+    def pause_after_step(step, outputs):
+        control.request_pause()
+        return StepExecutionResult(output="ok")
     execution = LocalExecutionKernel().execute(
-        plan, run_id="r1", runner=lambda step, outputs: StepExecutionResult(output="ok")
+        plan, run_id="r1", runner=pause_after_step, control=control
     )
     request = RunRequest(task, plan, "r1", checkpoint=execution.checkpoint)
     result = AgentHarnessRuntime().preflight(request)
