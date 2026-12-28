@@ -251,3 +251,11 @@ This is a partial Gate 1 prerequisite, not a completed KMS-safe persistence refa
 The allocator's guarantee is limited to SQLite's committed local high-water state under the configured database durability model. It does not provide an external monotonic anchor and cannot detect whole-database rollback or a privileged attacker rewriting an unused reservation gap. Do not describe it as protection against arbitrary database-file tampering. A future threat model requiring rollback resistance must add a separately trusted monotonic anchor.
 
 Validation: exact code commit `dcc813187114271c95c17f18b154aba7dc1ccdad` passed GitHub Actions Run `52328617068` with 1,194 tests in 37.19 seconds. Coverage includes durable reservation gaps, six-process reservation races, v6→v7 migration seeding, rejection of allocator rollback below committed history, and a stale-CAS loser consuming an ID without reuse. This evidence validates the local allocator implementation, not remote-KMS transaction safety or production readiness.
+
+### 17.1 Allocator exhaustion boundary and exact-head validation
+
+The allocator now rejects a high-water mark at or above the signed SQLite INTEGER maximum (2^63 - 1) before attempting to increment it. The operation raises `RecoveryStoreError`, rolls back the reservation transaction, and leaves the persisted high-water mark unchanged. It must not wrap, overflow, or reuse an earlier event ID.
+
+Validation: exact PR head `26561828c3c4f9f0e87fdaa87e6e50d5b9a5a9f1` passed GitHub Actions Run `52329306962` with **1,195 tests passed** in 53.71 seconds. The workflow checked out PR merge commit `63df25bbc08019ef862963b4ac122b5bee7a59a5`, which contains that exact PR head. The additional test `test_recovery_event_id_allocator_exhaustion_fails_without_overflow` verifies the exhaustion error and unchanged high-water state.
+
+This validation covers the local Schema v7 allocator and its exhaustion boundary only. It does not establish that remote signing or remote verification is safe inside the current store; Gate 1's prepare/sign/local-verify/CAS refactor remains outstanding.
