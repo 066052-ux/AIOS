@@ -128,10 +128,8 @@ def test_durable_bridge_persists_recovery_and_approval_before_returning_pending(
 
     assert result.pending_approval is True
     assert result.approval_ref is not None
-    record = recovery.get_by_run_step(request.run_id, request.step_id) if hasattr(recovery, "get_by_run_step") else None
-    if record is None:
-        records = recovery.list_records(limit=20) if hasattr(recovery, "list_records") else ()
-        record = next(item for item in records if item.run_id == request.run_id)
+    record = recovery.get(result.recovery_record_id)
+    assert result.recovery_record_id is not None
     assert record.state is PreparedCallState.AWAITING_APPROVAL
     assert record.approval_ref == result.approval_ref
     assert approval.get(result.approval_ref).status is ApprovalStatus.PENDING
@@ -153,8 +151,7 @@ def test_durable_bridge_approval_executes_via_recovery_coordinator_once(tmp_path
     assert result.checkpoint.run.state is RunState.SUCCEEDED
     assert result.checkpoint.steps[0].state is StepState.SUCCEEDED
     assert approval.get(pending.approval_ref).status is ApprovalStatus.CONSUMED
-    records = recovery.list_records(limit=20) if hasattr(recovery, "list_records") else ()
-    record = next(item for item in records if item.run_id == request.run_id)
+    record = recovery.get(pending.recovery_record_id)
     assert record.state is PreparedCallState.SUCCEEDED
     assert policy.calls == 1
     assert len(adapter.calls) == 1
@@ -171,7 +168,6 @@ def test_durable_bridge_rejection_is_mirrored_without_adapter_execution(tmp_path
     assert result.checkpoint.run.state is RunState.CANCELLED
     assert result.checkpoint.steps[0].state is StepState.CANCELLED
     assert approval.get(pending.approval_ref).status is ApprovalStatus.REJECTED
-    records = recovery.list_records(limit=20) if hasattr(recovery, "list_records") else ()
-    record = next(item for item in records if item.run_id == request.run_id)
+    record = recovery.get(pending.recovery_record_id)
     assert record.state is PreparedCallState.REJECTED
     assert adapter.calls == []
