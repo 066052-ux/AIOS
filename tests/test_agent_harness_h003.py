@@ -72,6 +72,8 @@ def decision_for(request, effect, reason="POLICY_ALLOWED"):
         effect=effect,
         reason_code=reason,
         request_digest=request.arguments_digest,
+        plan_id=request.plan_id,
+        plan_version=request.plan_version,
         actor_ref=request.actor_ref,
         scope=request.scope,
         tool_name=request.tool_name,
@@ -87,7 +89,8 @@ class MismatchedPolicy:
 
 def make_request(**overrides):
     values = dict(
-        task_id="task:1", step_id="step:1", actor_ref="user:1",
+        task_id="task:1", plan_id="plan:1", plan_version=1,
+        step_id="step:1", actor_ref="user:1",
         scope="project:1", tool_name="crm", tool_version="v1",
         action="read_customer", arguments={"customer_id": "c-1"},
         resource_ref="customer:c-1",
