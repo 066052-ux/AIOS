@@ -547,3 +547,47 @@ def test_audit_event_authenticator_detects_envelope_and_digest_tampering():
 def test_audit_event_envelope_rejects_invalid_or_noncanonical_fields(overrides):
     with pytest.raises(ValueError):
         _event_envelope(**overrides)
+
+
+def _event_chain_head(**overrides):
+    values = {
+        "record_id": "recovery:event-integrity",
+        "last_event_id": 7,
+        "last_record_version": 4,
+        "chain_digest": hashlib.sha256(b"chain").hexdigest(),
+        "key_id": "test-key-v1",
+    }
+    values.update(overrides)
+    return _canonical_event_chain_head(**values)
+
+
+def test_event_chain_head_is_canonical_and_authenticated():
+    protector = HMACSHA256RecordProtector(_KEY)
+    first = _event_chain_head()
+    second = _event_chain_head(
+        record_id="recovery:event-integrity",
+        last_event_id=7,
+        last_record_version=4,
+        chain_digest=hashlib.sha256(b"chain").hexdigest(),
+        key_id="test-key-v1",
+    )
+    assert first == second
+    assert first.startswith(b"AIOS-H010-D3-EVENT-CHAIN-HEAD-v1\\0")
+    authenticator = _event_chain_head_authenticator(protector, first)
+    assert _verify_event_chain_head_authenticator(protector, first, authenticator)
+    assert not _verify_event_chain_head_authenticator(protector, first + b" ", authenticator)
+    assert not _verify_event_chain_head_authenticator(protector, first, b"tampered")
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"last_event_id": 0},
+        {"last_record_version": True},
+        {"chain_digest": "not-a-digest"},
+        {"protocol_version": 2},
+    ],
+)
+def test_event_chain_head_rejects_invalid_fields(overrides):
+    with pytest.raises(ValueError):
+        _event_chain_head(**overrides)
