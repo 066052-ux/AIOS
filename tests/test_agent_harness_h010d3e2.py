@@ -265,6 +265,7 @@ def test_recovery_begin_immediate_lock_timeout_rolls_back_and_store_recovers(tmp
     recovery = case[4]
     record_id = case[7].recovery_record_id
     before = recovery.get(record_id)
+    events_before = recovery.list_events(record_id)
     db_path = str(tmp_path / "recovery.db")
     recovery.close()
 
@@ -293,7 +294,7 @@ def test_recovery_begin_immediate_lock_timeout_rolls_back_and_store_recovers(tmp
         assert updated.state is PreparedCallState.ABORTED
         assert updated.version == before.version + 1
         events = short_timeout_store.list_events(record_id)
-        assert len(events) == 2
+        assert len(events) == len(events_before) + 1
         assert events[-1]["payload"]["reason_code"] == "retry_after_lock_release"
     finally:
         if lock_holder.in_transaction:
