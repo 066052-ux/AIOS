@@ -67,3 +67,42 @@ def test_concurrent_appends_use_database_transaction(tmp_path):
     other.append_run(**run("r2", 2))
     assert [x["sequence"] for x in store.list_runs()] == [1, 2]
     assert store.verify_runs()["status"] == "chain_valid"
+
+
+
+def test_integrity_check_and_backup_restore(tmp_path):
+    source_path = tmp_path / "source.db"
+    backup_path = tmp_path / "backup" / "kee-backup.db"
+    restored_path = tmp_path / "restored.db"
+
+    source = SQLiteKnowledgeStore(source_path)
+    source.append_run(**run("r1", 1))
+    source.save_snapshot(snapshot_id="k1", snapshot_type="knowledge",
+                         content={"records": [{"id": "x"}]}, recorded_at="2026-12-25")
+    assert source.integrity_check()["status"] == "ok"
+
+    result = source.backup_to(backup_path)
+    assert result["status"] == "backup_created"
+
+    restored = SQLiteKnowledgeStore(restored_path)
+    outcome = restored.restore_from(backup_path)
+    assert outcome["status"] == "restore_completed"
+    assert restored.counts() == {"inference_runs": 1, "snapshots": 1}
+    assert restored.verify_runs()["status"] == "chain_valid"
+    assert restored.get_snapshot("k1")["integrity_valid"] is True
+
+
+def test_backup_rejects_same_source_and_destination(tmp_path):
+    path = tmp_path / "same.db"
+    store = SQLiteKnowledgeStore(path)
+    with pytest.raises(ValueError, match="differ"):
+        store.backup_to(path)
+
+
+def test_migration_history_is_versioned_and_ordered(tmp_path):
+    store = SQLiteKnowledgeStore(tmp_path / "migrations.db")
+    with sqlite3.connect(store.database) as db:
+        versions = db.execute(
+            "SELECT version FROM kee_schema_migrations ORDER BY version"
+        ).fetchall()
+    assert versions == [(1,)]

@@ -22,12 +22,16 @@ Turn questions into structured, evidence-backed knowledge:
 - M005: deterministic proportional/linear pattern candidates, fit diagnostics and counterexample reporting.
 - M006: explicit model dependency composition with port and dimensional checks.
 - M007: safe formula canonicalization and conservative cross-domain candidate matching.
-- M008: auditable knowledge graph with provenance-linked relations, conflict queries and path/neighbor traversal.\n- M009: append-only feedback ledger and human-approved evolution lifecycle with regression and rollback gates.
+- M008: auditable knowledge graph with provenance-linked relations, conflict queries and path/neighbor traversal.
+- M009: append-only feedback ledger and human-approved evolution lifecycle with regression and rollback gates.
 - M010: demand-driven reasoning orchestrator combining existing KEE modules with per-stage status, timing and error isolation.
 - M011: indexed local knowledge retrieval, query trace, catalog audit and duplicate-review signals.
 - M012: offline labeled retrieval evaluation with Precision@k, Recall@k, MRR and NDCG@k.
 - M013: approval-gated knowledge lifecycle with versioned snapshots, stale-write protection, rollback and source metadata audits.
-- M014: conservative cross-domain formula fusion using normalized operator structure, explicit semantic metadata and unit/dimension compatibility.\n- M015: auditable hypothesis generation and falsification assessment with explicit predictions, counterexamples, evidence synthesis and reproducible input fingerprints.\n- M016: bounded local-knowledge research cycle combining retrieval, cross-domain fusion, hypothesis generation, optional explicit assessment and research-gap reporting.\n- M017: leakage-resistant out-of-sample holdout evaluation for proportional and linear pattern candidates.
+- M014: conservative cross-domain formula fusion using normalized operator structure, explicit semantic metadata and unit/dimension compatibility.
+- M015: auditable hypothesis generation and falsification assessment with explicit predictions, counterexamples, evidence synthesis and reproducible input fingerprints.
+- M016: bounded local-knowledge research cycle combining retrieval, cross-domain fusion, hypothesis generation, optional explicit assessment and research-gap reporting.
+- M017: leakage-resistant out-of-sample holdout evaluation for proportional and linear pattern candidates.
 
 M005 accepts explicit numeric observations and emits hypotheses only. It does not infer causality, perform arbitrary scientific discovery, or certify laws. See [M004 specification](docs/m004-synthesis.md), [M005 specification](docs/m005-discovery.md), [M006 specification](docs/m006-composition.md), [M007 specification](docs/m007-formula-structure.md), [M008 specification](docs/m008-knowledge-graph.md), [M009 specification](docs/m009-evolution.md) and [roadmap](docs/roadmap.md).
 
@@ -136,7 +140,17 @@ print(store.verify_runs())
 ```
 
 This is a local SQLite adapter, not a configured PostgreSQL/Supabase connection. See `docs/m027-durable-storage.md`.
-\n\n## M028 — Canonical knowledge contract\n\nThe `kee.knowledge_contract` module provides `validate_record`, `normalize_record`, `canonical_json` and `record_fingerprint` as a dependency-free shared record boundary. It checks the required envelope, supported types/statuses, provenance shape, ISO-8601 creation time and schema version. Normalization returns a detached canonical JSON copy; invalid/non-finite data fails closed. Structural validity does not establish factual truth or promote a record to `verified`; lifecycle and evidence-quality decisions remain with M013 and M020–M023. See [M028 specification](docs/m028-knowledge-contract.md).\n\n\n## M029 — Validated knowledge repository\n\n`KnowledgeRepository` connects M028 canonical records to M027 SQLite snapshots. `save_records` validates and normalizes each record before persistence, rejects duplicate IDs, and stores per-record SHA-256 fingerprints. `load_records` reloads records and verifies both snapshot and record-level integrity. Schema conformance and hash integrity do not establish truth or promote records to `verified`; lifecycle and evidence review remain separate. See [M029 specification](docs/m029-knowledge-repository.md).\n
+
+
+## M028 — Canonical knowledge contract
+
+The `kee.knowledge_contract` module provides `validate_record`, `normalize_record`, `canonical_json` and `record_fingerprint` as a dependency-free shared record boundary. It checks the required envelope, supported types/statuses, provenance shape, ISO-8601 creation time and schema version. Normalization returns a detached canonical JSON copy; invalid/non-finite data fails closed. Structural validity does not establish factual truth or promote a record to `verified`; lifecycle and evidence-quality decisions remain with M013 and M020–M023. See [M028 specification](docs/m028-knowledge-contract.md).
+
+
+## M029 — Validated knowledge repository
+
+`KnowledgeRepository` connects M028 canonical records to M027 SQLite snapshots. `save_records` validates and normalizes each record before persistence, rejects duplicate IDs, and stores per-record SHA-256 fingerprints. `load_records` reloads records and verifies both snapshot and record-level integrity. Schema conformance and hash integrity do not establish truth or promote records to `verified`; lifecycle and evidence review remain separate. See [M029 specification](docs/m029-knowledge-repository.md).
+
 
 ## M030 — Canonical record retrieval adapter
 
@@ -191,3 +205,28 @@ This is a local SQLite adapter, not a configured PostgreSQL/Supabase connection.
 ## M040 — Durable knowledge evolution scheduler
 
 `KnowledgeEvolutionScheduler` connects the M037 plan-only workflow with M038 task persistence and M039 verified feedback. It persists deterministic proposals, binds human approval and task start to the stored SHA-256 fingerprint, exposes a read-only queue, and verifies task event history. It does not invoke M036 handlers or bypass host authorization. See `docs/m040-scheduler.md`.
+
+
+## Current integration and release status
+
+Current package version: **0.40.0**. KEE V1.0 has not been released.
+
+- M041: versioned public Python API.
+- M042: optional MCP SDK v2 adapter with bounded local tools and host-authorized task reads.
+- M043: ordered SQLite migrations, integrity checks, backup and restore.
+- M044: host-controlled, deny-by-default Agent Runtime with approval expiry, policy version, task fingerprints, timeouts, idempotency and audit chain.
+- M045: offline end-to-end lifecycle and restart/recovery acceptance.
+- M046: Python 3.11/3.12/3.13 CI matrix, wheel build and clean virtual-environment install.
+- M047: host authorization and approval event-chain hardening.
+
+The latest security-hardened CI run passed **289 tests on each supported Python version** and verified wheel installation, CLI, public API, MCP adapter and bundled registry imports. This does not establish live ChatGPT plugin connectivity or production host deployment.
+
+MCP does not expose Agent Runtime execution. External identity, credentials, authorization policy, network access and real-world handler compensation remain host responsibilities. Retrieval evaluation remains a smoke/limited-label benchmark, not a representative quality guarantee.
+
+
+## Audit and release traceability
+
+See [M001–M040 source/test/specification traceability](docs/KEE_M001_M040_TRACEABILITY.md), [baseline audit](docs/KEE_V1_BASELINE_AUDIT.md) and [V1.0 release readiness checklist](docs/KEE_V1_RELEASE_READINESS.md). The traceability table is a repository inventory, not a substitute for the remaining line-by-line manual review.
+
+
+The targeted security review and residual deployment risks are recorded in [KEE V1.0 Security Review](docs/KEE_V1_SECURITY_REVIEW.md). It is not an independent security certification.
