@@ -1327,3 +1327,48 @@ def test_e4_h006_evaluation_failure_after_terminal_checkpoint_does_not_replay(tm
             authorize_restart=lambda submitted: True,
         )
     assert len(adapter.calls) == 1
+
+
+def test_e4_prepare_discards_h003_capability_when_tool_spec_binding_fails(tmp_path, monkeypatch):
+    case = make_case(tmp_path)
+    runtime, _, _, _, _, _, request, _, _, _ = case
+    original_prepare = runtime.tool_gateway.prepare
+    prepared_refs = []
+
+    def mismatched_prepare(tool_request):
+        prepared = original_prepare(tool_request)
+        prepared_refs.append(prepared.prepared_call_ref)
+        mismatched_permission = replace(
+            prepared.permission_request, side_effect_class=SideEffectClass.NONE,
+        )
+        return replace(prepared, permission_request=mismatched_permission)
+
+    monkeypatch.setattr(runtime.tool_gateway, "prepare", mismatched_prepare)
+    with pytest.raises(ToolRuntimePolicyError, match="side-effect class differs"):
+        runtime.prepare(request)
+
+    assert len(prepared_refs) == 1
+    assert runtime.tool_gateway.discard_prepared(prepared_refs[0]) is False
+
+
+def test_e4_prepare_discards_h003_capability_when_d3_record_creation_fails(tmp_path, monkeypatch):
+    case = make_case(tmp_path)
+    runtime, _, _, _, _, _, request, _, _, _ = case
+    original_prepare = runtime.tool_gateway.prepare
+    prepared_refs = []
+
+    def capture_prepare(tool_request):
+        prepared = original_prepare(tool_request)
+        prepared_refs.append(prepared.prepared_call_ref)
+        return prepared
+
+    def fail_create_record(**kwargs):
+        raise RuntimeError("injected D3 recovery record creation failure")
+
+    monkeypatch.setattr(runtime.tool_gateway, "prepare", capture_prepare)
+    monkeypatch.setattr(runtime.recovery_coordinator, "create_record", fail_create_record)
+    with pytest.raises(RuntimeError, match="D3 recovery record creation failure"):
+        runtime.prepare(request)
+
+    assert len(prepared_refs) == 1
+    assert runtime.tool_gateway.discard_prepared(prepared_refs[0]) is False
