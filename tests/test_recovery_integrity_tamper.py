@@ -3027,7 +3027,7 @@ def test_v5_to_v6_rejects_missing_or_extra_event_identity_heads(tmp_path):
             prepared.heads[0],
             record_id=prepared.heads[0].record_id + ":extra",
         )
-        with pytest.raises(ValueError, match="does not match verified snapshot history"):
+        with pytest.raises(ValueError, match="inventory is incomplete"):
             verify_prepared_recovery_migration_v5_to_v6(
                 replace(prepared, heads=prepared.heads + (extra,)),
                 verifier=protector,
