@@ -15,6 +15,7 @@ from aios_harness.migration import (
     prepare_recovery_migration_bundle_from_snapshot,
     assert_recovery_migration_snapshot_unchanged,
     RecoveryMigrationSnapshotConflict,
+    verify_prepared_recovery_migration_bundle_for_snapshot,
 )
 
 
@@ -410,3 +411,35 @@ def test_recovery_migration_snapshot_uses_one_consistent_wal_read_snapshot(tmp_p
         reader.rollback()
         reader.close()
         writer.close()
+
+
+
+def test_snapshot_bound_bundle_verification_rejects_other_database_state():
+    connection = _snapshot_connection()
+    snapshot = capture_recovery_migration_snapshot(connection, database_id="db:verify")
+    signer = _HMACSignerAdapter(HMACSHA256RecordProtector(
+        b"migration-key-material-32-bytes!!", key_id="kms:migration:v1",
+    ))
+    bundle = prepare_recovery_migration_bundle_from_snapshot(
+        snapshot,
+        target_schema_version=7,
+        key_id=signer.key_id,
+        signer=signer,
+        payloads=(("r1", "legacy_anchor", b"prepared-anchor"),),
+    )
+
+    verify_prepared_recovery_migration_bundle_for_snapshot(
+        bundle, snapshot, signer.protector,
+    )
+    changed = capture_recovery_migration_snapshot(connection, database_id="db:verify")
+    connection.execute(
+        "UPDATE prepared_call_recovery SET payload = ? WHERE record_id = 'r1'",
+        (b"new-state",),
+    )
+    connection.commit()
+    changed = capture_recovery_migration_snapshot(connection, database_id="db:verify")
+    assert changed.digest != snapshot.digest
+    with pytest.raises(RecoveryMigrationSnapshotConflict, match="not bound"):
+        verify_prepared_recovery_migration_bundle_for_snapshot(
+            bundle, changed, signer.protector,
+        )
