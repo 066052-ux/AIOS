@@ -12,7 +12,8 @@ from aios_harness.gateway import (
     AdapterResult, PermissionDecision, PermissionEffect, ToolGateway,
     ToolRegistry, ToolRequest, ToolSpec,
 )
-from aios_harness.kernel import ExecutionBudget, InMemoryCheckpointStore
+from aios_harness.kernel import ExecutionBudget
+from aios_harness.persistence import SQLiteCheckpointStore
 from aios_harness.recovery import (
     HMACSHA256RecordProtector, PreparedCallState, RecoveryIntegrityError,
     SQLitePreparedCallRecoveryStore,
@@ -86,7 +87,7 @@ def make_case(tmp_path):
         recovery_store=recovery, approval_service=approval,
         tool_gateway=gateway, restore_authorizer=restore_authorizer,
     )
-    checkpoints = InMemoryCheckpointStore()
+    checkpoints = SQLiteCheckpointStore(str(tmp_path / "checkpoints.db"))
     runtime = ApprovalGatedToolRuntime(
         tool_gateway=gateway, approval_service=approval,
         checkpoint_store=checkpoints, recovery_coordinator=coordinator,
