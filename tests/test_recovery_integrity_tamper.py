@@ -363,7 +363,14 @@ def test_recovery_v4_initializes_authenticated_chain_head_from_legacy_anchor(tmp
                 "FROM prepared_call_recovery_legacy_anchors WHERE record_id = ?",
                 (record.record_id,),
             ).fetchone()
-        assert head[:4] == anchor
+            event_digest = raw.execute(
+                "SELECT event_digest FROM prepared_call_recovery_events "
+                "WHERE record_id = ? AND record_version = 1",
+                (record.record_id,),
+            ).fetchone()[0]
+        assert head[:2] == anchor[:2]
+        assert head[2] == event_digest.hex()
+        assert head[3] == anchor[3]
         assert head[4] == 1
         canonical = _canonical_event_chain_head(
             record_id=record.record_id,
