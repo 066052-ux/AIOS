@@ -500,3 +500,10 @@ Complete inventory bundles also support `target_schema_version == source_schema_
 #### 18.21 No-op attestation is restricted to snapshot-derived bundles
 
 The generic `prepare_recovery_migration_bundle()` API continues to require a strictly forward schema transition. Equal source/target versions are accepted only through `prepare_recovery_migration_bundle_from_snapshot()` (and therefore the complete snapshot-derived wrapper), where the signed plan is a zero-step attestation of the exact captured database state. This prevents callers of the generic arbitrary-payload API from labeling a same-version artifact collection as a migration.
+
+
+#### 18.22 First transaction-neutral schema primitive: v1→v2
+
+`_apply_recovery_schema_v2(connection)` is extracted as a transaction-neutral primitive. It performs only idempotent event-table metadata DDL and sets `PRAGMA user_version=2`; it never issues `BEGIN`, `COMMIT`, or `ROLLBACK`. The existing store method `_migrate_v2()` remains the transaction owner and wraps this primitive in `BEGIN IMMEDIATE`/`COMMIT`, preserving existing initialization behavior. Tests prove that the primitive preserves a caller-owned transaction, that a caller rollback removes both its DDL and version update, and that repeated application within the same transaction is idempotent.
+
+This is the first isolated migration primitive only. It does not yet make the v1→v7 sequence atomic. v3 still requires prepared authentication artifacts outside the transaction, while v4/v6 require local-verifier preparation and exact snapshot revalidation. Base schema creation also still uses `executescript()` and must be split into individual transaction-safe statements before a coordinator can own the complete upgrade transaction.
