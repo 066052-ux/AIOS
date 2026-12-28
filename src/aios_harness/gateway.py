@@ -449,6 +449,16 @@ class ToolGateway:
         self._prepared: dict[str, _PreparedState] = {}
         self._prepared_lock = RLock()
 
+    def uses_approval_verifier(self, verifier: ApprovalVerifier) -> bool:
+        """Return whether this gateway is wired to the exact approval service instance."""
+        return self._approval_verifier is verifier
+
+    def uses_prepared_call_restore_authorizer(
+        self, authorizer: PreparedCallRestoreAuthorizer,
+    ) -> bool:
+        """Return whether this gateway is wired to the exact recovery authorizer instance."""
+        return self._prepared_call_restore_authorizer is authorizer
+
     def prepare(self, request: ToolRequest) -> PreparedToolCall:
         """Validate and authorize once; never invoke an adapter in this phase."""
         if not isinstance(request, ToolRequest):
