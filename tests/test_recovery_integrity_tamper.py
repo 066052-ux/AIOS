@@ -16,8 +16,12 @@ from aios_harness.migration import (
     apply_recovery_migration_v3_to_v4,
     apply_recovery_migration_v4_to_v5,
     apply_recovery_migration_v5_to_v6,
+    apply_recovery_migration_sequence,
     prepare_recovery_migration_v4_to_v5,
     prepare_recovery_migration_v5_to_v6,
+    prepare_recovery_migration_v2_to_v3,
+    prepare_recovery_migration_v3_to_v4,
+    prepare_recovery_migration_sequence,
     verify_prepared_recovery_migration_v4_to_v5,
     verify_prepared_recovery_migration_v5_to_v6,
     prepare_recovery_migration_v3_to_v4,
@@ -3050,5 +3054,125 @@ def test_v5_to_v6_rejects_altered_event_identity_head_digest(tmp_path):
                 replace(prepared, heads=(altered_head,)),
                 verifier=protector,
             )
+    finally:
+        connection.close()
+
+
+def _prepare_v2_to_v4_sequence(connection, protector, database_id):
+    source_path = connection.execute("PRAGMA database_list").fetchone()[2]
+    with sqlite3.connect(source_path) as raw:
+        snapshot_v2 = capture_recovery_migration_snapshot(
+            raw, database_id=database_id,
+        )
+
+    class Signer:
+        def sign(self, key_id, canonical_payload):
+            assert key_id == protector.key_id
+            return protector.protect(canonical_payload)
+
+    prepared_v2_v3 = prepare_recovery_migration_v2_to_v3(
+        snapshot_v2,
+        legacy_record_verifier=protector,
+        legacy_record_key_id=protector.key_id,
+        signing_key_id=protector.key_id,
+        signer=Signer(),
+    )
+    shadow = sqlite3.connect(":memory:")
+    try:
+        connection.backup(shadow)
+        anchors = tuple(
+            (item.record_id, item.prefix_last_event_id, item.prefix_record_version,
+             item.prefix_digest, item.key_id, item.anchored_at, item.authenticator)
+            for item in prepared_v2_v3.anchors
+        )
+        shadow.execute("BEGIN IMMEDIATE")
+        _apply_recovery_schema_v3(shadow, anchors)
+        shadow.execute("COMMIT")
+        snapshot_v3 = capture_recovery_migration_snapshot(
+            shadow, database_id=database_id,
+        )
+    finally:
+        shadow.close()
+    prepared_v3_v4 = prepare_recovery_migration_v3_to_v4(
+        snapshot_v3,
+        anchor_verifiers=((protector.key_id, protector),),
+        signing_key_id=protector.key_id,
+        signer=Signer(),
+    )
+    sequence = prepare_recovery_migration_sequence(
+        (prepared_v2_v3, prepared_v3_v4),
+        sequence_key_id=protector.key_id,
+        signer=Signer(),
+    )
+    return sequence
+
+
+def test_atomic_migration_sequence_applies_v2_to_v4_in_one_transaction(tmp_path):
+    protector = HMACSHA256RecordProtector(_KEY)
+    connection = _schema_v2_migration_fixture(
+        tmp_path / "atomic-sequence-v2-v4.db", protector,
+    )
+    try:
+        sequence = _prepare_v2_to_v4_sequence(
+            connection, protector, "recovery-db:atomic-sequence-v2-v4",
+        )
+        target = apply_recovery_migration_sequence(
+            connection, sequence,
+            verifiers=((protector.key_id, protector),),
+            legacy_record_verifiers=((protector.key_id, protector),),
+        )
+        assert target == 4
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert connection.execute(
+            "SELECT 1 FROM prepared_call_recovery_legacy_anchors WHERE record_id = ?",
+            (_record().record_id,),
+        ).fetchone() is not None
+        assert connection.execute(
+            "SELECT 1 FROM prepared_call_recovery_event_chain_heads WHERE record_id = ?",
+            (_record().record_id,),
+        ).fetchone() is not None
+        assert not connection.in_transaction
+    finally:
+        connection.close()
+
+
+def test_atomic_migration_sequence_rolls_back_all_steps_on_late_failure(
+    tmp_path, monkeypatch,
+):
+    import aios_harness.recovery as recovery_module
+
+    protector = HMACSHA256RecordProtector(_KEY)
+    connection = _schema_v2_migration_fixture(
+        tmp_path / "atomic-sequence-v2-v4-rollback.db", protector,
+    )
+    original_apply = recovery_module._apply_recovery_schema_v4
+
+    def fail_after_apply(conn, prepared_heads):
+        original_apply(conn, prepared_heads)
+        raise RuntimeError("injected sequence v4 failure")
+
+    try:
+        sequence = _prepare_v2_to_v4_sequence(
+            connection, protector, "recovery-db:atomic-sequence-v2-v4-rollback",
+        )
+        monkeypatch.setattr(
+            recovery_module, "_apply_recovery_schema_v4", fail_after_apply,
+        )
+        with pytest.raises(RuntimeError, match="injected sequence v4 failure"):
+            apply_recovery_migration_sequence(
+                connection, sequence,
+                verifiers=((protector.key_id, protector),),
+                legacy_record_verifiers=((protector.key_id, protector),),
+            )
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' "
+            "AND name='prepared_call_recovery_legacy_anchors'"
+        ).fetchone() is None
+        assert connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' "
+            "AND name='prepared_call_recovery_event_chain_heads'"
+        ).fetchone() is None
+        assert not connection.in_transaction
     finally:
         connection.close()
