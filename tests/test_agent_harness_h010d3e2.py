@@ -846,15 +846,14 @@ def test_e3_restart_rejects_checkpoint_step_bound_to_another_run(tmp_path):
         expected_version=checkpoint.checkpoint_version,
     )
 
-    with pytest.raises(Exception, match="checkpoint binding changed after durable claim"):
+    with pytest.raises(RestartBindingError, match="H002 checkpoint identity does not match the recovery record"):
         runtime.resume_approved(
             request, recovery_record_id=pending.recovery_record_id,
             tool_spec_digest=record.tool_spec_digest, policy_version="policy:e2:v1",
             authorize_restart=lambda submitted: True,
         )
 
-    failed_record = recovery.get(pending.recovery_record_id)
-    assert failed_record.state is PreparedCallState.UNKNOWN
-    assert failed_record.reason_code == "restart_checkpoint_binding_changed_after_claim"
+    # E2 detects the run-binding mismatch before E3 restores or claims a handle.
+    assert recovery.get(pending.recovery_record_id).state is PreparedCallState.AWAITING_APPROVAL
     assert approval.get(pending.approval_ref).status is ApprovalStatus.APPROVED
     assert adapter.calls == []
