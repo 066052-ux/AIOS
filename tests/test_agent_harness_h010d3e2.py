@@ -1187,3 +1187,42 @@ def test_e4_spawned_process_killed_after_adapter_return_before_terminal_is_not_r
     checkpoints.close()
     replay_runtime.recovery_coordinator.recovery_store.close()
     replay_checkpoints.close()
+
+
+def test_e4_h004_revoked_after_durable_claim_blocks_adapter_invocation(tmp_path):
+    case = make_case(tmp_path)
+    runtime, approval, adapter, _, recovery, checkpoints, request, pending, record, _ = case
+    approval.approve(pending.approval_ref, approver_ref="approver:1")
+    original_transition = recovery.transition
+    revoked = False
+
+    def revoke_after_claim(
+        record_id, *, expected_version, new_state, reason_code,
+        approval_ref=None, adapter_idempotency_ref=None,
+    ):
+        nonlocal revoked
+        if new_state is PreparedCallState.EXECUTION_CLAIMED and not revoked:
+            revoked = True
+            approval.revoke(pending.approval_ref, actor_ref="approver:1")
+        return original_transition(
+            record_id, expected_version=expected_version,
+            new_state=new_state, reason_code=reason_code,
+            approval_ref=approval_ref,
+            adapter_idempotency_ref=adapter_idempotency_ref,
+        )
+
+    recovery.transition = revoke_after_claim
+    result = runtime.resume_approved(
+        request, recovery_record_id=pending.recovery_record_id,
+        tool_spec_digest=record.tool_spec_digest, policy_version="policy:e2:v1",
+        authorize_restart=lambda submitted: True,
+    )
+
+    assert revoked is True
+    assert result.completed is False
+    assert recovery.get(pending.recovery_record_id).state is PreparedCallState.UNKNOWN
+    assert approval.get(pending.approval_ref).status is ApprovalStatus.REVOKED
+    assert adapter.calls == []
+    final_checkpoint = checkpoints.load(request.run_id)
+    assert final_checkpoint.run.state is RunState.FAILED
+    assert final_checkpoint.steps[0].state is StepState.UNKNOWN
