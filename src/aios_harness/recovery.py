@@ -1057,7 +1057,7 @@ class SQLitePreparedCallRecoveryStore:
         if not required.issubset(columns):
             raise RecoveryIntegrityError("recovery event-chain-head schema is incomplete")
         version = self._db.execute("PRAGMA user_version").fetchone()[0]
-        if version not in (4, 5):
+        if version not in (4, 5, 6):
             raise RecoveryIntegrityError("recovery event-chain-head schema version is inconsistent")
 
     def _insert_event_chain_head_from_anchor(self, record_id: str) -> None:
