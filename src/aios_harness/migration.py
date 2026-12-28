@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sqlite3
 from dataclasses import dataclass
 
 from .authentication import (
@@ -336,3 +337,143 @@ def verify_prepared_recovery_migration_bundle(
             raise ValueError(
                 f"prepared migration artifact verification failed: {artifact.record_id}:{artifact.purpose}"
             )
+
+
+_MIGRATION_SNAPSHOT_TABLES = (
+    "prepared_call_recovery",
+    "prepared_call_recovery_events",
+    "prepared_call_recovery_legacy_anchors",
+    "prepared_call_recovery_event_chain_heads",
+    "prepared_call_recovery_event_id_heads",
+    "prepared_call_recovery_event_id_allocator",
+)
+
+
+def _snapshot_value(value: object) -> object:
+    if isinstance(value, bytes):
+        return {"$blob_hex": value.hex()}
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    raise TypeError(f"unsupported SQLite snapshot value type: {type(value).__name__}")
+
+
+@dataclass(frozen=True, slots=True)
+class RecoveryMigrationSnapshot:
+    """Deterministic logical snapshot of all recovery migration state."""
+
+    database_id: str
+    schema_version: int
+    canonical_payload: bytes
+    digest: bytes
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.database_id, str) or not self.database_id.strip():
+            raise ValueError("snapshot database_id must be non-empty")
+        if isinstance(self.schema_version, bool) or not isinstance(self.schema_version, int) or self.schema_version < 0:
+            raise ValueError("snapshot schema_version must be a non-negative integer")
+        if not isinstance(self.canonical_payload, bytes) or not self.canonical_payload:
+            raise ValueError("snapshot canonical_payload must be non-empty bytes")
+        if not isinstance(self.digest, bytes) or len(self.digest) != 32:
+            raise ValueError("snapshot digest must be exactly 32 bytes")
+        if hashlib.sha256(self.canonical_payload).digest() != self.digest:
+            raise ValueError("snapshot digest does not match canonical payload")
+
+
+def capture_recovery_migration_snapshot(
+    connection: sqlite3.Connection,
+    *,
+    database_id: str,
+) -> RecoveryMigrationSnapshot:
+    """Capture a consistent, deterministic logical snapshot without writing data.
+
+    If the caller already owns a transaction, the snapshot uses that transaction.
+    Otherwise this function opens and closes a read transaction itself. It includes
+    schema SQL, every row in each known recovery table, and the event AUTOINCREMENT
+    sequence where present. Missing post-v1 tables are represented explicitly.
+    """
+    if not isinstance(connection, sqlite3.Connection):
+        raise TypeError("connection must be a sqlite3.Connection")
+    if not isinstance(database_id, str) or not database_id.strip():
+        raise ValueError("database_id must be non-empty")
+    owns_transaction = not connection.in_transaction
+    if owns_transaction:
+        connection.execute("BEGIN")
+    try:
+        schema_version = connection.execute("PRAGMA user_version").fetchone()[0]
+        objects = connection.execute(
+            "SELECT type, name, tbl_name, sql FROM sqlite_master "
+            "WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name"
+        ).fetchall()
+        object_names = {
+            row[1] for row in objects
+            if row[0] == "table"
+        }
+        schema_inventory = [
+            [row[0], row[1], row[2], row[3]]
+            for row in objects
+            if row[2] in _MIGRATION_SNAPSHOT_TABLES
+            or row[1] in _MIGRATION_SNAPSHOT_TABLES
+        ]
+        table_inventory = []
+        for table_name in _MIGRATION_SNAPSHOT_TABLES:
+            if table_name not in object_names:
+                table_inventory.append({"name": table_name, "present": False, "columns": [], "rows": []})
+                continue
+            columns = connection.execute(
+                f'PRAGMA table_info("{table_name}")'
+            ).fetchall()
+            column_names = [row[1] for row in columns]
+            rows = connection.execute(
+                f'SELECT * FROM "{table_name}"'
+            ).fetchall()
+            normalized_rows = [
+                [_snapshot_value(value) for value in row]
+                for row in rows
+            ]
+            normalized_rows.sort(
+                key=lambda row: json.dumps(
+                    row, ensure_ascii=False, sort_keys=True,
+                    separators=(",", ":"), allow_nan=False,
+                )
+            )
+            table_inventory.append({
+                "name": table_name,
+                "present": True,
+                "columns": [
+                    [row[1], row[2], row[3], row[4], row[5]]
+                    for row in columns
+                ],
+                "rows": normalized_rows,
+            })
+        sequence_inventory = []
+        if "sqlite_sequence" in object_names or connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='sqlite_sequence'"
+        ).fetchone() is not None:
+            sequence_inventory = [
+                [row[0], row[1]]
+                for row in connection.execute(
+                    "SELECT name, seq FROM sqlite_sequence "
+                    "WHERE name = 'prepared_call_recovery_events' ORDER BY name"
+                ).fetchall()
+            ]
+        envelope = {
+            "database_id": database_id,
+            "schema_version": schema_version,
+            "schema_objects": schema_inventory,
+            "tables": table_inventory,
+            "event_autoincrement_sequence": sequence_inventory,
+            "snapshot_protocol_version": 1,
+        }
+        canonical = json.dumps(
+            envelope, ensure_ascii=False, sort_keys=True,
+            separators=(",", ":"), allow_nan=False,
+        ).encode("utf-8")
+        return RecoveryMigrationSnapshot(
+            database_id=database_id,
+            schema_version=schema_version,
+            canonical_payload=canonical,
+            digest=hashlib.sha256(canonical).digest(),
+        )
+    finally:
+        if owns_transaction and connection.in_transaction:
+            connection.execute("ROLLBACK")
