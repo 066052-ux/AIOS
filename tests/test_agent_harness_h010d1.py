@@ -1,3 +1,5 @@
+import hashlib
+
 import pytest
 
 from aios_harness.contracts import SideEffectClass, ToolOutcome
@@ -41,9 +43,13 @@ class Verifier:
 
 class RestoreAuthorizer:
     def __init__(self, valid=True): self.valid=valid; self.calls=[]
-    def authorize_restore(self, recovery_record_id, request, permission_request, decision):
-        self.calls.append((recovery_record_id, request, permission_request, decision))
-        return self.valid and recovery_record_id == "recovery:1"
+    def authorize_restore(self, recovery_record_id, request, permission_request, decision, *, tool_spec_digest, idempotency_key_digest):
+        self.calls.append((recovery_record_id, request, permission_request, decision, tool_spec_digest, idempotency_key_digest))
+        return (
+            self.valid and recovery_record_id == "recovery:1"
+            and len(tool_spec_digest) == 64
+            and idempotency_key_digest == hashlib.sha256(b"idem:1").hexdigest()
+        )
 
 def make_request(**updates):
     values=dict(task_id="task:1", plan_id="plan:1", plan_version=1,
