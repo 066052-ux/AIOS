@@ -639,6 +639,7 @@ class SQLitePreparedCallRecoveryStore:
         self._remote_signer = signer
         self._signing_key_id = signing_key_id
         self._local_verifier_resolver = local_verifier_resolver
+        self._local_verifier_cache: dict[str, PreparedCallRecordVerifier] | None = None
         self._lock = RLock()
         if database != ":memory:":
             Path(database).parent.mkdir(parents=True, exist_ok=True)
@@ -988,6 +989,11 @@ class SQLitePreparedCallRecoveryStore:
             raise RecoveryIntegrityError("recovery event-ID identity head authentication failed")
 
     def _verifier(self, key_id: str) -> PreparedCallRecordVerifier:
+        if self._local_verifier_cache is not None:
+            verifier = self._local_verifier_cache.get(key_id)
+            if verifier is None:
+                raise RecoveryKeyUnavailable(f"recovery verification key was not pre-resolved: {key_id}")
+            return verifier
         if self._local_verifier_resolver is not None and key_id == self._signing_key_id:
             try:
                 verifier = self._local_verifier_resolver.resolve_local(key_id)
@@ -1873,6 +1879,241 @@ class SQLitePreparedCallRecoveryStore:
             self._verify_event_id_head(record_id)
             return self._load_row(row)
 
+    def _transition_with_prepared_authentication(
+        self, record_id: str, *, expected_version: int, new_state: PreparedCallState,
+        reason_code: str, approval_ref: str | None, adapter_idempotency_ref: str | None,
+        now: str, event_id: int,
+    ) -> PreparedCallRecoveryRecord:
+        signer, active_key, resolver = self._remote_signer, self._signing_key_id, self._local_verifier_resolver
+        if signer is None or active_key is None or resolver is None:
+            raise RecoveryProtectionError("remote transition authentication is not fully configured")
+
+        # Discover key identities before transactions; all are resolved locally.
+        with self._lock:
+            key_ids = {active_key}
+            for table in (
+                "prepared_call_recovery", "prepared_call_recovery_legacy_anchors",
+                "prepared_call_recovery_event_chain_heads", "prepared_call_recovery_event_id_heads",
+            ):
+                found = self._db.execute(
+                    f"SELECT key_id FROM {table} WHERE record_id = ?", (record_id,)
+                ).fetchone()
+                if found is not None and found["key_id"]:
+                    key_ids.add(found["key_id"])
+            for found in self._db.execute(
+                "SELECT DISTINCT key_id FROM prepared_call_recovery_events "
+                "WHERE record_id = ? AND integrity_status = 'authenticated'", (record_id,)
+            ).fetchall():
+                if found["key_id"]:
+                    key_ids.add(found["key_id"])
+
+        verifiers = {}
+        for key_id in key_ids:
+            try:
+                verifier = resolver.resolve_local(key_id)
+            except Exception as exc:
+                raise RecoveryKeyUnavailable(f"local recovery verification key is unavailable: {key_id}") from exc
+            if getattr(verifier, "key_id", None) != key_id or not callable(getattr(verifier, "verify", None)):
+                raise RecoveryKeyUnavailable("resolved local recovery verifier identity mismatch")
+            verifiers[key_id] = verifier
+
+        # Authenticate a stable read snapshot using only pre-resolved local verifiers.
+        with self._lock:
+            try:
+                self._db.execute("BEGIN")
+                self._local_verifier_cache = verifiers
+                row = self._db.execute(
+                    "SELECT * FROM prepared_call_recovery WHERE record_id = ?", (record_id,)
+                ).fetchone()
+                if row is None:
+                    raise RecoveryRecordNotFound(record_id)
+                self._verify_legacy_anchor(record_id)
+                self._verify_event_chain_head(record_id)
+                self._verify_event_id_head(record_id)
+                current = self._load_row(row)
+                if current.version != expected_version:
+                    raise RecoveryVersionConflict(
+                        f"recovery version conflict: expected {expected_version}, current {current.version}"
+                    )
+                if new_state not in _ALLOWED.get(current.state, set()):
+                    raise RecoveryTransitionError(f"invalid recovery transition: {current.state.value} -> {new_state.value}")
+                if new_state in {
+                    PreparedCallState.AWAITING_APPROVAL, PreparedCallState.APPROVED,
+                    PreparedCallState.EXECUTION_CLAIMED,
+                } and not (approval_ref or current.approval_ref):
+                    raise RecoveryTransitionError("approval_ref must be durably bound before approval lifecycle transitions")
+                snapshot = {
+                    "record": [dict(row)],
+                    "anchor": [dict(self._db.execute(
+                        "SELECT * FROM prepared_call_recovery_legacy_anchors WHERE record_id=?", (record_id,)
+                    ).fetchone())],
+                    "chain": [dict(self._db.execute(
+                        "SELECT * FROM prepared_call_recovery_event_chain_heads WHERE record_id=?", (record_id,)
+                    ).fetchone())],
+                    "identity": [dict(self._db.execute(
+                        "SELECT * FROM prepared_call_recovery_event_id_heads WHERE record_id=?", (record_id,)
+                    ).fetchone())],
+                    "events": [dict(x) for x in self._db.execute(
+                        "SELECT * FROM prepared_call_recovery_events WHERE record_id=? ORDER BY event_id", (record_id,)
+                    ).fetchall()],
+                }
+                self._db.execute("COMMIT")
+            except Exception:
+                if self._db.in_transaction:
+                    self._db.execute("ROLLBACK")
+                raise
+            finally:
+                self._local_verifier_cache = None
+
+        updated = replace(
+            current, state=new_state, version=current.version + 1, updated_at=now,
+            reason_code=reason_code,
+            approval_ref=approval_ref if approval_ref is not None else current.approval_ref,
+            adapter_idempotency_ref=adapter_idempotency_ref if adapter_idempotency_ref is not None else current.adapter_idempotency_ref,
+        )
+        raw = _canonical(updated)
+        payload = {
+            "from_state": current.state.value, "to_state": new_state.value,
+            "reason_code": reason_code, "approval_ref": updated.approval_ref,
+        }
+        payload_json = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+        previous_digest = snapshot["chain"][0]["chain_digest"]
+        envelope = _canonical_event_envelope(
+            record_id=record_id, record_version=updated.version, event_type="record.transitioned",
+            payload=payload, created_at=now, previous_digest=previous_digest, key_id=active_key,
+        )
+        digest = _audit_event_digest(envelope)
+        chain_head = _canonical_event_chain_head(
+            record_id=record_id, last_event_id=event_id, last_record_version=updated.version,
+            chain_digest=digest.hex(), key_id=active_key,
+        )
+        identity_rows = []
+        for event in snapshot["events"]:
+            raw_digest = event["event_digest"]
+            identity_rows.append({
+                "created_at": event["created_at"],
+                "event_digest": bytes(raw_digest).hex() if isinstance(raw_digest, (bytes, bytearray, memoryview)) else None,
+                "event_id": event["event_id"], "event_type": event["event_type"],
+                "payload_json": event["payload_json"], "record_version": event["record_version"],
+            })
+        identity_rows.append({
+            "created_at": now, "event_digest": digest.hex(), "event_id": event_id,
+            "event_type": "record.transitioned", "payload_json": payload_json,
+            "record_version": updated.version,
+        })
+        identity_encoded = json.dumps(
+            identity_rows, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False,
+        ).encode("utf-8")
+        identity_digest = hashlib.sha256(
+            b"AIOS-H010-D3-EVENT-ID-MAP-v1\\0" + record_id.encode("utf-8") + identity_encoded
+        ).hexdigest()
+        identity_head = json.dumps({
+            "event_count": len(identity_rows), "identity_digest": identity_digest,
+            "key_id": active_key, "last_event_id": event_id, "record_id": record_id,
+            "protocol_version": 1,
+        }, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+
+        bundle = prepare_authentication_bundle(
+            record_id=record_id, expected_version=expected_version, reserved_event_id=event_id,
+            key_id=active_key, signer=signer,
+            payloads=(
+                ("record", raw),
+                ("event", _EVENT_AUTH_DOMAIN + envelope + digest),
+                ("event_chain_head", _EVENT_CHAIN_HEAD_AUTH_DOMAIN + chain_head),
+                ("event_id_head", b"AIOS-H010-D3-EVENT-ID-HEAD-AUTH-v1\\0" + identity_head),
+            ),
+        )
+        artifacts = {x.purpose: x for x in bundle.artifacts}
+        if (
+            bundle.record_id != record_id or bundle.expected_version != expected_version
+            or bundle.reserved_event_id != event_id or bundle.key_id != active_key
+            or set(artifacts) != {"record", "event", "event_chain_head", "event_id_head"}
+        ):
+            raise RecoveryProtectionError("prepared transition authentication bundle binding mismatch")
+        active_verifier = verifiers[active_key]
+
+        def row_signature(rows):
+            return tuple(tuple(sorted(
+                (k, ("bytes", bytes(v).hex()) if isinstance(v, (bytes, bytearray, memoryview)) else v)
+                for k, v in row.items()
+            )) for row in rows)
+
+        # Full snapshot equality is the CAS guard for every event/head dependency.
+        with self._lock:
+            try:
+                self._db.execute("BEGIN IMMEDIATE")
+                current_snapshot = {
+                    "record": [dict(self._db.execute(
+                        "SELECT * FROM prepared_call_recovery WHERE record_id=?", (record_id,)
+                    ).fetchone())],
+                    "anchor": [dict(self._db.execute(
+                        "SELECT * FROM prepared_call_recovery_legacy_anchors WHERE record_id=?", (record_id,)
+                    ).fetchone())],
+                    "chain": [dict(self._db.execute(
+                        "SELECT * FROM prepared_call_recovery_event_chain_heads WHERE record_id=?", (record_id,)
+                    ).fetchone())],
+                    "identity": [dict(self._db.execute(
+                        "SELECT * FROM prepared_call_recovery_event_id_heads WHERE record_id=?", (record_id,)
+                    ).fetchone())],
+                    "events": [dict(x) for x in self._db.execute(
+                        "SELECT * FROM prepared_call_recovery_events WHERE record_id=? ORDER BY event_id", (record_id,)
+                    ).fetchall()],
+                }
+                if any(row_signature(current_snapshot[k]) != row_signature(snapshot[k]) for k in snapshot):
+                    raise RecoveryVersionConflict("recovery snapshot changed during signature preparation")
+                for purpose in ("record", "event", "event_chain_head", "event_id_head"):
+                    artifact = artifacts[purpose]
+                    if not active_verifier.verify(artifact.canonical_payload, artifact.authenticator):
+                        raise RecoveryProtectionError(f"prepared transition artifact failed local verification: {purpose}")
+                self._db.execute(
+                    "UPDATE prepared_call_recovery SET record_version=?,state=?,payload_json=?,authenticator=?,updated_at=?,key_id=? "
+                    "WHERE record_id=? AND record_version=?",
+                    (updated.version, updated.state.value, raw.decode("utf-8"),
+                     artifacts["record"].authenticator, now, active_key, record_id, expected_version),
+                )
+                if self._db.execute("SELECT changes()").fetchone()[0] != 1:
+                    raise RecoveryVersionConflict("recovery record changed concurrently")
+                self._db.execute(
+                    "INSERT INTO prepared_call_recovery_events "
+                    "(event_id,record_id,record_version,event_type,payload_json,created_at,integrity_status,protocol_version,key_id,previous_digest,event_digest,authenticator) "
+                    "VALUES (?,?,?,'record.transitioned',?,?,'authenticated',1,?,?,?,?)",
+                    (event_id, record_id, updated.version, payload_json, now, active_key,
+                     previous_digest, digest, artifacts["event"].authenticator),
+                )
+                self._db.execute(
+                    "UPDATE prepared_call_recovery_event_chain_heads SET last_event_id=?,last_record_version=?,chain_digest=?,key_id=?,protocol_version=1,authenticator=? WHERE record_id=?",
+                    (event_id, updated.version, digest.hex(), active_key,
+                     artifacts["event_chain_head"].authenticator, record_id),
+                )
+                if self._db.execute("SELECT changes()").fetchone()[0] != 1:
+                    raise RecoveryIntegrityError("recovery event-chain head update did not affect one record")
+                self._db.execute(
+                    "UPDATE prepared_call_recovery_event_id_heads SET event_count=?,last_event_id=?,identity_digest=?,key_id=?,authenticator=? WHERE record_id=?",
+                    (len(identity_rows), event_id, identity_digest, active_key,
+                     artifacts["event_id_head"].authenticator, record_id),
+                )
+                if self._db.execute("SELECT changes()").fetchone()[0] != 1:
+                    raise RecoveryIntegrityError("recovery event-ID identity head update did not affect one record")
+                self._db.execute("COMMIT")
+                return updated
+            except (RecoveryRecordNotFound, RecoveryVersionConflict, RecoveryTransitionError,
+                    RecoveryIntegrityError, RecoveryProtectionError):
+                if self._db.in_transaction:
+                    self._db.execute("ROLLBACK")
+                raise
+            except sqlite3.IntegrityError as exc:
+                if self._db.in_transaction:
+                    self._db.execute("ROLLBACK")
+                raise RecoveryVersionConflict("recovery transition lost its compare-and-swap") from exc
+            except sqlite3.Error as exc:
+                if self._db.in_transaction:
+                    self._db.execute("ROLLBACK")
+                raise RecoveryStoreError("transactional recovery transition failed") from exc
+            except Exception:
+                if self._db.in_transaction:
+                    self._db.execute("ROLLBACK")
+                raise
+
     def transition(
         self, record_id: str, *, expected_version: int, new_state: PreparedCallState,
         reason_code: str, approval_ref: str | None = None,
@@ -1893,6 +2134,12 @@ class SQLitePreparedCallRecoveryStore:
             event_id = self._reserve_event_id()
         except sqlite3.Error as exc:
             raise RecoveryStoreError("transactional recovery transition failed") from exc
+        if self._remote_signer is not None:
+            return self._transition_with_prepared_authentication(
+                record_id, expected_version=expected_version, new_state=new_state,
+                reason_code=reason_code, approval_ref=approval_ref,
+                adapter_idempotency_ref=adapter_idempotency_ref, now=now, event_id=event_id,
+            )
         with self._lock:
             try:
                 self._db.execute("BEGIN IMMEDIATE")
