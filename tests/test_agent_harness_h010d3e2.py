@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from dataclasses import replace
 
 import pytest
@@ -767,4 +768,37 @@ def test_e3_pending_approval_never_restores_or_executes(tmp_path):
     assert recovery.get(pending.recovery_record_id).state is PreparedCallState.AWAITING_APPROVAL
     assert approval.get(pending.approval_ref).status is ApprovalStatus.PENDING
     assert adapter.calls == []
+    assert policy.calls == 1
+
+
+
+def test_e3_two_restart_workers_race_and_only_one_invokes_adapter(tmp_path):
+    case = make_case(tmp_path)
+    runtime, approval, adapter, policy, recovery, checkpoints, request, pending, record, _ = case
+    approval.approve(pending.approval_ref, approver_ref="approver:1")
+    gate = Barrier(2)
+
+    def authorize(_submitted):
+        gate.wait(timeout=5)
+        return True
+
+    def resume():
+        try:
+            return runtime.resume_approved(
+                request, recovery_record_id=pending.recovery_record_id,
+                tool_spec_digest=record.tool_spec_digest, policy_version="policy:e2:v1",
+                authorize_restart=authorize,
+            )
+        except Exception as exc:
+            return exc
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda _: resume(), range(2)))
+
+    successful = [item for item in results if not isinstance(item, Exception)]
+    assert len(successful) == 1
+    assert successful[0].completed is True
+    assert len(adapter.calls) == 1
+    assert recovery.get(pending.recovery_record_id).state is PreparedCallState.SUCCEEDED
+    assert approval.get(pending.approval_ref).status is ApprovalStatus.CONSUMED
     assert policy.calls == 1
