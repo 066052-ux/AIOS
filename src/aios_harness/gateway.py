@@ -242,6 +242,7 @@ class PreparedToolCall:
     permission_request: PermissionRequest
     decision: PermissionDecision
     call_id: str
+    _issuer: object = field(repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if not isinstance(self.request, ToolRequest):
@@ -405,6 +406,7 @@ class ToolGateway:
         self._registry = registry
         self._permission_evaluator = permission_evaluator
         self._approval_verifier = approval_verifier
+        self._prepared_issuer = object()
 
     def prepare(self, request: ToolRequest) -> PreparedToolCall:
         """Validate and authorize a request without invoking its adapter."""
@@ -430,7 +432,7 @@ class ToolGateway:
             raise PermissionDenied(decision.reason_code)
         if spec.side_effect_class is SideEffectClass.CONSEQUENTIAL and decision.effect is not PermissionEffect.REQUIRE_APPROVAL:
             raise PermissionDecisionInvalid("consequential side effects must require explicit approval")
-        return PreparedToolCall(request, permission_request, decision, uuid.uuid4().hex)
+        return PreparedToolCall(request, permission_request, decision, uuid.uuid4().hex, self._prepared_issuer)
 
     def invoke_prepared(
         self, prepared: PreparedToolCall, *, approval_ref: str | None = None,
@@ -438,6 +440,8 @@ class ToolGateway:
         """Execute the exact prepared request after binding revalidation and approval."""
         if not isinstance(prepared, PreparedToolCall):
             raise ValueError("prepared must be a PreparedToolCall")
+        if prepared._issuer is not self._prepared_issuer:
+            raise PermissionDecisionInvalid("prepared call was not issued by this ToolGateway")
         request = prepared.request
         spec, adapter = self._registry.resolve(request.tool_name, request.tool_version, request.action)
         _validate_arguments(request.arguments, spec.argument_schema)
