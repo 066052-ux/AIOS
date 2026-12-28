@@ -12,6 +12,9 @@ import pytest
 
 from aios_harness.migration import (
     apply_recovery_migration_v1_to_v2,
+    apply_recovery_migration_v2_to_v3,
+    prepare_recovery_migration_v2_to_v3,
+    verify_prepared_recovery_migration_v2_to_v3,
     apply_recovery_migration_v6_to_v7,
     RecoveryMigrationSnapshotConflict,
     capture_recovery_migration_snapshot,
@@ -2318,6 +2321,183 @@ def test_atomic_v1_to_v2_rolls_back_ddl_and_version_on_injected_failure(tmp_path
         }
         assert "integrity_status" not in columns
         assert connection.execute("PRAGMA user_version").fetchone()[0] == 1
+        assert not connection.in_transaction
+    finally:
+        connection.close()
+
+
+def _schema_v2_migration_fixture(path, protector):
+    connection = sqlite3.connect(path)
+    connection.execute("PRAGMA user_version = 2")
+    connection.execute(
+        "CREATE TABLE prepared_call_recovery ("
+        "record_id TEXT PRIMARY KEY, record_version INTEGER NOT NULL, state TEXT NOT NULL, "
+        "payload_json TEXT NOT NULL, authenticator BLOB NOT NULL, updated_at TEXT NOT NULL)"
+    )
+    connection.execute(
+        "CREATE TABLE prepared_call_recovery_events ("
+        "event_id INTEGER PRIMARY KEY AUTOINCREMENT, record_id TEXT NOT NULL, "
+        "record_version INTEGER NOT NULL, event_type TEXT NOT NULL, payload_json TEXT NOT NULL, "
+        "created_at TEXT NOT NULL, integrity_status TEXT NOT NULL DEFAULT 'legacy_unverified', "
+        "protocol_version INTEGER, key_id TEXT, previous_digest TEXT, event_digest BLOB, "
+        "authenticator BLOB)"
+    )
+    record = _record()
+    raw = _canonical(record)
+    connection.execute(
+        "INSERT INTO prepared_call_recovery "
+        "(record_id, record_version, state, payload_json, authenticator, updated_at) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        (record.record_id, record.version, record.state.value, raw.decode("utf-8"),
+         protector.protect(raw), record.updated_at),
+    )
+    event_payload = json.dumps(
+        {"reason_code": record.reason_code, "state": record.state.value},
+        ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+    )
+    connection.execute(
+        "INSERT INTO prepared_call_recovery_events "
+        "(event_id, record_id, record_version, event_type, payload_json, created_at) "
+        "VALUES (9, ?, 1, 'record.created', ?, ?)",
+        (record.record_id, event_payload, record.updated_at),
+    )
+    connection.commit()
+    return connection
+
+
+def _prepare_v2_to_v3_fixture(connection, protector, database_id):
+    database_path = connection.execute("PRAGMA database_list").fetchone()[2]
+    with sqlite3.connect(database_path) as raw:
+        snapshot = capture_recovery_migration_snapshot(raw, database_id=database_id)
+
+    class Signer:
+        def sign(self, key_id, canonical_payload):
+            assert key_id == protector.key_id
+            return protector.protect(canonical_payload)
+
+    return prepare_recovery_migration_v2_to_v3(
+        snapshot,
+        legacy_record_verifier=protector,
+        legacy_record_key_id=protector.key_id,
+        signing_key_id=protector.key_id,
+        signer=Signer(),
+    )
+
+
+def test_atomic_v2_to_v3_migration_installs_complete_authenticated_anchor_set(tmp_path):
+    protector = HMACSHA256RecordProtector(_KEY)
+    connection = _schema_v2_migration_fixture(tmp_path / "atomic-v2-v3.db", protector)
+    try:
+        prepared = _prepare_v2_to_v3_fixture(
+            connection, protector, "recovery-db:atomic-v2-v3",
+        )
+        verify_prepared_recovery_migration_v2_to_v3(
+            prepared, legacy_record_verifier=protector, verifier=protector,
+        )
+        apply_recovery_migration_v2_to_v3(
+            connection, prepared,
+            legacy_record_verifier=protector, verifier=protector,
+        )
+        anchor = connection.execute(
+            "SELECT prefix_last_event_id, prefix_record_version, prefix_digest, key_id, "
+            "protocol_version, authenticator FROM prepared_call_recovery_legacy_anchors "
+            "WHERE record_id = ?",
+            (_record().record_id,),
+        ).fetchone()
+        assert anchor[0] == 9
+        assert anchor[1] == 1
+        assert len(anchor[2]) == 64
+        assert anchor[3] == protector.key_id
+        assert anchor[4] == 1
+        assert isinstance(anchor[5], bytes) and anchor[5]
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert not connection.in_transaction
+    finally:
+        connection.close()
+
+
+def test_v2_to_v3_preparation_rejects_invalid_legacy_record_authenticator(tmp_path):
+    protector = HMACSHA256RecordProtector(_KEY)
+    connection = _schema_v2_migration_fixture(tmp_path / "atomic-v2-v3-bad-record.db", protector)
+    try:
+        connection.execute(
+            "UPDATE prepared_call_recovery SET authenticator = ?",
+            (b"invalid-authenticator",),
+        )
+        connection.commit()
+        database_path = connection.execute("PRAGMA database_list").fetchone()[2]
+        with sqlite3.connect(database_path) as raw:
+            snapshot = capture_recovery_migration_snapshot(
+                raw, database_id="recovery-db:atomic-v2-v3-bad-record",
+            )
+
+        class Signer:
+            def sign(self, key_id, canonical_payload):
+                return protector.protect(canonical_payload)
+
+        with pytest.raises(ValueError, match="record authentication failed"):
+            prepare_recovery_migration_v2_to_v3(
+                snapshot,
+                legacy_record_verifier=protector,
+                legacy_record_key_id=protector.key_id,
+                signing_key_id=protector.key_id,
+                signer=Signer(),
+            )
+    finally:
+        connection.close()
+
+
+def test_atomic_v2_to_v3_rejects_snapshot_conflict_without_partial_ddl(tmp_path):
+    protector = HMACSHA256RecordProtector(_KEY)
+    connection = _schema_v2_migration_fixture(tmp_path / "atomic-v2-v3-conflict.db", protector)
+    try:
+        prepared = _prepare_v2_to_v3_fixture(
+            connection, protector, "recovery-db:atomic-v2-v3-conflict",
+        )
+        connection.execute(
+            "UPDATE prepared_call_recovery_events SET event_type = 'tampered'"
+        )
+        connection.commit()
+        with pytest.raises(RecoveryMigrationSnapshotConflict):
+            apply_recovery_migration_v2_to_v3(
+                connection, prepared,
+                legacy_record_verifier=protector, verifier=protector,
+            )
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' "
+            "AND name='prepared_call_recovery_legacy_anchors'"
+        ).fetchone() is None
+    finally:
+        connection.close()
+
+
+def test_atomic_v2_to_v3_rolls_back_anchor_ddl_and_rows_on_injected_failure(tmp_path, monkeypatch):
+    protector = HMACSHA256RecordProtector(_KEY)
+    connection = _schema_v2_migration_fixture(tmp_path / "atomic-v2-v3-failure.db", protector)
+    try:
+        prepared = _prepare_v2_to_v3_fixture(
+            connection, protector, "recovery-db:atomic-v2-v3-failure",
+        )
+        from aios_harness.recovery import _apply_recovery_schema_v3 as original
+
+        def fail_after_apply(target, prepared_anchors):
+            original(target, prepared_anchors)
+            raise RuntimeError("injected v3 apply failure")
+
+        monkeypatch.setattr(
+            "aios_harness.recovery._apply_recovery_schema_v3", fail_after_apply,
+        )
+        with pytest.raises(RuntimeError, match="injected v3 apply failure"):
+            apply_recovery_migration_v2_to_v3(
+                connection, prepared,
+                legacy_record_verifier=protector, verifier=protector,
+            )
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' "
+            "AND name='prepared_call_recovery_legacy_anchors'"
+        ).fetchone() is None
         assert not connection.in_transaction
     finally:
         connection.close()
