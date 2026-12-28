@@ -204,8 +204,8 @@ def prepare_recovery_migration_bundle(
         raise ValueError("migration database_id must be non-empty")
     if isinstance(source_schema_version, bool) or not isinstance(source_schema_version, int) or source_schema_version < 0:
         raise ValueError("source_schema_version must be a non-negative integer")
-    if isinstance(target_schema_version, bool) or not isinstance(target_schema_version, int) or target_schema_version <= source_schema_version:
-        raise ValueError("target_schema_version must exceed source_schema_version")
+    if isinstance(target_schema_version, bool) or not isinstance(target_schema_version, int) or target_schema_version < source_schema_version:
+        raise ValueError("target_schema_version must not precede source_schema_version")
     if not isinstance(snapshot_digest, bytes) or len(snapshot_digest) != 32:
         raise ValueError("snapshot_digest must be exactly 32 bytes")
     if not isinstance(key_id, str) or not key_id.strip():
@@ -851,9 +851,9 @@ class RecoveryMigrationPlan:
             isinstance(self.target_schema_version, bool)
             or not isinstance(self.target_schema_version, int)
             or self.target_schema_version > 7
-            or self.target_schema_version <= self.source_schema_version
+            or self.target_schema_version < self.source_schema_version
         ):
-            raise ValueError("migration plan target must be between source + 1 and schema v7")
+            raise ValueError("migration plan target must be between source and schema v7")
         if self.migration_id != _migration_identity(
             self.database_id, self.source_schema_version,
             self.target_schema_version, self.snapshot_digest,
@@ -923,11 +923,11 @@ def build_recovery_migration_plan(
         isinstance(target_schema_version, bool)
         or not isinstance(target_schema_version, int)
         or target_schema_version > 7
-        or target_schema_version <= snapshot.schema_version
+        or target_schema_version < snapshot.schema_version
     ):
-        raise ValueError("target schema version must exceed source and be <= 7")
-    if snapshot.schema_version not in range(1, 7):
-        raise ValueError("source schema version must be between 1 and 6")
+        raise ValueError("target schema version must not precede source and must be <= 7")
+    if snapshot.schema_version not in range(1, 8):
+        raise ValueError("source schema version must be between 1 and 7")
     steps = tuple(
         RecoveryMigrationStep(
             source_schema_version=version,
