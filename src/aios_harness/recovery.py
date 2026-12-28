@@ -643,6 +643,51 @@ def _apply_recovery_schema_v2(connection: sqlite3.Connection) -> None:
     connection.execute("PRAGMA user_version = 2")
 
 
+def _apply_recovery_schema_v5(
+    connection: sqlite3.Connection,
+    prepared_key_ids: Sequence[tuple[str, str]],
+) -> None:
+    """Apply v4→v5 key-identity writes inside the caller-owned transaction."""
+    columns = {
+        row["name"]
+        for row in connection.execute(
+            "PRAGMA table_info(prepared_call_recovery)"
+        ).fetchall()
+    }
+    if "key_id" not in columns:
+        connection.execute(
+            "ALTER TABLE prepared_call_recovery ADD COLUMN key_id TEXT"
+        )
+        for record_id, key_id in prepared_key_ids:
+            connection.execute(
+                "UPDATE prepared_call_recovery SET key_id = ? WHERE record_id = ?",
+                (key_id, record_id),
+            )
+            if connection.execute("SELECT changes()").fetchone()[0] != 1:
+                raise RecoveryVersionConflict(
+                    "recovery record changed while schema v5 key identity was being applied"
+                )
+    else:
+        for record_id, expected_key_id in prepared_key_ids:
+            existing_key = connection.execute(
+                "SELECT key_id FROM prepared_call_recovery WHERE record_id = ?",
+                (record_id,),
+            ).fetchone()
+            if existing_key is None or existing_key["key_id"] != expected_key_id:
+                raise RecoveryIntegrityError(
+                    "existing recovery record key identity does not match its legacy anchor"
+                )
+    missing = connection.execute(
+        "SELECT 1 FROM prepared_call_recovery "
+        "WHERE key_id IS NULL OR key_id = '' LIMIT 1"
+    ).fetchone()
+    if missing is not None:
+        raise RecoveryIntegrityError(
+            "recovery record key identity is missing during schema v5 migration"
+        )
+    connection.execute("PRAGMA user_version = 5")
+
+
 class SQLitePreparedCallRecoveryStore:
     """SQLite CAS store with authenticated records and append-only audit events.
 
@@ -883,46 +928,7 @@ class SQLitePreparedCallRecoveryStore:
                 raise RecoveryVersionConflict(
                     "recovery v4 source changed while record key identities were being prepared"
                 )
-            columns = {
-                row["name"] for row in self._db.execute(
-                    "PRAGMA table_info(prepared_call_recovery)"
-                ).fetchall()
-            }
-            if "key_id" not in columns:
-                self._db.execute(
-                    "ALTER TABLE prepared_call_recovery ADD COLUMN key_id TEXT"
-                )
-                for record_id, key_id in prepared_key_ids:
-                    self._db.execute(
-                        "UPDATE prepared_call_recovery SET key_id = ? WHERE record_id = ?",
-                        (key_id, record_id),
-                    )
-                    if self._db.execute("SELECT changes()").fetchone()[0] != 1:
-                        raise RecoveryVersionConflict(
-                            "recovery record changed while schema v5 key identity was being applied"
-                        )
-            else:
-                # A schema-version marker can be restored independently of
-                # already committed additive columns. Validate and preserve
-                # those historical identities instead of replacing their key.
-                for record_id, expected_key_id in prepared_key_ids:
-                    existing_key = self._db.execute(
-                        "SELECT key_id FROM prepared_call_recovery WHERE record_id = ?",
-                        (record_id,),
-                    ).fetchone()
-                    if existing_key is None or existing_key["key_id"] != expected_key_id:
-                        raise RecoveryIntegrityError(
-                            "existing recovery record key identity does not match its legacy anchor"
-                        )
-            missing = self._db.execute(
-                "SELECT 1 FROM prepared_call_recovery "
-                "WHERE key_id IS NULL OR key_id = '' LIMIT 1"
-            ).fetchone()
-            if missing is not None:
-                raise RecoveryIntegrityError(
-                    "recovery record key identity is missing during schema v5 migration"
-                )
-            self._db.execute("PRAGMA user_version = 5")
+            _apply_recovery_schema_v5(self._db, prepared_key_ids)
             self._db.execute("COMMIT")
         except Exception:
             if self._db.in_transaction:
