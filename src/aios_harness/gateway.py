@@ -162,6 +162,25 @@ class PermissionRequest:
         if not isinstance(self.side_effect_class, SideEffectClass):
             raise ValueError("side_effect_class must be a SideEffectClass")
 
+    @property
+    def request_digest(self) -> str:
+        binding = {
+            "task_id": self.task_id,
+            "plan_id": self.plan_id,
+            "plan_version": self.plan_version,
+            "step_id": self.step_id,
+            "actor_ref": self.actor_ref,
+            "scope": self.scope,
+            "tool_name": self.tool_name,
+            "tool_version": self.tool_version,
+            "action": self.action,
+            "resource_ref": self.resource_ref,
+            "side_effect_class": self.side_effect_class.value,
+            "arguments_digest": self.arguments_digest,
+        }
+        encoded = json.dumps(binding, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        return hashlib.sha256(encoded).hexdigest()
+
 
 @dataclass(frozen=True)
 class PermissionDecision:
