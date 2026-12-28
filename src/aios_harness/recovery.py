@@ -667,6 +667,20 @@ class SQLitePreparedCallRecoveryStore:
         version = self._db.execute("PRAGMA user_version").fetchone()[0]
         if version > self.SCHEMA_VERSION:
             raise RecoveryStoreError("database schema is newer than this runtime")
+        if self._remote_signer is not None and version < self.SCHEMA_VERSION:
+            existing_records_table = self._db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' "
+                "AND name='prepared_call_recovery'"
+            ).fetchone()
+            if existing_records_table is not None:
+                existing_records = self._db.execute(
+                    "SELECT 1 FROM prepared_call_recovery LIMIT 1"
+                ).fetchone()
+                if existing_records is not None:
+                    raise RecoveryStoreError(
+                        "remote signing mode requires schema v7 before opening a database "
+                        "with existing records; run the dedicated local migration workflow first"
+                    )
         self._db.executescript("""
             CREATE TABLE IF NOT EXISTS prepared_call_recovery (
                 record_id TEXT PRIMARY KEY,
