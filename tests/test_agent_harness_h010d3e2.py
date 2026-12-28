@@ -1146,6 +1146,7 @@ def test_e4_spawned_process_killed_after_claim_before_adapter_is_not_replayed(tm
     approval._store.close()
     checkpoints.close()
     replay_runtime.recovery_coordinator.recovery_store.close()
+    replay_runtime.approval_service._store.close()
     replay_checkpoints.close()
 
 
