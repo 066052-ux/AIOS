@@ -964,3 +964,70 @@ def test_recovery_list_events_authenticates_parent_record_index(tmp_path):
             reopened.list_events(record.record_id)
     finally:
         reopened.close()
+
+
+def test_recovery_transition_rejects_tampered_event_chain_without_writes(tmp_path):
+    db_path = tmp_path / "tampered-event-transition-no-writes.db"
+    store = _store(db_path)
+    record = _record()
+    terminal = store.transition(
+        record.record_id, expected_version=1,
+        new_state=PreparedCallState.ABORTED, reason_code="tamper-setup",
+    ) if False else None
+    store.create(record)
+    store.transition(
+        record.record_id, expected_version=1,
+        new_state=PreparedCallState.ABORTED, reason_code="tamper-setup",
+    )
+    store.close()
+
+    with sqlite3.connect(db_path) as raw:
+        raw.execute("DROP TRIGGER prepared_call_recovery_events_no_update")
+        raw.execute(
+            "UPDATE prepared_call_recovery_events SET payload_json = ? "
+            "WHERE record_id = ? AND record_version = 2",
+            ('{"reason_code":"tampered"}', record.record_id),
+        )
+        before_record = raw.execute(
+            "SELECT record_version, state, payload_json, authenticator "
+            "FROM prepared_call_recovery WHERE record_id = ?",
+            (record.record_id,),
+        ).fetchone()
+        before_events = raw.execute(
+            "SELECT event_id, record_version, event_type, payload_json, event_digest, authenticator "
+            "FROM prepared_call_recovery_events WHERE record_id = ? ORDER BY event_id",
+            (record.record_id,),
+        ).fetchall()
+        before_head = raw.execute(
+            "SELECT last_event_id, last_record_version, chain_digest, authenticator "
+            "FROM prepared_call_recovery_event_chain_heads WHERE record_id = ?",
+            (record.record_id,),
+        ).fetchone()
+
+    reopened = _store(db_path)
+    try:
+        with pytest.raises(RecoveryIntegrityError):
+            reopened.transition(
+                record.record_id, expected_version=2,
+                new_state=PreparedCallState.RECONCILED,
+                reason_code="must-not-write",
+            )
+    finally:
+        reopened.close()
+
+    with sqlite3.connect(db_path) as raw:
+        assert raw.execute(
+            "SELECT record_version, state, payload_json, authenticator "
+            "FROM prepared_call_recovery WHERE record_id = ?",
+            (record.record_id,),
+        ).fetchone() == before_record
+        assert raw.execute(
+            "SELECT event_id, record_version, event_type, payload_json, event_digest, authenticator "
+            "FROM prepared_call_recovery_events WHERE record_id = ? ORDER BY event_id",
+            (record.record_id,),
+        ).fetchall() == before_events
+        assert raw.execute(
+            "SELECT last_event_id, last_record_version, chain_digest, authenticator "
+            "FROM prepared_call_recovery_event_chain_heads WHERE record_id = ?",
+            (record.record_id,),
+        ).fetchone() == before_head
