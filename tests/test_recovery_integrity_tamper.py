@@ -3455,3 +3455,63 @@ def test_migration_sequence_uses_caller_resolved_historical_verifiers(tmp_path):
         )
     finally:
         connection.close()
+
+
+def test_full_prepared_migration_sequence_v2_to_v7_rolls_back_all_prior_steps(
+    tmp_path, monkeypatch,
+):
+    import aios_harness.recovery as recovery_module
+
+    protector = HMACSHA256RecordProtector(_KEY)
+    connection = _schema_v2_migration_fixture(
+        tmp_path / "full-sequence-v2-v7-rollback.db", protector,
+    )
+
+    class Signer:
+        def sign(self, key_id, canonical_payload):
+            assert not connection.in_transaction
+            return protector.protect(canonical_payload)
+
+    original_apply = recovery_module._apply_recovery_schema_v7
+
+    def fail_after_v7(conn, high_water):
+        original_apply(conn, high_water)
+        raise RuntimeError("injected final migration step failure")
+
+    try:
+        prepared = prepare_full_recovery_migration_sequence(
+            connection,
+            database_id="recovery-db:full-sequence-v2-v7-rollback",
+            signing_key_id=protector.key_id,
+            signer=Signer(),
+            verifiers=((protector.key_id, protector),),
+        )
+        monkeypatch.setattr(
+            recovery_module, "_apply_recovery_schema_v7", fail_after_v7,
+        )
+        with pytest.raises(RuntimeError, match="injected final migration step failure"):
+            apply_recovery_migration_sequence(
+                connection, prepared,
+                verifiers=((protector.key_id, protector),),
+                legacy_record_verifiers=((protector.key_id, protector),),
+            )
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 2
+        for table in (
+            "prepared_call_recovery_legacy_anchors",
+            "prepared_call_recovery_event_chain_heads",
+            "prepared_call_recovery_event_id_heads",
+            "prepared_call_recovery_event_id_allocator",
+        ):
+            assert connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+                (table,),
+            ).fetchone() is None
+        columns = {
+            row[1] for row in connection.execute(
+                "PRAGMA table_info(prepared_call_recovery)"
+            ).fetchall()
+        }
+        assert "key_id" not in columns
+        assert not connection.in_transaction
+    finally:
+        connection.close()
