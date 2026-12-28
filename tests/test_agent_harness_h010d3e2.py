@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 import multiprocessing
 import os
+import sqlite3
 from pathlib import Path
 from threading import Barrier
 
@@ -21,7 +22,7 @@ from aios_harness.kernel import ExecutionBudget
 from aios_harness.persistence import SQLiteCheckpointStore
 from aios_harness.recovery import (
     HMACSHA256RecordProtector, PreparedCallState, RecoveryIntegrityError,
-    RecoveryVersionConflict,
+    RecoveryStoreError, RecoveryVersionConflict,
     SQLitePreparedCallRecoveryStore,
 )
 from aios_harness.recovery_runtime import (
@@ -263,6 +264,32 @@ def test_recovery_protector_failure_rolls_back_state_and_audit(tmp_path):
             reason_code="protector_failure",
         )
     recovery._protector.protect = original_protect
+
+    assert recovery.get(pending.recovery_record_id) == before
+    assert recovery.list_events(pending.recovery_record_id) == events_before
+
+
+def test_recovery_begin_immediate_lock_failure_preserves_original_store_error(tmp_path):
+    case = make_case(tmp_path)
+    _, _, _, _, recovery, _, _, pending, _, _ = case
+    before = recovery.get(pending.recovery_record_id)
+    events_before = recovery.list_events(pending.recovery_record_id)
+    blocker = sqlite3.connect(str(tmp_path / "recovery.db"), timeout=0.025)
+    recovery._db.execute("PRAGMA busy_timeout = 25")
+    blocker.execute("BEGIN IMMEDIATE")
+    try:
+        with pytest.raises(RecoveryStoreError, match="transactional recovery transition failed") as caught:
+            recovery.transition(
+                pending.recovery_record_id,
+                expected_version=before.version,
+                new_state=PreparedCallState.ABORTED,
+                reason_code="database_locked",
+            )
+        assert isinstance(caught.value.__cause__, sqlite3.OperationalError)
+        assert "locked" in str(caught.value.__cause__).lower()
+    finally:
+        blocker.execute("ROLLBACK")
+        blocker.close()
 
     assert recovery.get(pending.recovery_record_id) == before
     assert recovery.list_events(pending.recovery_record_id) == events_before
