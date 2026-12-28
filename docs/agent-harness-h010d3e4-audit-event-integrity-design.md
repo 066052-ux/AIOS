@@ -1,6 +1,6 @@
 # Recovery Audit Event Integrity Design
 
-Status: partially implemented; canonical helpers, schema v2 metadata, stable protector key identity, schema v3 legacy-prefix anchors, and schema v4 authenticated baseline chain-head storage are implemented; authenticated post-anchor event persistence and full chain verification are not yet implemented  
+Status: implemented through authenticated create/transition event persistence, per-record chain-head advancement, and full-chain verification; exact-head CI passed 1153 tests on 2026-12-28  
 Target: AIOS Agent Harness H010-D3 recovery store  
 Branch: `feat/aios-agent-harness-h010d3e4-fault-matrix`
 
@@ -42,7 +42,7 @@ Required fields:
 - `event_type`: stable event type string.
 - `payload_json`: canonical JSON for the event payload.
 - `created_at`: timezone-aware ISO-8601 timestamp.
-- `previous_digest`: digest of the immediately preceding event in this record's chain; for the first authenticated event this is the migration anchor.
+- `previous_digest`: digest of the immediately preceding event in this record's chain. A newly created record starts from a record-bound genesis digest; a migrated record starts post-anchor chaining from its authenticated legacy-prefix digest.
 - `key_id`: non-secret identifier for the host-managed key version.
 
 Canonicalization requirements: UTF-8; sorted object keys; compact separators; `ensure_ascii=False`; `allow_nan=False`; fixed field names; no raw tool arguments, credentials, secrets, or idempotency keys.
@@ -112,10 +112,10 @@ The verification path must detect tail truncation by comparing the verified fina
 For `create` and `transition`:
 
 1. Start `BEGIN IMMEDIATE`.
-2. Verify the current recovery record and the complete existing event chain/head before mutation.
-3. Construct the next event using the current authenticated head digest.
+2. For `create`, persist the record, sign `record.created` from the record-bound genesis digest, write the authenticated prefix anchor, and initialize the authenticated chain head. For `transition`, verify the current record and complete existing event chain/head before mutation.
+3. Construct the next transition event using the current authenticated head digest.
 4. Generate event digest and HMAC using the host protector.
-5. Persist recovery-row update (where applicable), event row, and chain-head update.
+5. Persist the recovery-row update, authenticated event row, and chain-head update in the same transaction.
 6. Commit once.
 
 Any protector failure, integrity failure, CAS conflict, or SQLite error must roll back the entire transaction. No event or head may be left behind without its matching recovery state, and no recovery state may advance without its matching event and head.
@@ -203,10 +203,14 @@ Schema version 3 adds `prepared_call_recovery_legacy_anchors` with the prefix ev
 This phase verifies the migration anchor and its prefix on each record read, transition, and event-list request. It detects modifications to the anchored prefix after migration. It does not authenticate post-anchor transition events and does not establish a chain head; event rows remain `legacy_unverified`. These limitations are deliberate until chain verification and write-path integration are complete.
 
 
-## Schema v4 baseline chain-head scaffolding
+## Schema v4 authenticated event-chain implementation
 
-Schema v4 adds `prepared_call_recovery_event_chain_heads`, one authenticated baseline row per recovery record. During migration, each baseline is derived from the already authenticated v3 legacy-prefix anchor: the last event ID, last record version, prefix digest, key ID, protocol version, and HMAC authenticator are persisted together. The migration runs under `BEGIN IMMEDIATE`; a missing, invalid, or key-incompatible legacy anchor aborts the migration.
+Schema v4 persists `prepared_call_recovery_event_chain_heads`, one authenticated chain-head row per recovery record. For migrated records, the initial head is derived from the HMAC-authenticated v3 legacy-prefix anchor. Historical events remain `legacy_unverified`; their observed prefix is protected against subsequent modification by the migration anchor, but migration does not prove their pre-migration authenticity.
 
-Fresh record creation writes its legacy-prefix anchor and baseline chain-head row in the same SQLite transaction as the initial recovery record and create event. Current read, transition, and event-list paths verify that the baseline head authenticates and exactly matches the migration anchor.
+For newly created records, `record.created` is signed as the first authenticated chain node. Its predecessor is a record-bound genesis digest, and the chain head is initialized to the create-event digest. The prefix anchor also captures this create event; verification checks its individual event digest and authenticator.
 
-This is deliberately an intermediate phase. The baseline head is not yet advanced when post-anchor transition events are appended, and post-anchor event rows remain unsigned. Therefore schema v4 does **not** yet detect post-anchor event tampering or tail truncation. Full event signing, chain-head advancement, and end-to-end chain verification remain pending.
+For every subsequent transition, the implementation writes the authenticated recovery record, signed event row, and updated signed chain head inside one `BEGIN IMMEDIATE` transaction. The event envelope binds record ID, record version, event type, timestamp, allowlisted payload, key ID, protocol version, and predecessor digest. `get()`, `transition()`, and `list_events()` verify the anchor, authenticated events, predecessor links, event versions, and final chain-head position before returning data or allowing a mutation.
+
+Tests now cover authenticated create and transition events; payload, digest, authenticator, predecessor-digest, and key-ID tampering; event deletion and reordering; chain-head tampering/deletion; and rollback when chain-head persistence fails. The exact PR HEAD `e210eb82218b538235205f432240357d9cba407b` passed CI Run `52310488522`: 1153 tests passed in 51.72 seconds.
+
+Remaining limitations are unchanged: legacy events are not retroactively authenticated; key rotation and historical key resolution are not implemented; HMAC does not protect against a compromised process with key access; and whole-database rollback cannot be detected without an external trusted checkpoint or monotonic anchor. This is an engineering validation slice, not a production-readiness claim.
