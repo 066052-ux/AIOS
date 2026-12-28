@@ -151,8 +151,8 @@ def test_restore_prepared_requires_configured_authenticated_authorizer():
 def test_restore_prepared_reuses_original_decision_without_re_evaluating_policy():
     authorizer = RestoreAuthorizer()
     gateway, adapter, policy = make_gateway(
-        PermissionEffect.REQUIRE_APPROVAL, side_effect=SideEffectClass.CONSEQUENTIAL,
-        restore_authorizer=authorizer,
+        PermissionEffect.REQUIRE_APPROVAL, verifier=Verifier(),
+        side_effect=SideEffectClass.CONSEQUENTIAL, restore_authorizer=authorizer,
     )
     request = make_request()
     original = gateway.prepare(request)
@@ -195,7 +195,7 @@ def test_restore_prepared_rejects_changed_arguments_and_authorizer_denial():
 
 def test_restore_prepared_requires_approval_decision_and_registered_version():
     gateway, adapter, _ = make_gateway(
-        PermissionEffect.ALLOW, side_effect=SideEffectClass.CONSEQUENTIAL,
+        PermissionEffect.ALLOW, side_effect=SideEffectClass.REVERSIBLE,
         restore_authorizer=RestoreAuthorizer(),
     )
     request = make_request()
