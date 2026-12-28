@@ -140,3 +140,107 @@ def test_static_local_verifier_registry_is_immutable_after_construction():
         resolver.resolve_local(second.key_id)
     with pytest.raises(TypeError):
         resolver._verifiers[second.key_id] = second
+
+def test_prepare_authentication_bundle_signs_all_payloads_and_binds_snapshot():
+    from aios_harness.authentication import prepare_authentication_bundle
+
+    class RecordingSigner:
+        def __init__(self):
+            self.calls = []
+
+        def sign(self, key_id: str, canonical_payload: bytes) -> bytes:
+            self.calls.append((key_id, canonical_payload))
+            return b"signature:" + canonical_payload
+
+    signer = RecordingSigner()
+    bundle = prepare_authentication_bundle(
+        record_id="recovery:prepared",
+        expected_version=None,
+        reserved_event_id=73,
+        key_id="kms:recovery:v3",
+        signer=signer,
+        payloads=(("record", b"record-bytes"), ("event", b"event-bytes")),
+    )
+
+    assert bundle.record_id == "recovery:prepared"
+    assert bundle.expected_version is None
+    assert bundle.reserved_event_id == 73
+    assert tuple(item.purpose for item in bundle.artifacts) == ("record", "event")
+    assert tuple(signer.calls) == (
+        ("kms:recovery:v3", b"record-bytes"),
+        ("kms:recovery:v3", b"event-bytes"),
+    )
+    assert tuple(item.authenticator for item in bundle.artifacts) == (
+        b"signature:record-bytes", b"signature:event-bytes",
+    )
+
+
+def test_prepare_authentication_bundle_returns_no_partial_result_on_signing_failure():
+    from aios_harness.authentication import prepare_authentication_bundle
+
+    class FailingSigner:
+        def __init__(self):
+            self.calls = 0
+
+        def sign(self, key_id: str, canonical_payload: bytes) -> bytes:
+            self.calls += 1
+            if self.calls == 2:
+                raise RuntimeError("KMS unavailable")
+            return b"signature"
+
+    signer = FailingSigner()
+    with pytest.raises(RuntimeError, match="KMS unavailable"):
+        prepare_authentication_bundle(
+            record_id="recovery:failed-preparation",
+            expected_version=None,
+            reserved_event_id=74,
+            key_id="kms:recovery:v3",
+            signer=signer,
+            payloads=(("record", b"record-bytes"), ("event", b"event-bytes")),
+        )
+    assert signer.calls == 2
+
+
+@pytest.mark.parametrize(
+    "payloads",
+    [
+        (),
+        (("record", b"one"), ("record", b"two")),
+        (("record", b""),),
+        (("record", "not-bytes"),),
+    ],
+)
+def test_prepare_authentication_bundle_rejects_incomplete_or_duplicate_payloads(payloads):
+    from aios_harness.authentication import prepare_authentication_bundle
+
+    class Signer:
+        def sign(self, key_id: str, canonical_payload: bytes) -> bytes:
+            return b"signature"
+
+    with pytest.raises(ValueError):
+        prepare_authentication_bundle(
+            record_id="recovery:invalid",
+            expected_version=None,
+            reserved_event_id=75,
+            key_id="kms:recovery:v3",
+            signer=Signer(),
+            payloads=payloads,
+        )
+
+
+def test_prepare_authentication_bundle_rejects_empty_signer_output():
+    from aios_harness.authentication import prepare_authentication_bundle
+
+    class Signer:
+        def sign(self, key_id: str, canonical_payload: bytes) -> bytes:
+            return b""
+
+    with pytest.raises(ValueError, match="invalid authenticator"):
+        prepare_authentication_bundle(
+            record_id="recovery:empty-signature",
+            expected_version=None,
+            reserved_event_id=76,
+            key_id="kms:recovery:v3",
+            signer=Signer(),
+            payloads=(("record", b"record-bytes"),),
+        )
