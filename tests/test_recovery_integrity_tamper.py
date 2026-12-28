@@ -3515,3 +3515,29 @@ def test_full_prepared_migration_sequence_v2_to_v7_rolls_back_all_prior_steps(
         assert not connection.in_transaction
     finally:
         connection.close()
+
+
+def test_full_migration_preparation_rejects_empty_explicit_legacy_key_id(tmp_path):
+    protector = HMACSHA256RecordProtector(_KEY)
+    connection = _schema_v2_migration_fixture(
+        tmp_path / "full-sequence-empty-legacy-key.db", protector,
+    )
+
+    class Signer:
+        def sign(self, key_id, canonical_payload):
+            return protector.protect(canonical_payload)
+
+    try:
+        with pytest.raises(ValueError, match="legacy_record_key_id must be non-empty"):
+            prepare_full_recovery_migration_sequence(
+                connection,
+                database_id="recovery-db:full-sequence-empty-legacy-key",
+                signing_key_id=protector.key_id,
+                legacy_record_key_id="",
+                signer=Signer(),
+                verifiers=((protector.key_id, protector),),
+            )
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert not connection.in_transaction
+    finally:
+        connection.close()
