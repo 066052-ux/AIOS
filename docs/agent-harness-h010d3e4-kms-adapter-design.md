@@ -627,3 +627,15 @@ Signing is performed during preparation, outside the SQLite write transaction. T
 This is an adjacent v5→v6 migration primitive, not a unified v1→v7 migration coordinator.
 
 **历史边界：** v5 的源事件链认证信封不包含 `event_id`。因此 v5→v6 只能认证并固定签名迁移快照中观察到的 event-ID 映射，不能证明该映射在快照生成前从未被修改。v6 身份头保护的是迁移时点之后的映射完整性，不会追溯性地赋予历史 event ID 原有的密码学真实性。
+
+#### 18.36 Prepared adjacent migration sequence and one-transaction coordinator
+
+`prepare_recovery_migration_sequence` binds already prepared adjacent migration artifacts into a signed ordered manifest. Supported steps are v1→v2, typed v2→v3, typed v3→v4, typed v4→v5, typed v5→v6, and v6→v7. The sequence manifest binds the database identity, ordered source/target versions, per-stage migration IDs, snapshot digests, and the stage bundle/typed-manifest authenticator fingerprints.
+
+`verify_prepared_recovery_migration_sequence` verifies the sequence signature and every stage artifact using caller-supplied, pre-resolved local verifiers. The v2→v3 stage additionally requires its exact legacy-record verifier. No network signer or remote key resolver is called during apply.
+
+`apply_recovery_migration_sequence` owns one `BEGIN IMMEDIATE` transaction. It compares the initial snapshot, verifies all prepared stages locally, checks each subsequent stage snapshot against the live transaction after the previous schema primitive, applies transaction-neutral schema/data primitives in order, and commits once. Any stage failure rolls back all earlier DDL and data changes in that sequence.
+
+The sequence coordinator consumes prepared artifacts and intermediate snapshots; it does not itself simulate or prepare those intermediate schema states. Preparation must therefore construct and sign each stage against the exact expected post-state of the preceding stage. This is intentional: the apply coordinator refuses to infer or manufacture migration artifacts while holding the database write lock.
+
+The coordinator provides atomicity for the schema/data changes within one SQLite database transaction. It does not provide atomicity with external KMS systems, other databases, or external side effects. All remote signing must finish before apply begins.
