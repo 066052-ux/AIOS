@@ -274,7 +274,8 @@ class PreparedCallRestoreAuthorizer(Protocol):
 
     def authorize_restore(
         self, recovery_record_id: str, request: ToolRequest,
-        permission_request: PermissionRequest, decision: PermissionDecision,
+        permission_request: PermissionRequest, decision: PermissionDecision, *,
+        tool_spec_digest: str, idempotency_key_digest: str | None,
     ) -> bool: ...
 
 
@@ -303,6 +304,26 @@ class ToolRegistry:
         if item is None:
             raise ToolNotFound(f"tool adapter not registered: {tool_name}@{tool_version}:{action}")
         return item
+
+
+def _tool_spec_digest(spec: ToolSpec) -> str:
+    payload = {
+        "tool_name": spec.tool_name,
+        "tool_version": spec.tool_version,
+        "action": spec.action,
+        "argument_schema": spec.argument_schema,
+        "side_effect_class": spec.side_effect_class.value,
+        "timeout_seconds": spec.timeout_seconds,
+        "idempotency_supported": spec.idempotency_supported,
+    }
+    try:
+        encoded = json.dumps(
+            payload, sort_keys=True, separators=(",", ":"),
+            ensure_ascii=False, allow_nan=False,
+        ).encode("utf-8")
+    except (TypeError, ValueError) as exc:
+        raise ToolSchemaError("registered ToolSpec is not canonically serializable") from exc
+    return hashlib.sha256(encoded).hexdigest()
 
 
 def _json_digest(arguments: Mapping[str, Any]) -> str:
@@ -546,9 +567,16 @@ class ToolGateway:
         self._validate_decision(decision, permission_request)
         if decision.effect is not PermissionEffect.REQUIRE_APPROVAL:
             raise PermissionDecisionInvalid("restored side-effecting calls require the original REQUIRE_APPROVAL decision")
+        spec_digest = _tool_spec_digest(spec)
+        idempotency_digest = (
+            hashlib.sha256(request.idempotency_key.encode("utf-8")).hexdigest()
+            if request.idempotency_key is not None else None
+        )
         try:
             authorized = authorizer.authorize_restore(
                 recovery_record_id, request, permission_request, decision,
+                tool_spec_digest=spec_digest,
+                idempotency_key_digest=idempotency_digest,
             )
         except Exception as exc:
             raise PermissionUnavailable("durable recovery authorization unavailable; restore blocked") from exc
