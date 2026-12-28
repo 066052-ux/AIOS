@@ -986,6 +986,25 @@ def test_e4_two_independent_runtime_instances_race_claim_once(tmp_path):
     assert recovery_a is not recovery_b
     assert checkpoints_a is not checkpoints_b
 
+    restored_refs = []
+    discarded_refs = []
+    for runtime in (runtime_a, runtime_b):
+        original_restore = runtime.tool_gateway.restore_prepared
+        original_discard = runtime.tool_gateway.discard_prepared
+
+        def capture_restore(*args, _original=original_restore, **kwargs):
+            prepared = _original(*args, **kwargs)
+            restored_refs.append(prepared.prepared_call_ref)
+            return prepared
+
+        def capture_discard(prepared_ref, _original=original_discard):
+            result = _original(prepared_ref)
+            discarded_refs.append((prepared_ref, result))
+            return result
+
+        runtime.tool_gateway.restore_prepared = capture_restore
+        runtime.tool_gateway.discard_prepared = capture_discard
+
     approval_a.approve(pending.approval_ref, approver_ref="approver:1")
     gate = Barrier(2)
 
@@ -1012,6 +1031,10 @@ def test_e4_two_independent_runtime_instances_race_claim_once(tmp_path):
     assert len(successful) == 1
     assert len(failures) == 1
     assert successful[0].completed is True
+    assert len(restored_refs) == 2
+    assert len(discarded_refs) == 1
+    assert discarded_refs[0][0] in restored_refs
+    assert discarded_refs[0][1] is True
     assert len(adapter_a.calls) + len(adapter_b.calls) == 1
     assert recovery_a.get(pending.recovery_record_id).state is PreparedCallState.SUCCEEDED
     assert approval_b.get(pending.approval_ref).status is ApprovalStatus.CONSUMED
