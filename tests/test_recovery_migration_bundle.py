@@ -431,7 +431,6 @@ def test_snapshot_bound_bundle_verification_rejects_other_database_state():
     verify_prepared_recovery_migration_bundle_for_snapshot(
         bundle, snapshot, signer.protector,
     )
-    changed = capture_recovery_migration_snapshot(connection, database_id="db:verify")
     connection.execute(
         "UPDATE prepared_call_recovery SET payload = ? WHERE record_id = 'r1'",
         (b"new-state",),
