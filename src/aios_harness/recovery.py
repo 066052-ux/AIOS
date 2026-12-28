@@ -895,11 +895,11 @@ class SQLitePreparedCallRecoveryStore:
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1000:
             raise ValueError("limit must be between 1 and 1000")
         with self._lock:
-            if self._db.execute(
+            parent_exists = self._db.execute(
                 "SELECT 1 FROM prepared_call_recovery WHERE record_id = ?", (record_id,)
-            ).fetchone() is None:
-                raise RecoveryRecordNotFound(record_id)
-            self._verify_legacy_anchor(record_id)
+            ).fetchone() is not None
+            if parent_exists:
+                self._verify_legacy_anchor(record_id)
             rows = self._db.execute(
                 "SELECT event_id, record_id, record_version, event_type, payload_json, created_at FROM prepared_call_recovery_events WHERE record_id=? AND event_id>? ORDER BY event_id LIMIT ?",
                 (record_id, after_event_id, limit),
