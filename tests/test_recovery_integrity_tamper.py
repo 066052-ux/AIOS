@@ -15,8 +15,11 @@ from aios_harness.migration import (
     apply_recovery_migration_v2_to_v3,
     apply_recovery_migration_v3_to_v4,
     apply_recovery_migration_v4_to_v5,
+    apply_recovery_migration_v5_to_v6,
     prepare_recovery_migration_v4_to_v5,
+    prepare_recovery_migration_v5_to_v6,
     verify_prepared_recovery_migration_v4_to_v5,
+    verify_prepared_recovery_migration_v5_to_v6,
     prepare_recovery_migration_v3_to_v4,
     verify_prepared_recovery_migration_v3_to_v4,
     prepare_recovery_migration_v2_to_v3,
@@ -2825,6 +2828,143 @@ def test_atomic_v4_to_v5_snapshot_conflict_leaves_schema_unchanged(tmp_path):
         }
         assert "key_id" not in columns
         assert connection.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert not connection.in_transaction
+    finally:
+        connection.close()
+
+
+def _prepare_v5_to_v6_fixture(connection, protector, database_id):
+    v4_prepared = _prepare_v4_to_v5_fixture(
+        connection, protector, f"{database_id}:v4-v5",
+    )
+    apply_recovery_migration_v4_to_v5(
+        connection, v4_prepared, verifier=protector,
+    )
+    database_path = connection.execute("PRAGMA database_list").fetchone()[2]
+    with sqlite3.connect(database_path) as raw:
+        snapshot = capture_recovery_migration_snapshot(raw, database_id=database_id)
+
+    class Signer:
+        def sign(self, key_id, canonical_payload):
+            assert key_id == protector.key_id
+            return protector.protect(canonical_payload)
+
+    return prepare_recovery_migration_v5_to_v6(
+        snapshot,
+        verifiers=((protector.key_id, protector),),
+        signing_key_id=protector.key_id,
+        signer=Signer(),
+    )
+
+
+def test_atomic_v5_to_v6_migration_installs_complete_event_identity_heads(tmp_path):
+    protector = HMACSHA256RecordProtector(_KEY)
+    connection = _schema_v2_migration_fixture(tmp_path / "atomic-v5-v6.db", protector)
+    try:
+        prepared = _prepare_v5_to_v6_fixture(
+            connection, protector, "recovery-db:atomic-v5-v6",
+        )
+        verify_prepared_recovery_migration_v5_to_v6(prepared, verifier=protector)
+        apply_recovery_migration_v5_to_v6(connection, prepared, verifier=protector)
+        row = connection.execute(
+            "SELECT event_count, last_event_id, identity_digest, key_id, authenticator "
+            "FROM prepared_call_recovery_event_id_heads WHERE record_id = ?",
+            (_record().record_id,),
+        ).fetchone()
+        assert row is not None
+        assert row[0] > 0
+        assert row[1] > 0
+        assert len(row[2]) == 64
+        assert row[3] == protector.key_id
+        assert row[4]
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 6
+        assert not connection.in_transaction
+    finally:
+        connection.close()
+
+
+def test_v5_to_v6_rejects_missing_exact_historical_verifier(tmp_path):
+    protector = HMACSHA256RecordProtector(_KEY)
+    connection = _schema_v2_migration_fixture(tmp_path / "atomic-v5-v6-no-key.db", protector)
+    try:
+        v4_prepared = _prepare_v4_to_v5_fixture(
+            connection, protector, "recovery-db:atomic-v5-v6-no-key:v4-v5",
+        )
+        apply_recovery_migration_v4_to_v5(connection, v4_prepared, verifier=protector)
+        database_path = connection.execute("PRAGMA database_list").fetchone()[2]
+        with sqlite3.connect(database_path) as raw:
+            snapshot = capture_recovery_migration_snapshot(
+                raw, database_id="recovery-db:atomic-v5-v6-no-key",
+            )
+
+        class Signer:
+            def sign(self, key_id, canonical_payload):
+                return protector.protect(canonical_payload)
+
+        with pytest.raises(ValueError, match="legacy anchor verifier unavailable"):
+            prepare_recovery_migration_v5_to_v6(
+                snapshot, verifiers=(), signing_key_id=protector.key_id, signer=Signer(),
+            )
+    finally:
+        connection.close()
+
+
+def test_v5_to_v6_rejects_tampered_legacy_event_identity(tmp_path):
+    protector = HMACSHA256RecordProtector(_KEY)
+    connection = _schema_v2_migration_fixture(tmp_path / "atomic-v5-v6-event-tamper.db", protector)
+    try:
+        v4_prepared = _prepare_v4_to_v5_fixture(
+            connection, protector, "recovery-db:atomic-v5-v6-event-tamper:v4-v5",
+        )
+        apply_recovery_migration_v4_to_v5(connection, v4_prepared, verifier=protector)
+        connection.execute(
+            "UPDATE prepared_call_recovery_events SET event_type = event_type || '-tampered' "
+            "WHERE record_id = ?",
+            (_record().record_id,),
+        )
+        connection.commit()
+        database_path = connection.execute("PRAGMA database_list").fetchone()[2]
+        with sqlite3.connect(database_path) as raw:
+            snapshot = capture_recovery_migration_snapshot(
+                raw, database_id="recovery-db:atomic-v5-v6-event-tamper",
+            )
+
+        class Signer:
+            def sign(self, key_id, canonical_payload):
+                return protector.protect(canonical_payload)
+
+        with pytest.raises(ValueError, match="legacy event prefix does not match anchor"):
+            prepare_recovery_migration_v5_to_v6(
+                snapshot,
+                verifiers=((protector.key_id, protector),),
+                signing_key_id=protector.key_id,
+                signer=Signer(),
+            )
+    finally:
+        connection.close()
+
+
+def test_atomic_v5_to_v6_snapshot_conflict_leaves_schema_unchanged(tmp_path):
+    protector = HMACSHA256RecordProtector(_KEY)
+    connection = _schema_v2_migration_fixture(tmp_path / "atomic-v5-v6-conflict.db", protector)
+    try:
+        prepared = _prepare_v5_to_v6_fixture(
+            connection, protector, "recovery-db:atomic-v5-v6-conflict",
+        )
+        connection.execute(
+            "UPDATE prepared_call_recovery_events SET created_at = created_at "
+            "WHERE record_id = ?",
+            (_record().record_id,),
+        )
+        connection.commit()
+        with pytest.raises(RecoveryMigrationSnapshotConflict):
+            apply_recovery_migration_v5_to_v6(connection, prepared, verifier=protector)
+        table = connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' "
+            "AND name='prepared_call_recovery_event_id_heads'"
+        ).fetchone()
+        assert table is None
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 5
         assert not connection.in_transaction
     finally:
         connection.close()
