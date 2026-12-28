@@ -16,6 +16,7 @@ from aios_harness.recovery import (
     PreparedCallState,
     RecoveryIntegrityError,
     RecoveryProtectionError,
+    RecoveryVersionConflict,
     _audit_event_authenticator,
     _audit_event_digest,
     _canonical_event_chain_head,
@@ -1351,3 +1352,39 @@ def test_recovery_event_id_allocator_rollback_below_committed_history_fails_clos
 
     with pytest.raises(RecoveryIntegrityError, match="allocator state is inconsistent"):
         _store(db_path)
+
+
+def test_recovery_event_id_cas_loser_consumes_reservation_without_reuse(tmp_path):
+    db_path = tmp_path / "event-id-cas-loser-gap.db"
+    store = _store(db_path)
+    first = _record()
+    second = replace(first, record_id="recovery:event-id:second")
+    try:
+        store.create(first)
+        updated = store.transition(
+            first.record_id,
+            expected_version=1,
+            new_state=PreparedCallState.ABORTED,
+            reason_code="first_transition",
+        )
+        assert updated.version == 2
+
+        with pytest.raises(RecoveryVersionConflict):
+            store.transition(
+                first.record_id,
+                expected_version=1,
+                new_state=PreparedCallState.ABORTED,
+                reason_code="stale_cas_loser",
+            )
+
+        store.create(second)
+        first_ids = [event["event_id"] for event in store.list_events(first.record_id)]
+        second_ids = [event["event_id"] for event in store.list_events(second.record_id)]
+        assert first_ids == [1, 2]
+        assert second_ids == [4]
+        assert store._db.execute(
+            "SELECT high_water FROM prepared_call_recovery_event_id_allocator "
+            "WHERE singleton = 1"
+        ).fetchone()[0] == 4
+    finally:
+        store.close()
