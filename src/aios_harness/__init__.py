@@ -1,3 +1,12 @@
+from .context import (
+    ContextEnvelope,
+    ContextGateway,
+    ContextRequest,
+    DataSensitivity,
+    EvidenceReference,
+    KEEContextResponse,
+    KnowledgeItem,
+)
 from .approval import (
     ApprovalEvent,
     ApprovalEventType,
@@ -34,6 +43,8 @@ from .state import (
 )
 
 __all__ = [
+    "ContextEnvelope", "ContextGateway", "ContextRequest", "DataSensitivity",
+    "EvidenceReference", "KEEContextResponse", "KnowledgeItem",
     "ApprovalEvent", "ApprovalEventType", "ApprovalRecord", "ApprovalService",
     "ApprovalStatus", "InMemoryApprovalStore", "SQLiteApprovalStore",
     "EvidenceItem", "EvidenceStatus", "Plan", "PlanStep", "RiskTier",
