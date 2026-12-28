@@ -1486,7 +1486,7 @@ def test_complete_migration_inventory_is_derived_from_real_v7_store(tmp_path):
                 raw, database_id="recovery-db:real-v7-complete",
             )
         bundle = prepare_complete_recovery_migration_bundle_from_snapshot(
-            snapshot, target_schema_version=8,
+            snapshot, target_schema_version=7,
             key_id=Signer.key_id, signer=Signer(),
         )
         assert len(bundle.artifacts) == 13
