@@ -225,8 +225,12 @@ def test_recovery_v1_database_migrates_legacy_events_as_unverified(tmp_path):
             "previous_digest", "event_digest", "authenticator",
         }.issubset(columns)
         assert event[:6] == (
-            1, "recovery:legacy", 1, "record.created", "{}",
-            "2026-01-01T00:00:00+00:00",
+            1, "recovery:legacy", 1, "record.created",
+            json.dumps(
+                {"state": "prepared", "reason_code": legacy_record.reason_code},
+                sort_keys=True, separators=(",", ":"),
+            ),
+            legacy_record.updated_at,
         )
         assert event[6:] == ("legacy_unverified", None, None, None, None, None)
         assert anchor[:3] == ("recovery:legacy", 1, 1)
@@ -257,14 +261,14 @@ def test_recovery_v1_database_migrates_legacy_events_as_unverified(tmp_path):
         reopened.close()
 
 
-def test_recovery_fresh_database_uses_v2_event_integrity_schema(tmp_path):
-    db_path = tmp_path / "fresh-v2.db"
+def test_recovery_fresh_database_uses_v3_event_integrity_schema(tmp_path):
+    db_path = tmp_path / "fresh-v3.db"
     store = _store(db_path)
     try:
         record = _record()
         store.create(record)
         with sqlite3.connect(db_path) as raw:
-            assert raw.execute("PRAGMA user_version").fetchone()[0] == 2
+            assert raw.execute("PRAGMA user_version").fetchone()[0] == 3
             status = raw.execute(
                 "SELECT integrity_status, protocol_version, key_id, previous_digest, "
                 "event_digest, authenticator FROM prepared_call_recovery_events "
