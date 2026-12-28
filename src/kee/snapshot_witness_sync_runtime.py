@@ -256,8 +256,13 @@ def apply_sync_response(
     # inbox row remains processing. A retry is safe because accept_quorum
     # returns already_accepted for the exact same certificate.
     replay_store.complete_receive(str(reserved["message_id"]))
+    overall_status = (
+        "already_accepted"
+        if accepted and all(item["status"] == "already_accepted" for item in accepted)
+        else "accepted"
+    )
     return {
-        "status": "accepted",
+        "status": overall_status,
         "message_id": reserved["message_id"],
         "request_id": reserved["request_id"],
         "from_generation": payload["from_generation"],
