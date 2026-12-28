@@ -857,3 +857,82 @@ def test_e3_restart_rejects_checkpoint_step_bound_to_another_run(tmp_path):
     assert recovery.get(pending.recovery_record_id).state is PreparedCallState.AWAITING_APPROVAL
     assert approval.get(pending.approval_ref).status is ApprovalStatus.APPROVED
     assert adapter.calls == []
+
+
+def _make_independent_runtime(tmp_path, adapter):
+    """Build a second runtime with independent SQLite connections and H003 registry."""
+    recovery = SQLitePreparedCallRecoveryStore(
+        str(tmp_path / "recovery.db"),
+        protector=HMACSHA256RecordProtector(b"e" * 32),
+    )
+    approval = ApprovalService(
+        ActorAuthorizer(), store=SQLiteApprovalStore(tmp_path / "approval.db"),
+    )
+    registry = ToolRegistry()
+    registry.register(ToolSpec(
+        "crm", "v1", "update_customer",
+        {"type": "object", "properties": {"customer_id": {"type": "string"}},
+         "required": ["customer_id"], "additionalProperties": False},
+        side_effect_class=SideEffectClass.CONSEQUENTIAL,
+    ), adapter)
+    policy = Policy()
+    restore_authorizer = SQLitePreparedCallRestoreAuthorizer(recovery, approval)
+    gateway = ToolGateway(
+        registry, policy, approval_verifier=approval,
+        prepared_call_restore_authorizer=restore_authorizer,
+    )
+    coordinator = PreparedCallRecoveryCoordinator(
+        recovery_store=recovery, approval_service=approval,
+        tool_gateway=gateway, restore_authorizer=restore_authorizer,
+    )
+    checkpoints = SQLiteCheckpointStore(str(tmp_path / "checkpoints.db"))
+    runtime = ApprovalGatedToolRuntime(
+        tool_gateway=gateway, approval_service=approval,
+        checkpoint_store=checkpoints, recovery_coordinator=coordinator,
+        recovery_policy_version="policy:e2:v1",
+    )
+    return runtime, approval, recovery, checkpoints, policy
+
+
+def test_e4_two_independent_runtime_instances_race_claim_once(tmp_path):
+    case = make_case(tmp_path)
+    runtime_a, approval_a, adapter_a, _, recovery_a, checkpoints_a, request, pending, record, _ = case
+    adapter_b = Adapter()
+    runtime_b, approval_b, recovery_b, checkpoints_b, _ = _make_independent_runtime(
+        tmp_path, adapter_b,
+    )
+    assert runtime_a is not runtime_b
+    assert approval_a is not approval_b
+    assert recovery_a is not recovery_b
+    assert checkpoints_a is not checkpoints_b
+
+    approval_a.approve(pending.approval_ref, approver_ref="approver:1")
+    gate = Barrier(2)
+
+    def authorize(_submitted):
+        gate.wait(timeout=10)
+        return True
+
+    def resume(runtime):
+        try:
+            return runtime.resume_approved(
+                request, recovery_record_id=pending.recovery_record_id,
+                tool_spec_digest=record.tool_spec_digest,
+                policy_version="policy:e2:v1",
+                authorize_restart=authorize,
+            )
+        except Exception as exc:
+            return exc
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(resume, (runtime_a, runtime_b)))
+
+    successful = [item for item in results if not isinstance(item, Exception)]
+    failures = [item for item in results if isinstance(item, Exception)]
+    assert len(successful) == 1
+    assert len(failures) == 1
+    assert successful[0].completed is True
+    assert len(adapter_a.calls) + len(adapter_b.calls) == 1
+    assert recovery_a.get(pending.recovery_record_id).state is PreparedCallState.SUCCEEDED
+    assert approval_b.get(pending.approval_ref).status is ApprovalStatus.CONSUMED
+    assert checkpoints_b.load(request.run_id).run.state is RunState.SUCCEEDED
