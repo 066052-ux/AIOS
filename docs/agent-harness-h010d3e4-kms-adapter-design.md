@@ -456,3 +456,10 @@ This prevents a correctly signed but stale or cross-database bundle from being a
 ### 18.15 Snapshot schema coverage against the production recovery schema
 
 The snapshot table allowlist has been checked against the actual SQLitePreparedCallRecoveryStore v7 schema: the recovery record, event log, legacy anchors, event-chain heads, event-ID heads, and event-ID allocator. Snapshot coverage tests instantiate the real store, create a recovery record, and assert that all six tables, their expected rows, the event index, and append-only triggers are represented. Synthetic SQLite fixtures remain useful for focused isolation tests but are not the sole evidence of schema coverage.
+
+
+### 18.16 Snapshot-derived complete artifact inventory
+
+`prepare_complete_recovery_migration_bundle_from_snapshot()` derives the signed inventory directly from the immutable snapshot. It emits a database-metadata artifact, one schema artifact for every allowlisted recovery table (including explicitly absent tables), and one row artifact for every captured row. Row identities use declared SQLite primary-key columns; rows without a primary key use deterministic sorted-row positions. The database metadata artifact binds the captured schema-object inventory and event AUTOINCREMENT sequence.
+
+`verify_complete_recovery_migration_bundle_for_snapshot()` first verifies the snapshot binding, manifest, and signatures, then independently derives the expected inventory from the supplied snapshot and requires exact identity and payload equality. A caller-created, correctly signed but incomplete artifact list is therefore not accepted by the complete-verification API. This proves completeness relative to the captured snapshot protocol and its fixed table allowlist; it does not cover unrelated application tables or provide a byte-for-byte database image.
