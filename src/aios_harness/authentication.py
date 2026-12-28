@@ -1,0 +1,97 @@
+"""Authentication preparation contracts for the recovery persistence boundary.
+
+Remote signing is deliberately represented separately from local verification.
+The SQLite transaction layer must consume only already-prepared artifacts and
+must never call a remote signer or a remote-capable key resolver.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Protocol
+
+
+class RemotePreparedCallSigner(Protocol):
+    """Host-managed signer; implementations may perform network/KMS operations."""
+
+    def sign(self, key_id: str, canonical_payload: bytes) -> bytes: ...
+
+
+class LocalPreparedCallVerifier(Protocol):
+    """Deterministic verifier backed only by locally available public material."""
+
+    @property
+    def key_id(self) -> str: ...
+
+    def verify(self, canonical_payload: bytes, authenticator: bytes) -> bool: ...
+
+
+class LocalPreparedCallVerifierResolver(Protocol):
+    """Resolve a verifier without network access or other external side effects."""
+
+    def resolve_local(self, key_id: str) -> LocalPreparedCallVerifier: ...
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedAuthenticationArtifact:
+    """One immutable canonical payload and its precomputed authenticator."""
+
+    purpose: str
+    key_id: str
+    canonical_payload: bytes
+    authenticator: bytes
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.purpose, str) or not self.purpose.strip():
+            raise ValueError("artifact purpose must be a non-empty string")
+        if not isinstance(self.key_id, str) or not self.key_id.strip():
+            raise ValueError("artifact key_id must be a non-empty string")
+        if not isinstance(self.canonical_payload, bytes) or not self.canonical_payload:
+            raise ValueError("artifact canonical_payload must be non-empty bytes")
+        if not isinstance(self.authenticator, bytes) or not self.authenticator:
+            raise ValueError("artifact authenticator must be non-empty bytes")
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedAuthenticationBundle:
+    """Complete authentication material prepared before the SQLite write txn.
+
+    The bundle records the snapshot/CAS identity and the durable event-ID
+    reservation used to construct all event-derived authentication artifacts.
+    It does not itself authorize a commit: the transaction must re-read state,
+    check these expectations, and verify every artifact with a local verifier.
+    """
+
+    record_id: str
+    expected_version: int | None
+    reserved_event_id: int
+    key_id: str
+    artifacts: tuple[PreparedAuthenticationArtifact, ...]
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.record_id, str) or not self.record_id.strip():
+            raise ValueError("bundle record_id must be a non-empty string")
+        if self.expected_version is not None and (
+            isinstance(self.expected_version, bool)
+            or not isinstance(self.expected_version, int)
+            or self.expected_version < 1
+        ):
+            raise ValueError("bundle expected_version must be a positive integer or None")
+        if (
+            isinstance(self.reserved_event_id, bool)
+            or not isinstance(self.reserved_event_id, int)
+            or self.reserved_event_id < 1
+        ):
+            raise ValueError("bundle reserved_event_id must be a positive integer")
+        if not isinstance(self.key_id, str) or not self.key_id.strip():
+            raise ValueError("bundle key_id must be a non-empty string")
+        if not isinstance(self.artifacts, tuple) or not self.artifacts:
+            raise ValueError("bundle artifacts must be a non-empty tuple")
+        purposes: set[str] = set()
+        for artifact in self.artifacts:
+            if not isinstance(artifact, PreparedAuthenticationArtifact):
+                raise ValueError("bundle artifacts must be PreparedAuthenticationArtifact values")
+            if artifact.key_id != self.key_id:
+                raise ValueError("all bundle artifacts must use the bundle key_id")
+            if artifact.purpose in purposes:
+                raise ValueError("bundle artifact purposes must be unique")
+            purposes.add(artifact.purpose)
