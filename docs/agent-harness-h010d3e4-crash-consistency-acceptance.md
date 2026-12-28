@@ -157,3 +157,28 @@ The approval-creation and approval-binding failure rows now have targeted execut
 - Assertions: D3 remains AWAITING_APPROVAL (not APPROVED/claimable); H004 remains PENDING; H003 prepared capability is discarded; pre-existing Runtime pending entries remain unchanged; adapter calls remain zero.
 - The test is an exception-injection test in one process; it does not establish crash/reopen behavior at this boundary.
 - The docs-only update that records this evidence is not itself covered by this code-head CI. The PR's latest HEAD must be checked separately before treating the documentation revision as validated.
+
+
+## D3 claim-write and H003 restore authorization evidence (2026-12-28)
+
+- D3 claim-write failure test: `test_e4_d3_claim_write_failure_discards_restored_h003_without_invoking_adapter`.
+- Tested code head: `6147cd27855602b15ea0576fe018f8400a8df339`.
+- Pull-request CI run: [#1512](https://github.com/066052-ux/AIOS/actions/runs/52285047334).
+- Result: **1096 passed in 35.95s**.
+- Injected failure on the D3 transition to EXECUTION_CLAIMED after H003 restore. Assertions: H003 restored handle is discarded; D3 remains APPROVED; H004 remains APPROVED; H002 remains AWAITING_APPROVAL; adapter calls remain zero.
+- This covers claim-write failure after restore; it does not establish cross-store atomicity.
+
+## D3 claim-race loser capability cleanup and restore authorization failure (2026-12-28)
+
+- An initial strengthened assertion at head `4d208f028ad3cb83a5199c788ca25a662b9eac62` failed in CI #1513 because it required both runtimes to restore before competing. That is not a valid invariant: the winner may durably claim before the loser reaches H003 restore.
+- The test was corrected at code head `7d6a437fa060a8760763c7840187972147ac83a3` to accept both valid schedules: the loser observes the claim before restore, or restores first and then loses the D3 CAS. Any restored losing capability must be discarded; a runtime blocked before restore owns no handle to discard. Adapter invocation remains at most one.
+- Pull-request CI run: [#1514](https://github.com/066052-ux/AIOS/actions/runs/52285541890).
+- Result: **1096 passed in 49.87s**.
+- Added `test_e4_restart_restore_authorization_failure_never_registers_h003` at code head `ac5c847f88e7b184a22822af0ee43fe906f5d1cb`.
+- The test injects a durable H003 restore-authorization backend failure and asserts D3 remains APPROVED, H004 remains APPROVED, no new process-local prepared capability is registered, and adapter calls remain zero.
+- Pull-request CI run: [#1515](https://github.com/066052-ux/AIOS/actions/runs/52285627145).
+- Result: **1097 passed in 50.02s**.
+- The concurrency test uses independent Runtime instances/connections in one process. It is not cross-process concurrent execution evidence.
+- These runs validate their respective PR code heads. This documentation update is docs-only and is not itself covered by either exact-head code run.
+
+The D3 claim-write failure, valid loser-cleanup scheduling, and H003 restore-authorization failure now have named executable tests and passing PR workflow evidence. H003 restore-operation failure after partial internal allocation, H004 revoke/expiry races before claim, unrelated-record contention, remaining durable-write crash/reopen boundaries, and the full tamper/audit failure matrix remain UNVERIFIED.
