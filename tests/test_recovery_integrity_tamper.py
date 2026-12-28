@@ -1229,3 +1229,107 @@ def test_recovery_v5_to_v6_migration_rejects_preexisting_cross_record_event_id_s
             "AND name = 'prepared_call_recovery_event_id_heads'"
         ).fetchone()
         assert identity_head_table is None
+
+
+def test_recovery_event_id_reservations_are_durable_and_allow_gaps(tmp_path):
+    db_path = tmp_path / "event-id-reservations.db"
+    store = _store(db_path)
+    try:
+        abandoned = store._reserve_event_id()
+        assert abandoned == 1
+        assert not store._db.in_transaction
+    finally:
+        store.close()
+
+    reopened = _store(db_path)
+    record = _record()
+    try:
+        reserved = reopened._reserve_event_id()
+        assert reserved == 2
+        assert not reopened._db.in_transaction
+        reopened.create(record)
+        events = reopened.list_events(record.record_id)
+        assert [event["event_id"] for event in events] == [3]
+        with sqlite3.connect(db_path) as raw:
+            assert raw.execute(
+                "SELECT high_water FROM prepared_call_recovery_event_id_allocator "
+                "WHERE singleton = 1"
+            ).fetchone()[0] == 3
+    finally:
+        reopened.close()
+
+
+def _reserve_recovery_event_id_in_process(db_path, start, results):
+    store = _store(db_path)
+    try:
+        if not start.wait(15):
+            results.put("start-timeout")
+            return
+        results.put(store._reserve_event_id())
+    except Exception as exc:
+        results.put(type(exc).__name__)
+    finally:
+        store.close()
+
+
+def test_recovery_event_id_reservations_are_unique_across_processes(tmp_path):
+    db_path = tmp_path / "event-id-reservations-process-race.db"
+    store = _store(db_path)
+    store.close()
+
+    context = multiprocessing.get_context("spawn")
+    start = context.Event()
+    results = context.Queue()
+    processes = [
+        context.Process(
+            target=_reserve_recovery_event_id_in_process,
+            args=(str(db_path), start, results),
+        )
+        for _ in range(6)
+    ]
+    for process in processes:
+        process.start()
+    try:
+        start.set()
+        reserved = [results.get(timeout=30) for _ in processes]
+        for process in processes:
+            process.join(30)
+            assert not process.is_alive(), "event-ID reservation worker did not exit"
+            assert process.exitcode == 0
+    finally:
+        for process in processes:
+            if process.is_alive():
+                process.kill()
+                process.join(10)
+
+    assert sorted(reserved) == [1, 2, 3, 4, 5, 6]
+    reopened = _store(db_path)
+    try:
+        assert reopened._reserve_event_id() == 7
+    finally:
+        reopened.close()
+
+
+def test_recovery_v6_to_v7_migration_seeds_allocator_after_verified_history(tmp_path):
+    db_path = tmp_path / "event-id-allocator-v6-migration.db"
+    store = _store(db_path)
+    record = _record()
+    store.create(record)
+    store.close()
+
+    with sqlite3.connect(db_path) as raw:
+        raw.execute("DROP TABLE prepared_call_recovery_event_id_allocator")
+        raw.execute("PRAGMA user_version = 6")
+        raw.commit()
+
+    migrated = _store(db_path)
+    try:
+        with sqlite3.connect(db_path) as raw:
+            assert raw.execute("PRAGMA user_version").fetchone()[0] == 7
+            assert raw.execute(
+                "SELECT high_water FROM prepared_call_recovery_event_id_allocator "
+                "WHERE singleton = 1"
+            ).fetchone()[0] == 1
+        assert migrated._reserve_event_id() == 2
+    finally:
+        migrated.close()
