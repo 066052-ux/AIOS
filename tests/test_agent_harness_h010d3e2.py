@@ -166,6 +166,27 @@ def test_approved_h004_is_synchronized_but_never_executed_in_e2(tmp_path):
     assert policy.calls == 1
 
 
+def test_e2_state_only_reconciliation_never_touches_h003_capabilities(tmp_path):
+    case = make_case(tmp_path)
+    runtime, approval, adapter, policy, recovery, _, request, pending, record, _ = case
+    approval.approve(pending.approval_ref, approver_ref="approver:1")
+
+    def forbidden_h003_access(*args, **kwargs):
+        raise AssertionError("E2 state-only reconciliation must not touch H003 capabilities")
+
+    runtime.tool_gateway.restore_prepared = forbidden_h003_access
+    runtime.tool_gateway.discard_prepared = forbidden_h003_access
+    runtime.tool_gateway.invoke_prepared = forbidden_h003_access
+
+    result = reconcile(case)
+
+    assert result.classification is RestartRecoveryClass.APPROVED_WAITING_EXECUTION
+    assert recovery.get(pending.recovery_record_id).state is PreparedCallState.APPROVED
+    assert approval.get(pending.approval_ref).status is ApprovalStatus.APPROVED
+    assert adapter.calls == []
+    assert policy.calls == 1
+
+
 def test_interrupted_claim_becomes_unknown_and_is_not_replayed(tmp_path):
     case = make_case(tmp_path)
     _, approval, adapter, _, recovery, _, request, pending, record, reconciler = case
