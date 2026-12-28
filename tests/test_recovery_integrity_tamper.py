@@ -223,7 +223,7 @@ def test_recovery_v1_database_migrates_legacy_events_as_unverified(tmp_path):
                 "FROM prepared_call_recovery_legacy_anchors WHERE record_id = ?",
                 ("recovery:legacy",),
             ).fetchone()
-        assert version == 6
+        assert version == 7
         assert {
             "integrity_status", "protocol_version", "key_id",
             "previous_digest", "event_digest", "authenticator",
@@ -256,7 +256,7 @@ def test_recovery_v1_database_migrates_legacy_events_as_unverified(tmp_path):
     reopened = _store(db_path)
     try:
         with sqlite3.connect(db_path) as raw:
-            assert raw.execute("PRAGMA user_version").fetchone()[0] == 6
+            assert raw.execute("PRAGMA user_version").fetchone()[0] == 7
             assert raw.execute(
                 "SELECT integrity_status FROM prepared_call_recovery_events "
                 "WHERE record_id = 'recovery:legacy'"
@@ -272,7 +272,7 @@ def test_recovery_fresh_database_uses_v5_record_key_identity_schema(tmp_path):
         record = _record()
         store.create(record)
         with sqlite3.connect(db_path) as raw:
-            assert raw.execute("PRAGMA user_version").fetchone()[0] == 6
+            assert raw.execute("PRAGMA user_version").fetchone()[0] == 7
             status = raw.execute(
                 "SELECT integrity_status, protocol_version, key_id, previous_digest, "
                 "event_digest, authenticator FROM prepared_call_recovery_events "
