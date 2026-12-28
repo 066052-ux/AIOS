@@ -1979,7 +1979,7 @@ def test_prepared_recovery_migration_rejects_bundle_for_another_snapshot():
 
 
 
-def _schema_v6_migration_fixture(path):
+def _schema_v6_migration_fixture(path, *, include_events=True):
     connection = sqlite3.connect(path)
     connection.execute("PRAGMA user_version = 6")
     connection.execute(
@@ -1998,10 +1998,11 @@ def _schema_v6_migration_fixture(path):
     connection.execute(
         "CREATE TABLE prepared_call_recovery_event_id_heads (record_id TEXT PRIMARY KEY)"
     )
-    connection.executemany(
-        "INSERT INTO prepared_call_recovery_events (event_id, record_id) VALUES (?, ?)",
-        [(4, "record:one"), (11, "record:two")],
-    )
+    if include_events:
+        connection.executemany(
+            "INSERT INTO prepared_call_recovery_events (event_id, record_id) VALUES (?, ?)",
+            [(4, "record:one"), (11, "record:two")],
+        )
     connection.commit()
     return connection
 
@@ -2101,12 +2102,7 @@ def test_atomic_v6_to_v7_rolls_back_ddl_and_version_on_injected_apply_failure(
 
 def test_atomic_v6_to_v7_supports_empty_event_history_with_zero_high_water(tmp_path):
     db_path = tmp_path / "atomic-v6-v7-empty.db"
-    connection = _schema_v6_migration_fixture(db_path)
-    connection.execute("DELETE FROM prepared_call_recovery_events")
-    connection.execute(
-        "DELETE FROM sqlite_sequence WHERE name = 'prepared_call_recovery_events'"
-    )
-    connection.commit()
+    connection = _schema_v6_migration_fixture(db_path, include_events=False)
     protector = HMACSHA256RecordProtector(_KEY)
     try:
         prepared = _prepare_v6_to_v7_fixture(
