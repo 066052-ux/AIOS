@@ -2815,7 +2815,7 @@ def test_atomic_v4_to_v5_snapshot_conflict_leaves_schema_unchanged(tmp_path):
             connection, protector, "recovery-db:atomic-v4-v5-conflict",
         )
         connection.execute(
-            "UPDATE prepared_call_recovery SET state = state WHERE record_id = ?",
+            "UPDATE prepared_call_recovery SET state = state || '-changed' WHERE record_id = ?",
             (_record().record_id,),
         )
         connection.commit()
@@ -2952,7 +2952,7 @@ def test_atomic_v5_to_v6_snapshot_conflict_leaves_schema_unchanged(tmp_path):
             connection, protector, "recovery-db:atomic-v5-v6-conflict",
         )
         connection.execute(
-            "UPDATE prepared_call_recovery_events SET created_at = created_at "
+            "UPDATE prepared_call_recovery_events SET created_at = created_at || '-changed' "
             "WHERE record_id = ?",
             (_record().record_id,),
         )
