@@ -225,3 +225,38 @@ def test_remote_signing_configuration_must_be_complete(tmp_path):
             signer=_Signer(),
             signing_key_id=KEY_ID,
         )
+
+
+def test_remote_created_record_can_be_reopened_with_verifier_only(tmp_path):
+    signer = _Signer()
+    verifier = _Verifier()
+    db = _open_store(tmp_path, name="reopen.db", signer=signer, verifier=verifier)
+    record = _record("prepared:verifier-only-reopen")
+    db.create(record)
+    db.close()
+
+    read_verifier = _Verifier()
+    read_resolver = _Resolver(read_verifier)
+    reopened = SQLitePreparedCallRecoveryStore(
+        str(tmp_path / "reopen.db"),
+        protector=HMACSHA256RecordProtector(b"p" * 32),
+        signing_key_id=KEY_ID,
+        local_verifier_resolver=read_resolver,
+    )
+    read_verifier.store_ref = reopened
+    read_resolver.store_ref = reopened
+    try:
+        assert reopened.get(record.record_id) == record
+        assert read_resolver.calls == 5
+        assert read_resolver.transaction_states == [False] * 5
+    finally:
+        reopened.close()
+
+
+def test_local_verifier_configuration_rejects_missing_key_id(tmp_path):
+    with pytest.raises(RecoveryProtectionError, match="both signing_key_id"):
+        SQLitePreparedCallRecoveryStore(
+            str(tmp_path / "missing-key-id.db"),
+            protector=HMACSHA256RecordProtector(b"p" * 32),
+            local_verifier_resolver=_Resolver(_Verifier()),
+        )
