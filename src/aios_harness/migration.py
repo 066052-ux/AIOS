@@ -527,3 +527,22 @@ def assert_recovery_migration_snapshot_unchanged(
         raise RecoveryMigrationSnapshotConflict(
             "recovery database changed after migration snapshot preparation"
         )
+
+
+def verify_prepared_recovery_migration_bundle_for_snapshot(
+    bundle: PreparedRecoveryMigrationBundle,
+    snapshot: RecoveryMigrationSnapshot,
+    verifier: LocalPreparedCallVerifier,
+) -> None:
+    """Verify signatures and require exact binding to the supplied database snapshot."""
+    if not isinstance(snapshot, RecoveryMigrationSnapshot):
+        raise TypeError("snapshot must be a RecoveryMigrationSnapshot")
+    if (
+        bundle.database_id != snapshot.database_id
+        or bundle.source_schema_version != snapshot.schema_version
+        or bundle.snapshot_digest != snapshot.digest
+    ):
+        raise RecoveryMigrationSnapshotConflict(
+            "prepared migration bundle is not bound to the supplied database snapshot"
+        )
+    verify_prepared_recovery_migration_bundle(bundle, verifier)
