@@ -18,6 +18,12 @@ from threading import RLock
 from types import MappingProxyType
 from typing import Any, Mapping, Protocol
 
+from .authentication import (
+    LocalPreparedCallVerifierResolver,
+    RemotePreparedCallSigner,
+    prepare_authentication_bundle,
+)
+
 
 class RecoveryStoreError(RuntimeError):
     """Base error for durable prepared-call recovery storage."""
@@ -578,6 +584,9 @@ class SQLitePreparedCallRecoveryStore:
         self, database: str, *, protector: PreparedCallRecordProtector,
         key_resolver: PreparedCallRecordKeyResolver | None = None,
         timeout_seconds: float = 10.0,
+        signer: RemotePreparedCallSigner | None = None,
+        signing_key_id: str | None = None,
+        local_verifier_resolver: LocalPreparedCallVerifierResolver | None = None,
     ) -> None:
         if not isinstance(database, str) or not database.strip():
             raise ValueError("database must be a non-empty path")
@@ -598,9 +607,25 @@ class SQLitePreparedCallRecoveryStore:
             or timeout_seconds <= 0
         ):
             raise ValueError("timeout_seconds must be finite and positive")
+        remote_auth_values = (signer, signing_key_id, local_verifier_resolver)
+        if any(value is not None for value in remote_auth_values):
+            if (
+                signer is None
+                or not callable(getattr(signer, "sign", None))
+                or not isinstance(signing_key_id, str)
+                or not signing_key_id.strip()
+                or local_verifier_resolver is None
+                or not callable(getattr(local_verifier_resolver, "resolve_local", None))
+            ):
+                raise RecoveryProtectionError(
+                    "remote signing requires signer, signing_key_id, and a local verifier resolver"
+                )
         self.database = database
         self._protector = protector
         self._key_resolver = key_resolver or StaticPreparedCallRecordKeyResolver({protector.key_id: protector})
+        self._remote_signer = signer
+        self._signing_key_id = signing_key_id
+        self._local_verifier_resolver = local_verifier_resolver
         self._lock = RLock()
         if database != ":memory:":
             Path(database).parent.mkdir(parents=True, exist_ok=True)
@@ -950,6 +975,20 @@ class SQLitePreparedCallRecoveryStore:
             raise RecoveryIntegrityError("recovery event-ID identity head authentication failed")
 
     def _verifier(self, key_id: str) -> PreparedCallRecordVerifier:
+        if self._local_verifier_resolver is not None and key_id == self._signing_key_id:
+            try:
+                verifier = self._local_verifier_resolver.resolve_local(key_id)
+            except Exception as exc:
+                raise RecoveryKeyUnavailable(
+                    f"local recovery verification key is unavailable: {key_id}"
+                ) from exc
+            if (
+                verifier is None
+                or getattr(verifier, "key_id", None) != key_id
+                or not callable(getattr(verifier, "verify", None))
+            ):
+                raise RecoveryKeyUnavailable("resolved local recovery verifier identity mismatch")
+            return verifier
         return _resolve_recovery_verifier(self._key_resolver, key_id)
 
     def _migrate_v2(self) -> None:
@@ -1530,6 +1569,212 @@ class SQLitePreparedCallRecoveryStore:
             raise RecoveryIntegrityError("recovery record does not match its database index")
         return record
 
+    def _create_with_prepared_authentication(
+        self, record: PreparedCallRecoveryRecord, event_id: int,
+    ) -> None:
+        """Create a record using remote-prepared signatures and transaction-local verification."""
+        signer = self._remote_signer
+        key_id = self._signing_key_id
+        resolver = self._local_verifier_resolver
+        if signer is None or key_id is None or resolver is None:
+            raise RecoveryProtectionError("prepared remote authentication is not fully configured")
+
+        raw = _canonical(record)
+        event_payload = {
+            "state": record.state.value,
+            "reason_code": record.reason_code,
+        }
+        payload_json = json.dumps(
+            event_payload, ensure_ascii=False, sort_keys=True,
+            separators=(",", ":"), allow_nan=False,
+        )
+        previous_digest = _event_genesis_digest(record.record_id)
+        event_envelope = _canonical_event_envelope(
+            record_id=record.record_id,
+            record_version=record.version,
+            event_type="record.created",
+            payload=event_payload,
+            created_at=record.updated_at,
+            previous_digest=previous_digest,
+            key_id=key_id,
+        )
+        event_digest = _audit_event_digest(event_envelope)
+        event_auth_payload = _EVENT_AUTH_DOMAIN + event_envelope + event_digest
+
+        legacy_event = {
+            "event_id": event_id,
+            "record_id": record.record_id,
+            "record_version": record.version,
+            "event_type": "record.created",
+            "payload_json": payload_json,
+            "created_at": record.updated_at,
+        }
+        prefix_digest = _legacy_prefix_digest([legacy_event])
+        anchor_payload = _legacy_anchor_payload(
+            record_id=record.record_id,
+            prefix_last_event_id=event_id,
+            prefix_record_version=record.version,
+            prefix_digest=prefix_digest,
+            key_id=key_id,
+            anchored_at=record.updated_at,
+        )
+
+        chain_digest = event_digest.hex()
+        canonical_chain_head = _canonical_event_chain_head(
+            record_id=record.record_id,
+            last_event_id=event_id,
+            last_record_version=record.version,
+            chain_digest=chain_digest,
+            key_id=key_id,
+        )
+        chain_head_auth_payload = _EVENT_CHAIN_HEAD_AUTH_DOMAIN + canonical_chain_head
+
+        identity_rows = [{
+            "created_at": record.updated_at,
+            "event_digest": event_digest.hex(),
+            "event_id": event_id,
+            "event_type": "record.created",
+            "payload_json": payload_json,
+            "record_version": record.version,
+        }]
+        identity_encoded = json.dumps(
+            identity_rows, ensure_ascii=False, sort_keys=True,
+            separators=(",", ":"), allow_nan=False,
+        ).encode("utf-8")
+        identity_digest = hashlib.sha256(
+            b"AIOS-H010-D3-EVENT-ID-MAP-v1\\\\0"
+            + record.record_id.encode("utf-8") + identity_encoded
+        ).hexdigest()
+        identity_head_envelope = json.dumps({
+            "event_count": 1,
+            "identity_digest": identity_digest,
+            "key_id": key_id,
+            "last_event_id": event_id,
+            "record_id": record.record_id,
+            "protocol_version": 1,
+        }, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+        identity_head_auth_payload = (
+            b"AIOS-H010-D3-EVENT-ID-HEAD-AUTH-v1\\\\0" + identity_head_envelope
+        )
+
+        bundle = prepare_authentication_bundle(
+            record_id=record.record_id,
+            expected_version=None,
+            reserved_event_id=event_id,
+            key_id=key_id,
+            signer=signer,
+            payloads=(
+                ("record", raw),
+                ("event", event_auth_payload),
+                ("legacy_anchor", anchor_payload),
+                ("event_chain_head", chain_head_auth_payload),
+                ("event_id_head", identity_head_auth_payload),
+            ),
+        )
+        if (
+            bundle.record_id != record.record_id
+            or bundle.expected_version is not None
+            or bundle.reserved_event_id != event_id
+            or bundle.key_id != key_id
+        ):
+            raise RecoveryProtectionError("prepared authentication bundle binding mismatch")
+        artifacts = {artifact.purpose: artifact for artifact in bundle.artifacts}
+        required_purposes = {
+            "record", "event", "legacy_anchor", "event_chain_head", "event_id_head",
+        }
+        if set(artifacts) != required_purposes:
+            raise RecoveryProtectionError("prepared authentication bundle is incomplete")
+
+        # Resolve exactly once, before BEGIN IMMEDIATE. Only this local verifier
+        # is used while the write transaction is open.
+        try:
+            verifier = resolver.resolve_local(key_id)
+        except Exception as exc:
+            raise RecoveryKeyUnavailable(
+                f"local recovery verification key is unavailable: {key_id}"
+            ) from exc
+        if (
+            verifier is None
+            or getattr(verifier, "key_id", None) != key_id
+            or not callable(getattr(verifier, "verify", None))
+        ):
+            raise RecoveryKeyUnavailable("resolved local recovery verifier identity mismatch")
+
+        with self._lock:
+            try:
+                self._db.execute("BEGIN IMMEDIATE")
+                for purpose in (
+                    "record", "event", "legacy_anchor", "event_chain_head", "event_id_head",
+                ):
+                    artifact = artifacts[purpose]
+                    if not verifier.verify(artifact.canonical_payload, artifact.authenticator):
+                        raise RecoveryProtectionError(
+                            f"prepared authentication artifact failed local verification: {purpose}"
+                        )
+
+                self._db.execute(
+                    "INSERT INTO prepared_call_recovery "
+                    "(record_id, record_version, state, payload_json, authenticator, updated_at, key_id) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        record.record_id, record.version, record.state.value,
+                        raw.decode("utf-8"), artifacts["record"].authenticator,
+                        record.updated_at, key_id,
+                    ),
+                )
+                self._db.execute(
+                    "INSERT INTO prepared_call_recovery_events "
+                    "(event_id, record_id, record_version, event_type, payload_json, created_at, "
+                    "integrity_status, protocol_version, key_id, previous_digest, event_digest, authenticator) "
+                    "VALUES (?, ?, ?, 'record.created', ?, ?, 'authenticated', 1, ?, ?, ?, ?)",
+                    (
+                        event_id, record.record_id, record.version, payload_json,
+                        record.updated_at, key_id, previous_digest, event_digest,
+                        artifacts["event"].authenticator,
+                    ),
+                )
+                self._db.execute(
+                    "INSERT INTO prepared_call_recovery_legacy_anchors "
+                    "(record_id, prefix_last_event_id, prefix_record_version, prefix_digest, "
+                    "key_id, protocol_version, anchored_at, authenticator) "
+                    "VALUES (?, ?, ?, ?, ?, 1, ?, ?)",
+                    (
+                        record.record_id, event_id, record.version, prefix_digest,
+                        key_id, record.updated_at, artifacts["legacy_anchor"].authenticator,
+                    ),
+                )
+                self._db.execute(
+                    "INSERT INTO prepared_call_recovery_event_chain_heads "
+                    "(record_id, last_event_id, last_record_version, chain_digest, key_id, "
+                    "protocol_version, authenticator) VALUES (?, ?, ?, ?, ?, 1, ?)",
+                    (
+                        record.record_id, event_id, record.version, chain_digest,
+                        key_id, artifacts["event_chain_head"].authenticator,
+                    ),
+                )
+                self._db.execute(
+                    "INSERT INTO prepared_call_recovery_event_id_heads "
+                    "(record_id, event_count, last_event_id, identity_digest, key_id, authenticator) "
+                    "VALUES (?, 1, ?, ?, ?, ?)",
+                    (
+                        record.record_id, event_id, identity_digest, key_id,
+                        artifacts["event_id_head"].authenticator,
+                    ),
+                )
+                self._db.execute("COMMIT")
+            except sqlite3.IntegrityError as exc:
+                if self._db.in_transaction:
+                    self._db.execute("ROLLBACK")
+                raise RecoveryVersionConflict("recovery record already exists") from exc
+            except sqlite3.Error as exc:
+                if self._db.in_transaction:
+                    self._db.execute("ROLLBACK")
+                raise RecoveryStoreError("unable to create recovery record") from exc
+            except Exception:
+                if self._db.in_transaction:
+                    self._db.execute("ROLLBACK")
+                raise
+
     def create(self, record: PreparedCallRecoveryRecord) -> None:
         if (
             not isinstance(record, PreparedCallRecoveryRecord)
@@ -1541,6 +1786,9 @@ class SQLitePreparedCallRecoveryStore:
             event_id = self._reserve_event_id()
         except sqlite3.Error as exc:
             raise RecoveryStoreError("unable to create recovery record") from exc
+        if self._remote_signer is not None:
+            self._create_with_prepared_authentication(record, event_id)
+            return
         raw = _canonical(record).decode("utf-8")
         mac = self._protector.protect(raw.encode("utf-8"))
         if not isinstance(mac, bytes) or not mac:
