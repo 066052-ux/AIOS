@@ -35,6 +35,7 @@ from aios_harness.recovery import (
     _legacy_prefix_digest,
     _verify_audit_event_authenticator,
     _verify_event_chain_head_authenticator,
+    _apply_recovery_schema_v3,
     _apply_recovery_schema_v5,
     SQLitePreparedCallRecoveryStore,
 )
@@ -1318,6 +1319,45 @@ def test_recovery_v6_migration_signs_outside_write_transaction_and_rejects_stale
             "SELECT 1 FROM sqlite_master WHERE type = 'table' "
             "AND name = 'prepared_call_recovery_event_id_heads'"
         ).fetchone() is None
+
+
+def test_recovery_v3_apply_primitive_preserves_caller_transaction_and_rolls_back():
+    connection = sqlite3.connect(":memory:")
+    connection.row_factory = sqlite3.Row
+    connection.execute("PRAGMA foreign_keys = ON")
+    connection.execute(
+        "CREATE TABLE prepared_call_recovery (record_id TEXT PRIMARY KEY)"
+    )
+    connection.execute(
+        "INSERT INTO prepared_call_recovery (record_id) VALUES (?)",
+        ("record:v3-primitive",),
+    )
+    connection.commit()
+
+    connection.execute("BEGIN IMMEDIATE")
+    _apply_recovery_schema_v3(
+        connection,
+        ((
+            "record:v3-primitive", 1, 1, "prefix-digest",
+            "key:historical", "2026-12-29T00:00:00+00:00", b"signature",
+        ),),
+    )
+
+    assert connection.in_transaction
+    assert connection.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert connection.execute(
+        "SELECT key_id, prefix_digest FROM prepared_call_recovery_legacy_anchors "
+        "WHERE record_id = ?",
+        ("record:v3-primitive",),
+    ).fetchone()["key_id"] == "key:historical"
+
+    connection.execute("ROLLBACK")
+    assert connection.execute("PRAGMA user_version").fetchone()[0] == 0
+    assert connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+        "AND name = 'prepared_call_recovery_legacy_anchors'"
+    ).fetchone() is None
+    connection.close()
 
 
 def test_recovery_v5_apply_primitive_preserves_caller_transaction_and_rolls_back():
