@@ -1,6 +1,6 @@
 # Recovery Audit Event Integrity Design
 
-Status: partially implemented; canonical helpers, schema v2 scaffolding, and stable protector key identity are implemented; authenticated event persistence is not yet implemented  
+Status: partially implemented; canonical helpers, schema v2 metadata, stable protector key identity, and schema v3 legacy-prefix anchors are implemented; authenticated event persistence and chain verification are not yet implemented  
 Target: AIOS Agent Harness H010-D3 recovery store  
 Branch: `feat/aios-agent-harness-h010d3e4-fault-matrix`
 
@@ -181,14 +181,22 @@ Each test must assert `RecoveryIntegrityError`, no returned partial audit histor
 
 1. Add pure canonicalization, digest, and authenticator helpers with unit tests.
 2. Add a schema migration that introduces nullable authentication metadata and marks every pre-existing event as `legacy_unverified`; test migration independently. This is metadata scaffolding only and does not authenticate legacy history.
-3. Define a stable host-protector key identity contract, then add a deterministic legacy-prefix digest and authenticated migration anchor. Do not invent a key ID or claim the prefix is verified before this step is implemented.
-4. Add authenticated chain-head storage and verification.
-5. Integrate create/transition/list_events in one transaction boundary.
-6. Add tamper, truncation, migration, multiprocess, and crash tests.
-7. Update acceptance documentation only after exact-head CI passes.
+3. Define a stable host-protector key identity contract. Implemented: `key_id` is required by the protector protocol; the built-in HMAC protector accepts a host key-version ID or derives a stable opaque fingerprint from the key bytes.
+4. Implement schema v3 migration anchors. Implemented: each existing record's structurally valid event prefix is checked for contiguous versions, valid object JSON, timezone-aware timestamps, and count agreement with the authenticated recovery-record version. A deterministic digest is HMAC-authenticated with the current protector and stored with the key ID and prefix boundary. Malformed or inconsistent history aborts the migration transaction. The anchor explicitly captures the history as observed at migration; it does not prove pre-migration authenticity.
+5. Add authenticated chain-head storage and verification, including verification of migration anchors on reads.
+6. Integrate create/transition/list_events in one transaction boundary.
+7. Add tamper, truncation, migration, multiprocess, and crash tests.
+8. Update acceptance documentation only after exact-head CI passes.
 
 Do not combine schema migration, chain format, and all write-path changes in one unreviewable patch. Each stage should have a focused commit and exact PR-head CI evidence.
 
 ## 11. Acceptance statement
 
 The feature may be described as **authenticated audit-event integrity from the migration boundary onward**, subject to host key protection and the stated rollback limitations. Legacy history remains explicitly unverified. It must not be described as immutable against a compromised host, non-repudiable, or protected against whole-database rollback without an external trusted anchor.
+
+
+## Implemented migration-anchor boundary
+
+Schema version 3 adds `prepared_call_recovery_legacy_anchors` with the prefix event boundary, deterministic SHA-256 prefix digest, protector key ID, protocol version, anchor timestamp, and HMAC authenticator. Migration validates every existing recovery record and its ordered event prefix before writing any anchor. The migration runs under `BEGIN IMMEDIATE` and updates `PRAGMA user_version` in the same transaction. Freshly created records receive a baseline anchor in the same transaction as their initial recovery row and create event.
+
+This phase does not yet compare anchors with subsequently read or changed event history, does not authenticate post-anchor transition events, and does not establish a chain head. Event rows remain `legacy_unverified`. These limitations are deliberate until chain verification and write-path integration are complete.
