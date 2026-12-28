@@ -410,3 +410,33 @@ def test_d3_approved_with_h004_pending_is_conflict(tmp_path):
     assert result.reason_code == "recovery_approved_but_h004_not_approved"
     assert result.approval_status is ApprovalStatus.PENDING
     assert adapter.calls == []
+
+
+
+def test_interrupted_claim_without_h004_record_becomes_unknown(tmp_path):
+    case = make_case(tmp_path)
+    _, _, adapter, _, recovery, checkpoints, request, pending, record, _ = case
+    recovery.transition(
+        pending.recovery_record_id, expected_version=2,
+        new_state=PreparedCallState.APPROVED, reason_code="approved_before_restart",
+    )
+    recovery.transition(
+        pending.recovery_record_id, expected_version=3,
+        new_state=PreparedCallState.EXECUTION_CLAIMED, reason_code="claim_before_restart",
+    )
+    missing_approval_service = ApprovalService(
+        ActorAuthorizer(), store=SQLiteApprovalStore(tmp_path / "empty-approval.db"),
+    )
+    reconciler = RestartRecoveryReconciler(
+        recovery_store=recovery, approval_service=missing_approval_service,
+        checkpoint_store=checkpoints,
+    )
+
+    result = reconciler.reconcile(
+        pending.recovery_record_id, request.tool_request,
+        tool_spec_digest=record.tool_spec_digest, policy_version="policy:e2:v1",
+    )
+
+    assert result.classification is RestartRecoveryClass.UNKNOWN_RECONCILE
+    assert recovery.get(pending.recovery_record_id).state is PreparedCallState.UNKNOWN
+    assert adapter.calls == []
