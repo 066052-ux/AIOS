@@ -618,7 +618,7 @@ def test_migration_plan_rejects_unsupported_or_non_forward_targets():
     snapshot = capture_recovery_migration_snapshot(connection, database_id="db:plan:invalid")
 
     with pytest.raises(ValueError, match="target schema version"):
-        build_recovery_migration_plan(snapshot, target_schema_version=6)
+        build_recovery_migration_plan(snapshot, target_schema_version=5)
     with pytest.raises(ValueError, match="target schema version"):
         build_recovery_migration_plan(snapshot, target_schema_version=8)
 
