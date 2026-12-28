@@ -1,0 +1,224 @@
+from datetime import datetime, timezone
+import hashlib
+import json
+import sqlite3
+
+import pytest
+
+from aios_harness.recovery import (
+    HMACSHA256RecordProtector,
+    PreparedCallRecoveryRecord,
+    PreparedCallState,
+    RecoveryIntegrityError,
+    RecoveryProtectionError,
+    RecoveryTransitionError,
+    RecoveryVersionConflict,
+    SQLitePreparedCallRecoveryStore,
+)
+
+
+def record(**updates):
+    now = datetime.now(timezone.utc).isoformat()
+    binding = {
+        "task_id": "task:1", "plan_id": "plan:1", "plan_version": 1,
+        "step_id": "step:1", "actor_ref": "actor:1", "scope": "tenant:1",
+        "tool_name": "crm", "tool_version": "v1", "action": "update",
+        "resource_ref": "customer:1", "side_effect_class": "consequential",
+        "arguments_digest": "a" * 64,
+    }
+    request_digest = hashlib.sha256(json.dumps(
+        binding, sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")).hexdigest()
+    values = dict(
+        record_id="prepared:1", run_id="run:1", task_id="task:1",
+        plan_id="plan:1", plan_version=1, step_id="step:1",
+        actor_ref="actor:1", scope="tenant:1", tool_name="crm",
+        tool_version="v1", action="update", resource_ref="customer:1",
+        argument_digest="a" * 64, side_effect_class="consequential",
+        decision_ref="decision:1", decision_effect="require_approval",
+        decision_reason_code="approval_required",
+        decision_request_digest=request_digest, approval_ref=None,
+        policy_version="policy:v1", state=PreparedCallState.PREPARED,
+        version=1, created_at=now, updated_at=now,
+    )
+    values.update(updates)
+    return PreparedCallRecoveryRecord(**values)
+
+
+def store(tmp_path, name="recovery.db", key=b"k" * 32):
+    return SQLitePreparedCallRecoveryStore(
+        str(tmp_path / name), protector=HMACSHA256RecordProtector(key),
+    )
+
+
+def test_protector_requires_host_key_of_at_least_32_bytes():
+    with pytest.raises(RecoveryProtectionError):
+        HMACSHA256RecordProtector(b"short")
+
+
+def test_store_requires_explicit_protector(tmp_path):
+    with pytest.raises(RecoveryProtectionError):
+        SQLitePreparedCallRecoveryStore(str(tmp_path / "x.db"), protector=None)
+
+
+def test_create_cannot_skip_prepared_and_approval_states(tmp_path):
+    with store(tmp_path) as db:
+        with pytest.raises(ValueError):
+            db.create(record(state=PreparedCallState.APPROVED))
+        with pytest.raises(ValueError):
+            db.create(record(state=PreparedCallState.EXECUTION_CLAIMED))
+
+
+def test_create_get_and_transition_are_authenticated_and_versioned(tmp_path):
+    with store(tmp_path) as db:
+        original = record()
+        db.create(original)
+        assert db.get(original.record_id) == original
+        waiting = db.transition(
+            original.record_id, expected_version=1,
+            new_state=PreparedCallState.AWAITING_APPROVAL,
+            reason_code="approval_requested", approval_ref="approval:1",
+        )
+        assert waiting.version == 2
+        assert waiting.approval_ref == "approval:1"
+        approved = db.transition(
+            original.record_id, expected_version=2,
+            new_state=PreparedCallState.APPROVED, reason_code="approved",
+        )
+        assert approved.version == 3
+        assert db.get(original.record_id) == approved
+
+
+def test_stale_version_and_illegal_transition_fail_closed(tmp_path):
+    with store(tmp_path) as db:
+        db.create(record())
+        db.transition(
+            "prepared:1", expected_version=1,
+            new_state=PreparedCallState.AWAITING_APPROVAL,
+            reason_code="approval_requested", approval_ref="approval:1",
+        )
+        with pytest.raises(RecoveryVersionConflict):
+            db.transition(
+                "prepared:1", expected_version=1,
+                new_state=PreparedCallState.ABORTED, reason_code="stale",
+            )
+        with pytest.raises(RecoveryTransitionError):
+            db.transition(
+                "prepared:1", expected_version=2,
+                new_state=PreparedCallState.SUCCEEDED, reason_code="illegal",
+            )
+
+
+def test_claim_must_precede_terminal_result_and_unknown_only_reconciles(tmp_path):
+    with store(tmp_path) as db:
+        db.create(record())
+        waiting = db.transition(
+            "prepared:1", expected_version=1,
+            new_state=PreparedCallState.AWAITING_APPROVAL,
+            reason_code="approval_requested", approval_ref="approval:1",
+        )
+        approved = db.transition(
+            "prepared:1", expected_version=waiting.version,
+            new_state=PreparedCallState.APPROVED, reason_code="approved",
+        )
+        claimed = db.transition(
+            "prepared:1", expected_version=approved.version,
+            new_state=PreparedCallState.EXECUTION_CLAIMED, reason_code="claim",
+        )
+        unknown = db.transition(
+            "prepared:1", expected_version=claimed.version,
+            new_state=PreparedCallState.UNKNOWN, reason_code="crash_window",
+        )
+        reconciled = db.transition(
+            "prepared:1", expected_version=unknown.version,
+            new_state=PreparedCallState.RECONCILED, reason_code="external_state_verified",
+        )
+        assert reconciled.state is PreparedCallState.RECONCILED
+        with pytest.raises(RecoveryTransitionError):
+            db.transition(
+                "prepared:1", expected_version=reconciled.version,
+                new_state=PreparedCallState.EXECUTION_CLAIMED, reason_code="replay",
+            )
+
+
+def test_payload_tampering_is_detected_before_record_is_returned(tmp_path):
+    path = str(tmp_path / "tamper.db")
+    with store(tmp_path, "tamper.db") as db:
+        db.create(record())
+    raw = sqlite3.connect(path)
+    raw.execute(
+        "UPDATE prepared_call_recovery SET payload_json = replace(payload_json, 'actor:1', 'actor:2') WHERE record_id='prepared:1'"
+    )
+    raw.commit()
+    raw.close()
+    with store(tmp_path, "tamper.db") as db:
+        with pytest.raises(RecoveryIntegrityError):
+            db.get("prepared:1")
+
+
+def test_wrong_key_cannot_open_an_existing_record(tmp_path):
+    with store(tmp_path) as db:
+        db.create(record())
+    with store(tmp_path, key=b"z" * 32) as db:
+        with pytest.raises(RecoveryIntegrityError):
+            db.get("prepared:1")
+
+
+def test_raw_arguments_and_credentials_are_not_record_fields():
+    names = set(PreparedCallRecoveryRecord.__dataclass_fields__)
+    assert "arguments" not in names
+    assert "credentials" not in names
+    assert "access_token" not in names
+
+
+def test_append_only_transition_events_are_recorded(tmp_path):
+    with store(tmp_path) as db:
+        db.create(record())
+        db.transition(
+            "prepared:1", expected_version=1,
+            new_state=PreparedCallState.AWAITING_APPROVAL,
+            reason_code="approval_requested", approval_ref="approval:1",
+        )
+        events = db.list_events("prepared:1")
+        assert [event["record_version"] for event in events] == [1, 2]
+        assert len(events) == 2
+
+
+def test_terminal_states_cannot_be_reopened(tmp_path):
+    with store(tmp_path) as db:
+        db.create(record())
+        waiting = db.transition(
+            "prepared:1", expected_version=1,
+            new_state=PreparedCallState.AWAITING_APPROVAL,
+            reason_code="approval_requested", approval_ref="approval:1",
+        )
+        approved = db.transition(
+            "prepared:1", expected_version=waiting.version,
+            new_state=PreparedCallState.APPROVED, reason_code="approved",
+        )
+        claimed = db.transition(
+            "prepared:1", expected_version=approved.version,
+            new_state=PreparedCallState.EXECUTION_CLAIMED, reason_code="claim",
+        )
+        done = db.transition(
+            "prepared:1", expected_version=claimed.version,
+            new_state=PreparedCallState.SUCCEEDED, reason_code="success",
+        )
+        with pytest.raises(RecoveryTransitionError):
+            db.transition(
+                "prepared:1", expected_version=done.version,
+                new_state=PreparedCallState.FAILED, reason_code="rewrite",
+            )
+
+
+
+def test_decision_request_digest_must_match_recovery_binding():
+    with pytest.raises(ValueError):
+        record(decision_request_digest="b" * 64)
+
+
+def test_recovery_record_preserves_original_permission_decision_fields():
+    item = record()
+    assert item.decision_effect == "require_approval"
+    assert item.decision_reason_code == "approval_required"
+    assert len(item.decision_request_digest) == 64
