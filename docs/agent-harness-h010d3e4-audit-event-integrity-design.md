@@ -178,11 +178,12 @@ Each test must assert `RecoveryIntegrityError`, no returned partial audit histor
 ## 10. Implementation sequence
 
 1. Add pure canonicalization, digest, and authenticator helpers with unit tests.
-2. Add schema migration and explicit legacy-prefix status/anchor; test migration independently.
-3. Add authenticated chain-head storage and verification.
-4. Integrate create/transition/list_events in one transaction boundary.
-5. Add tamper, truncation, migration, multiprocess, and crash tests.
-6. Update acceptance documentation only after exact-head CI passes.
+2. Add a schema migration that introduces nullable authentication metadata and marks every pre-existing event as `legacy_unverified`; test migration independently. This is metadata scaffolding only and does not authenticate legacy history.
+3. Define a stable host-protector key identity contract, then add a deterministic legacy-prefix digest and authenticated migration anchor. Do not invent a key ID or claim the prefix is verified before this step is implemented.
+4. Add authenticated chain-head storage and verification.
+5. Integrate create/transition/list_events in one transaction boundary.
+6. Add tamper, truncation, migration, multiprocess, and crash tests.
+7. Update acceptance documentation only after exact-head CI passes.
 
 Do not combine schema migration, chain format, and all write-path changes in one unreviewable patch. Each stage should have a focused commit and exact PR-head CI evidence.
 
