@@ -299,3 +299,21 @@ This is a registry integrity hardening only. It does not make the current resolv
 Regression tests cover all-artifact signing and snapshot binding, signer failure partway through preparation, duplicate/invalid payload sets, and empty signer output.
 
 This is still a preparation primitive, not SQLite store integration. The caller must invoke it outside a SQLite transaction/write lock. `SQLitePreparedCallRecoveryStore.create()` does not yet build or consume this bundle, and no claim is made that the transaction boundary has been refactored.
+
+
+### 18.5 Remote-signing integration for record creation only
+
+The store now has an opt-in remote-signing path for `create()`. It is intentionally narrower than full Gate 1 and must not be generalized to transitions or migrations.
+
+When configured with all three values — `signer`, `signing_key_id`, and `local_verifier_resolver` — `create()` performs the following sequence:
+
+1. Reserve the event ID through the existing independent Schema v7 allocator transaction.
+2. Outside the record write transaction, construct the canonical record payload, authenticated creation-event envelope and digest, legacy-prefix anchor payload, event-chain-head payload, and event-ID identity-head payload.
+3. Call `prepare_authentication_bundle()` to sign all five purpose-bound payloads. A signer failure aborts before any record/event/head row is written; the already-reserved event ID remains a permitted gap.
+4. Resolve the exact local verifier once, also before `BEGIN IMMEDIATE`.
+5. Open the main write transaction, verify all five prepared artifacts with that verifier, and insert the record, creation event, legacy anchor, chain head, and event-ID identity head atomically. The new path does not call `_insert_legacy_anchor()` or `_refresh_event_id_head()`, because those helpers sign while the transaction is open.
+6. A duplicate-record loser rolls back all rows. Its prepared signatures are discarded and its reserved event ID is not reused.
+
+The regression suite `tests/test_recovery_remote_signing.py` instruments signer, resolver, and verifier calls. It checks that all signer calls and the one resolver call occur outside the write transaction, all five verifier calls occur inside it, and signing/verification failures leave no partial record or event/head rows. It also checks that a duplicate create consumes a fresh reservation and does not reuse the first bundle.
+
+**Scope boundary:** this does not complete Gate 1. The existing `transition()` path still uses the legacy protector and invokes record/anchor/chain verification through the store's resolver while its SQLite transaction is open. Schema migrations also retain their existing local-protector behavior. Do not configure a remote-capable resolver for those paths and do not claim remote-KMS safety for transition, migration, or the store as a whole. Those paths require their own prepare/resolve-before-transaction and local-verify/CAS refactors, including careful handling of changing record and chain-head snapshots.
