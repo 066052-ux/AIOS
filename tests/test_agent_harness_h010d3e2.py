@@ -249,6 +249,8 @@ def test_recovery_protector_failure_rolls_back_state_and_audit(tmp_path):
     before = recovery.get(pending.recovery_record_id)
     events_before = recovery.list_events(pending.recovery_record_id)
 
+    original_protect = recovery._protector.protect
+
     def fail_protect(_payload):
         raise RuntimeError("injected record protector failure")
 
@@ -260,6 +262,7 @@ def test_recovery_protector_failure_rolls_back_state_and_audit(tmp_path):
             new_state=PreparedCallState.ABORTED,
             reason_code="protector_failure",
         )
+    recovery._protector.protect = original_protect
 
     assert recovery.get(pending.recovery_record_id) == before
     assert recovery.list_events(pending.recovery_record_id) == events_before
