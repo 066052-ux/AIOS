@@ -548,3 +548,161 @@ def verify_prepared_recovery_migration_bundle_for_snapshot(
             "prepared migration bundle is not bound to the supplied database snapshot"
         )
     verify_prepared_recovery_migration_bundle(bundle, verifier)
+
+
+def _snapshot_derived_migration_payloads(
+    snapshot: RecoveryMigrationSnapshot,
+) -> tuple[tuple[str, str, bytes], ...]:
+    """Derive a complete deterministic artifact inventory from a captured snapshot."""
+    try:
+        envelope = json.loads(snapshot.canonical_payload)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("snapshot canonical payload is not valid JSON") from exc
+    if (
+        envelope.get("database_id") != snapshot.database_id
+        or envelope.get("schema_version") != snapshot.schema_version
+        or envelope.get("snapshot_protocol_version") != 1
+        or not isinstance(envelope.get("tables"), list)
+        or not isinstance(envelope.get("schema_objects"), list)
+    ):
+        raise ValueError("snapshot canonical payload metadata is inconsistent")
+
+    database_record_id = f"database:{snapshot.database_id}"
+    payloads: list[tuple[str, str, bytes]] = []
+
+    def encode(value: object) -> bytes:
+        return json.dumps(
+            value, ensure_ascii=False, sort_keys=True,
+            separators=(",", ":"), allow_nan=False,
+        ).encode("utf-8")
+
+    payloads.append((
+        database_record_id,
+        "snapshot:database:metadata",
+        encode({
+            "database_id": snapshot.database_id,
+            "schema_version": snapshot.schema_version,
+            "schema_objects": envelope["schema_objects"],
+            "event_autoincrement_sequence": envelope.get(
+                "event_autoincrement_sequence", [],
+            ),
+            "snapshot_protocol_version": envelope["snapshot_protocol_version"],
+        }),
+    ))
+
+    for table in sorted(envelope["tables"], key=lambda item: item["name"]):
+        table_name = table.get("name")
+        columns = table.get("columns")
+        rows = table.get("rows")
+        if (
+            not isinstance(table_name, str) or not table_name
+            or not isinstance(columns, list)
+            or not isinstance(rows, list)
+            or not isinstance(table.get("present"), bool)
+        ):
+            raise ValueError("snapshot contains malformed table inventory")
+        payloads.append((
+            database_record_id,
+            f"snapshot:table:{table_name}:schema",
+            encode({
+                "name": table_name,
+                "present": table["present"],
+                "columns": columns,
+            }),
+        ))
+        column_names = [
+            column[0] for column in columns
+            if isinstance(column, list) and len(column) >= 5
+        ]
+        primary_key_columns = [
+            (column[4], column[0])
+            for column in columns
+            if isinstance(column, list) and len(column) >= 5
+            and isinstance(column[4], int) and column[4] > 0
+        ]
+        primary_key_columns.sort()
+        for row_index, row in enumerate(rows):
+            if not isinstance(row, list) or len(row) != len(column_names):
+                raise ValueError(f"snapshot table {table_name} contains malformed row")
+            values = dict(zip(column_names, row))
+            record_id = values.get("record_id")
+            if not isinstance(record_id, str) or not record_id:
+                record_id = database_record_id
+            if primary_key_columns:
+                identity = [
+                    [name, values[name]]
+                    for _, name in primary_key_columns
+                ]
+            else:
+                identity = [["row_index", row_index]]
+            identity_text = json.dumps(
+                identity, ensure_ascii=False, sort_keys=True,
+                separators=(",", ":"), allow_nan=False,
+            )
+            payloads.append((
+                record_id,
+                f"snapshot:table:{table_name}:row:{identity_text}",
+                encode({
+                    "table": table_name,
+                    "columns": column_names,
+                    "row": row,
+                }),
+            ))
+    return tuple(payloads)
+
+
+def prepare_complete_recovery_migration_bundle_from_snapshot(
+    snapshot: RecoveryMigrationSnapshot,
+    *,
+    target_schema_version: int,
+    key_id: str,
+    signer: RemotePreparedCallSigner,
+) -> PreparedRecoveryMigrationBundle:
+    """Prepare signatures for every schema object and row represented by a snapshot."""
+    if not isinstance(snapshot, RecoveryMigrationSnapshot):
+        raise TypeError("snapshot must be a RecoveryMigrationSnapshot")
+    return prepare_recovery_migration_bundle_from_snapshot(
+        snapshot,
+        target_schema_version=target_schema_version,
+        key_id=key_id,
+        signer=signer,
+        payloads=_snapshot_derived_migration_payloads(snapshot),
+    )
+
+
+def verify_complete_recovery_migration_bundle_for_snapshot(
+    bundle: PreparedRecoveryMigrationBundle,
+    snapshot: RecoveryMigrationSnapshot,
+    verifier: LocalPreparedCallVerifier,
+) -> None:
+    """Verify signatures, snapshot binding, and exact derived artifact completeness."""
+    verify_prepared_recovery_migration_bundle_for_snapshot(
+        bundle, snapshot, verifier,
+    )
+    expected = {
+        (record_id, purpose): payload
+        for record_id, purpose, payload
+        in _snapshot_derived_migration_payloads(snapshot)
+    }
+    actual: dict[tuple[str, str], bytes] = {}
+    for artifact in bundle.artifacts:
+        if not artifact.canonical_payload.startswith(_MIGRATION_ARTIFACT_DOMAIN):
+            raise ValueError("migration artifact has an unknown canonical domain")
+        try:
+            envelope = json.loads(
+                artifact.canonical_payload[len(_MIGRATION_ARTIFACT_DOMAIN):]
+            )
+            payload = bytes.fromhex(envelope["payload_hex"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError("migration artifact payload is malformed") from exc
+        identity = (artifact.record_id, artifact.purpose)
+        if identity in actual:
+            raise ValueError("migration artifact inventory contains duplicates")
+        if (
+            envelope.get("record_id") != artifact.record_id
+            or envelope.get("purpose") != artifact.purpose
+        ):
+            raise ValueError("migration artifact identity does not match its envelope")
+        actual[identity] = payload
+    if actual != expected:
+        raise ValueError("migration artifact inventory is incomplete or differs from snapshot")
