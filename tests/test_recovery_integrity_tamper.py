@@ -17,6 +17,7 @@ from aios_harness.recovery import (
     RecoveryIntegrityError,
     RecoveryProtectionError,
     RecoveryVersionConflict,
+    RecoveryStoreError,
     _audit_event_authenticator,
     _audit_event_digest,
     _canonical_event_chain_head,
@@ -1386,5 +1387,29 @@ def test_recovery_event_id_cas_loser_consumes_reservation_without_reuse(tmp_path
             "SELECT high_water FROM prepared_call_recovery_event_id_allocator "
             "WHERE singleton = 1"
         ).fetchone()[0] == 4
+    finally:
+        store.close()
+
+
+def test_recovery_event_id_allocator_exhaustion_fails_without_overflow(tmp_path):
+    db_path = tmp_path / "event-id-allocator-exhaustion.db"
+    store = _store(db_path)
+    try:
+        maximum = 2**63 - 1
+        store._db.execute(
+            "UPDATE prepared_call_recovery_event_id_allocator "
+            "SET high_water = ? WHERE singleton = 1",
+            (maximum,),
+        )
+        store._db.commit()
+
+        with pytest.raises(RecoveryStoreError, match="allocator is exhausted"):
+            store._reserve_event_id()
+
+        assert not store._db.in_transaction
+        assert store._db.execute(
+            "SELECT high_water FROM prepared_call_recovery_event_id_allocator "
+            "WHERE singleton = 1"
+        ).fetchone()[0] == maximum
     finally:
         store.close()
