@@ -1145,10 +1145,11 @@ def test_recovery_authenticated_event_chain_same_record_cross_process_race(tmp_p
         ),
     ],
 )
+@pytest.mark.parametrize("operation", ["get", "list_events", "transition"])
 def test_recovery_event_id_identity_head_tampering_fails_closed(
-    tmp_path, mutation, sql, parameters,
+    tmp_path, mutation, sql, parameters, operation,
 ):
-    db_path = tmp_path / f"event-id-head-{mutation}.db"
+    db_path = tmp_path / f"event-id-head-{mutation}-{operation}.db"
     record = _record()
     store = _store(db_path)
     store.create(record)
@@ -1161,6 +1162,15 @@ def test_recovery_event_id_identity_head_tampering_fails_closed(
     reopened = _store(db_path)
     try:
         with pytest.raises(RecoveryIntegrityError):
-            reopened.get(record.record_id)
+            if operation == "get":
+                reopened.get(record.record_id)
+            elif operation == "list_events":
+                reopened.list_events(record.record_id)
+            else:
+                reopened.transition(
+                    record.record_id, expected_version=1,
+                    new_state=PreparedCallState.ABORTED,
+                    reason_code="tampered_event_id_head",
+                )
     finally:
         reopened.close()
