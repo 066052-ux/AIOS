@@ -571,7 +571,7 @@ class SQLitePreparedCallRecoveryStore:
     transition and its audit event are committed in one local transaction.
     """
 
-    SCHEMA_VERSION = 5
+    SCHEMA_VERSION = 6
 
     def __init__(
         self, database: str, *, protector: PreparedCallRecordProtector,
@@ -669,6 +669,9 @@ class SQLitePreparedCallRecoveryStore:
         if version < 5:
             self._migrate_v5()
         self._validate_schema_v5()
+        if version < 6:
+            self._migrate_v6()
+        self._validate_schema_v6()
 
     def _migrate_v5(self) -> None:
         """Persist the exact key identity used to authenticate each recovery record."""
@@ -698,6 +701,135 @@ class SQLitePreparedCallRecoveryStore:
         columns = {row["name"] for row in self._db.execute("PRAGMA table_info(prepared_call_recovery)").fetchall()}
         if "key_id" not in columns or self._db.execute("PRAGMA user_version").fetchone()[0] != 5:
             raise RecoveryIntegrityError("recovery record key identity schema is inconsistent")
+
+    def _migrate_v6(self) -> None:
+        """Anchor exact event-ID mappings observed at the v6 migration boundary."""
+        try:
+            self._db.execute("BEGIN IMMEDIATE")
+            self._db.execute("""
+                CREATE TABLE IF NOT EXISTS prepared_call_recovery_event_id_heads (
+                    record_id TEXT PRIMARY KEY,
+                    event_count INTEGER NOT NULL CHECK(event_count > 0),
+                    last_event_id INTEGER NOT NULL CHECK(last_event_id > 0),
+                    identity_digest TEXT NOT NULL,
+                    key_id TEXT NOT NULL,
+                    authenticator BLOB NOT NULL,
+                    FOREIGN KEY(record_id) REFERENCES prepared_call_recovery(record_id) ON DELETE RESTRICT
+                )
+            """)
+            for row in self._db.execute(
+                "SELECT record_id FROM prepared_call_recovery ORDER BY record_id"
+            ).fetchall():
+                self._refresh_event_id_head(row["record_id"])
+            self._db.execute("PRAGMA user_version = 6")
+            self._db.execute("COMMIT")
+        except Exception:
+            if self._db.in_transaction:
+                self._db.execute("ROLLBACK")
+            raise
+
+    def _validate_schema_v6(self) -> None:
+        columns = {
+            row["name"] for row in self._db.execute(
+                "PRAGMA table_info(prepared_call_recovery_event_id_heads)"
+            ).fetchall()
+        }
+        required = {
+            "record_id", "event_count", "last_event_id",
+            "identity_digest", "key_id", "authenticator",
+        }
+        if not required.issubset(columns) or self._db.execute(
+            "PRAGMA user_version"
+        ).fetchone()[0] != 6:
+            raise RecoveryIntegrityError("recovery event-ID identity schema is inconsistent")
+
+    def _event_identity_material(self, record_id: str) -> tuple[int, int, str]:
+        rows = self._db.execute(
+            "SELECT event_id, record_version, event_type, payload_json, created_at, event_digest "
+            "FROM prepared_call_recovery_events WHERE record_id = ? ORDER BY event_id",
+            (record_id,),
+        ).fetchall()
+        if not rows:
+            raise RecoveryIntegrityError("recovery event identity history is empty")
+        normalized = []
+        previous_id = previous_version = 0
+        for row in rows:
+            event_id, version = row["event_id"], row["record_version"]
+            if (
+                isinstance(event_id, bool) or not isinstance(event_id, int)
+                or event_id <= previous_id
+                or isinstance(version, bool) or not isinstance(version, int)
+                or version != previous_version + 1
+            ):
+                raise RecoveryIntegrityError("recovery event identity order is invalid")
+            raw_digest = row["event_digest"]
+            normalized.append({
+                "created_at": row["created_at"],
+                "event_digest": bytes(raw_digest).hex()
+                    if isinstance(raw_digest, (bytes, bytearray)) else None,
+                "event_id": event_id,
+                "event_type": row["event_type"],
+                "payload_json": row["payload_json"],
+                "record_version": version,
+            })
+            previous_id, previous_version = event_id, version
+        encoded = json.dumps(
+            normalized, ensure_ascii=False, sort_keys=True,
+            separators=(",", ":"), allow_nan=False,
+        ).encode("utf-8")
+        digest = hashlib.sha256(
+            b"AIOS-H010-D3-EVENT-ID-MAP-v1\\0" + record_id.encode("utf-8") + encoded
+        ).hexdigest()
+        return len(rows), previous_id, digest
+
+    def _refresh_event_id_head(self, record_id: str) -> None:
+        count, last_event_id, digest = self._event_identity_material(record_id)
+        key_id = self._protector.key_id
+        envelope = json.dumps({
+            "event_count": count, "identity_digest": digest, "key_id": key_id,
+            "last_event_id": last_event_id, "record_id": record_id,
+            "protocol_version": 1,
+        }, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+        authenticator = self._protector.protect(
+            b"AIOS-H010-D3-EVENT-ID-HEAD-AUTH-v1\\0" + envelope
+        )
+        if not isinstance(authenticator, bytes) or not authenticator:
+            raise RecoveryProtectionError("event-ID head protector returned no authenticator")
+        self._db.execute(
+            "INSERT INTO prepared_call_recovery_event_id_heads "
+            "(record_id, event_count, last_event_id, identity_digest, key_id, authenticator) "
+            "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(record_id) DO UPDATE SET "
+            "event_count=excluded.event_count, last_event_id=excluded.last_event_id, "
+            "identity_digest=excluded.identity_digest, key_id=excluded.key_id, "
+            "authenticator=excluded.authenticator",
+            (record_id, count, last_event_id, digest, key_id, authenticator),
+        )
+
+    def _verify_event_id_head(self, record_id: str) -> None:
+        head = self._db.execute(
+            "SELECT event_count, last_event_id, identity_digest, key_id, authenticator "
+            "FROM prepared_call_recovery_event_id_heads WHERE record_id = ?",
+            (record_id,),
+        ).fetchone()
+        if head is None:
+            raise RecoveryIntegrityError("recovery event-ID identity head is missing")
+        count, last_event_id, digest = self._event_identity_material(record_id)
+        if (
+            head["event_count"] != count or head["last_event_id"] != last_event_id
+            or head["identity_digest"] != digest
+        ):
+            raise RecoveryIntegrityError("recovery event-ID mapping does not match its authenticated head")
+        envelope = json.dumps({
+            "event_count": head["event_count"],
+            "identity_digest": head["identity_digest"], "key_id": head["key_id"],
+            "last_event_id": head["last_event_id"], "record_id": record_id,
+            "protocol_version": 1,
+        }, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+        if not self._verifier(head["key_id"]).verify(
+            b"AIOS-H010-D3-EVENT-ID-HEAD-AUTH-v1\\0" + envelope,
+            head["authenticator"],
+        ):
+            raise RecoveryIntegrityError("recovery event-ID identity head authentication failed")
 
     def _verifier(self, key_id: str) -> PreparedCallRecordVerifier:
         return _resolve_recovery_verifier(self._key_resolver, key_id)
@@ -1140,6 +1272,7 @@ class SQLitePreparedCallRecoveryStore:
         )
         if self._db.execute("SELECT changes()").fetchone()[0] != 1:
             raise RecoveryIntegrityError("recovery event-chain head update did not affect one record")
+        self._refresh_event_id_head(record_id)
 
     def _verify_legacy_anchor(self, record_id: str) -> None:
         """Verify the authenticated migration-time prefix, not post-anchor events."""
@@ -1331,6 +1464,7 @@ class SQLitePreparedCallRecoveryStore:
                     ),
                 )
                 self._insert_legacy_anchor(record.record_id)
+                self._refresh_event_id_head(record.record_id)
                 self._db.execute("COMMIT")
             except sqlite3.IntegrityError as exc:
                 if self._db.in_transaction:
@@ -1353,6 +1487,7 @@ class SQLitePreparedCallRecoveryStore:
                 raise RecoveryRecordNotFound(record_id)
             self._verify_legacy_anchor(record_id)
             self._verify_event_chain_head(record_id)
+            self._verify_event_id_head(record_id)
             return self._load_row(row)
 
     def transition(
