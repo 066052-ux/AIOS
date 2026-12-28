@@ -936,3 +936,65 @@ def test_e4_two_independent_runtime_instances_race_claim_once(tmp_path):
     assert recovery_a.get(pending.recovery_record_id).state is PreparedCallState.SUCCEEDED
     assert approval_b.get(pending.approval_ref).status is ApprovalStatus.CONSUMED
     assert checkpoints_b.load(request.run_id).run.state is RunState.SUCCEEDED
+
+
+def test_e4_running_checkpoint_persist_failure_after_claim_never_invokes_adapter(tmp_path):
+    case = make_case(tmp_path)
+    runtime, approval, adapter, _, recovery, checkpoints, request, pending, record, _ = case
+    approval.approve(pending.approval_ref, approver_ref="approver:1")
+
+    class FailRunningCheckpointStore:
+        def load(self, run_id):
+            return checkpoints.load(run_id)
+
+        def save(self, checkpoint, *, expected_version):
+            if checkpoint.run.state is RunState.RUNNING:
+                raise RuntimeError("injected RUNNING checkpoint persistence failure")
+            return checkpoints.save(checkpoint, expected_version=expected_version)
+
+    runtime.checkpoint_store = FailRunningCheckpointStore()
+    with pytest.raises(RuntimeError, match="RUNNING checkpoint persistence failure"):
+        runtime.resume_approved(
+            request, recovery_record_id=pending.recovery_record_id,
+            tool_spec_digest=record.tool_spec_digest, policy_version="policy:e2:v1",
+            authorize_restart=lambda submitted: True,
+        )
+
+    assert recovery.get(pending.recovery_record_id).state is PreparedCallState.UNKNOWN
+    assert adapter.calls == []
+    assert checkpoints.load(request.run_id).run.state is RunState.AWAITING_APPROVAL
+
+
+def test_e4_terminal_recovery_persistence_failure_after_adapter_is_not_replayed(tmp_path, monkeypatch):
+    case = make_case(tmp_path)
+    runtime, approval, adapter, _, recovery, _, request, pending, record, _ = case
+    approval.approve(pending.approval_ref, approver_ref="approver:1")
+    original_transition = recovery.transition
+
+    def fail_success_persistence(record_id, *, expected_version, new_state, reason_code):
+        if new_state is PreparedCallState.SUCCEEDED:
+            raise RuntimeError("injected D3 terminal persistence failure")
+        return original_transition(
+            record_id, expected_version=expected_version,
+            new_state=new_state, reason_code=reason_code,
+        )
+
+    monkeypatch.setattr(recovery, "transition", fail_success_persistence)
+    with pytest.raises(RuntimeError, match="D3 terminal persistence failure"):
+        runtime.resume_approved(
+            request, recovery_record_id=pending.recovery_record_id,
+            tool_spec_digest=record.tool_spec_digest, policy_version="policy:e2:v1",
+            authorize_restart=lambda submitted: True,
+        )
+
+    assert len(adapter.calls) == 1
+    assert recovery.get(pending.recovery_record_id).state is PreparedCallState.EXECUTION_CLAIMED
+    assert approval.get(pending.approval_ref).status is ApprovalStatus.CONSUMED
+
+    with pytest.raises(ToolRuntimePolicyError, match="not an eligible unclaimed restart candidate"):
+        runtime.resume_approved(
+            request, recovery_record_id=pending.recovery_record_id,
+            tool_spec_digest=record.tool_spec_digest, policy_version="policy:e2:v1",
+            authorize_restart=lambda submitted: True,
+        )
+    assert len(adapter.calls) == 1
