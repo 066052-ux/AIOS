@@ -388,8 +388,11 @@ def test_remote_transition_discards_bundle_when_record_changes_during_signing(tm
     signer.store_ref = primary
     primary._local_verifier_resolver.store_ref = primary
     verifier.store_ref = primary
-    secondary = SQLitePreparedCallRecoveryStore(
-        database, protector=_PlainHMACProtector(),
+    secondary_signer = _Signer()
+    secondary_verifier = _Verifier()
+    secondary = _open_store(
+        tmp_path, name="transition-cas-race.db",
+        signer=secondary_signer, verifier=secondary_verifier,
     )
     try:
         record = _record("prepared:transition-cas-race")
@@ -426,6 +429,9 @@ def test_remote_transition_discards_bundle_when_record_changes_during_signing(tm
         assert row["record_version"] == 2
         assert json.loads(row["payload_json"])["approval_ref"] == "approval:concurrent"
         assert racing_signer.transaction_states == [False] * 4
+        assert secondary_signer.transaction_states == [False] * 4
+        assert secondary_verifier.transaction_states
+        assert all(secondary_verifier.transaction_states)
         assert primary._db.execute(
             "SELECT COUNT(*) FROM prepared_call_recovery_events WHERE record_id=?",
             (record.record_id,),
