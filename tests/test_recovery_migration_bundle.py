@@ -181,3 +181,35 @@ def test_migration_bundle_verification_rejects_detached_artifact_identity():
 
     with pytest.raises(ValueError, match="migration_id does not match"):
         replace(bundle, snapshot_digest=b"T" * 32)
+
+
+
+def test_migration_bundle_verification_rejects_removed_artifact_from_signed_inventory():
+    signer = _HMACSignerAdapter(HMACSHA256RecordProtector(
+        b"migration-key-material-32-bytes!!", key_id="kms:migration:v1",
+    ))
+    bundle = prepare_recovery_migration_bundle(
+        database_id="recovery-db:test", source_schema_version=1, target_schema_version=7,
+        snapshot_digest=b"S" * 32, key_id=signer.key_id, signer=signer,
+        payloads=(
+            ("record:a", "legacy_anchor", b"anchor-a"),
+            ("record:b", "legacy_anchor", b"anchor-b"),
+        ),
+    )
+    truncated = replace(bundle, artifacts=bundle.artifacts[:1])
+    with pytest.raises(ValueError, match="inventory"):
+        verify_prepared_recovery_migration_bundle(truncated, signer.protector)
+
+
+def test_migration_bundle_verification_rejects_manifest_authenticator_tampering():
+    signer = _HMACSignerAdapter(HMACSHA256RecordProtector(
+        b"migration-key-material-32-bytes!!", key_id="kms:migration:v1",
+    ))
+    bundle = prepare_recovery_migration_bundle(
+        database_id="recovery-db:test", source_schema_version=1, target_schema_version=7,
+        snapshot_digest=b"S" * 32, key_id=signer.key_id, signer=signer,
+        payloads=(("record:a", "legacy_anchor", b"anchor"),),
+    )
+    tampered = replace(bundle, manifest_authenticator=b"X" * len(bundle.manifest_authenticator))
+    with pytest.raises(ValueError, match="manifest verification failed"):
+        verify_prepared_recovery_migration_bundle(tampered, signer.protector)
