@@ -665,3 +665,120 @@ def test_event_chain_head_is_canonical_and_authenticated():
 def test_event_chain_head_rejects_invalid_fields(overrides):
     with pytest.raises(ValueError):
         _event_chain_head(**overrides)
+
+
+def test_recovery_transition_persists_authenticated_event_and_advances_chain_head(tmp_path):
+    db_path = tmp_path / "authenticated-transition.db"
+    store = _store(db_path)
+    record = _record()
+    try:
+        store.create(record)
+        updated = store.transition(
+            record.record_id,
+            expected_version=1,
+            new_state=PreparedCallState.ABORTED,
+            reason_code="authenticated-chain-test",
+        )
+        assert updated.version == 2
+        assert store.get(record.record_id) == updated
+        events = store.list_events(record.record_id)
+        assert len(events) == 2
+        assert events[-1]["record_version"] == 2
+        with sqlite3.connect(db_path) as raw:
+            event = raw.execute(
+                "SELECT integrity_status, protocol_version, key_id, previous_digest, "
+                "event_digest, authenticator FROM prepared_call_recovery_events "
+                "WHERE record_id = ? AND record_version = 2",
+                (record.record_id,),
+            ).fetchone()
+            head = raw.execute(
+                "SELECT last_event_id, last_record_version, chain_digest "
+                "FROM prepared_call_recovery_event_chain_heads WHERE record_id = ?",
+                (record.record_id,),
+            ).fetchone()
+        assert event[0] == "authenticated"
+        assert event[1] == 1
+        assert event[2] == HMACSHA256RecordProtector(_KEY).key_id
+        assert event[3] is not None
+        assert isinstance(event[4], bytes) and len(event[4]) == 32
+        assert isinstance(event[5], bytes) and event[5]
+        assert head[0] == events[-1]["event_id"]
+        assert head[1] == 2
+        assert head[2] == event[4].hex()
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize("tamper", ["payload", "digest", "authenticator", "delete"])
+def test_recovery_authenticated_transition_event_tampering_fails_closed(tmp_path, tamper):
+    db_path = tmp_path / f"authenticated-event-{tamper}.db"
+    store = _store(db_path)
+    record = _record()
+    store.create(record)
+    store.transition(
+        record.record_id, expected_version=1,
+        new_state=PreparedCallState.ABORTED, reason_code="tamper-setup",
+    )
+    store.close()
+
+    with sqlite3.connect(db_path) as raw:
+        raw.execute("DROP TRIGGER prepared_call_recovery_events_no_update")
+        raw.execute("DROP TRIGGER prepared_call_recovery_events_no_delete")
+        if tamper == "payload":
+            raw.execute(
+                "UPDATE prepared_call_recovery_events SET payload_json = ? "
+                "WHERE record_id = ? AND record_version = 2",
+                ('{"reason_code":"tampered"}', record.record_id),
+            )
+        elif tamper == "digest":
+            raw.execute(
+                "UPDATE prepared_call_recovery_events SET event_digest = ? "
+                "WHERE record_id = ? AND record_version = 2",
+                (b"0" * 32, record.record_id),
+            )
+        elif tamper == "authenticator":
+            raw.execute(
+                "UPDATE prepared_call_recovery_events SET authenticator = ? "
+                "WHERE record_id = ? AND record_version = 2",
+                (b"tampered", record.record_id),
+            )
+        else:
+            raw.execute(
+                "DELETE FROM prepared_call_recovery_events "
+                "WHERE record_id = ? AND record_version = 2",
+                (record.record_id,),
+            )
+
+    reopened = _store(db_path)
+    try:
+        with pytest.raises(RecoveryIntegrityError):
+            reopened.get(record.record_id)
+        with pytest.raises(RecoveryIntegrityError):
+            reopened.list_events(record.record_id)
+    finally:
+        reopened.close()
+
+
+def test_recovery_chain_head_update_failure_rolls_back_record_and_event(tmp_path):
+    db_path = tmp_path / "chain-head-write-failure.db"
+    store = _store(db_path)
+    record = _record()
+    try:
+        store.create(record)
+        before_events = store.list_events(record.record_id)
+        with sqlite3.connect(db_path) as raw:
+            raw.execute("""
+                CREATE TRIGGER reject_chain_head_update
+                BEFORE UPDATE ON prepared_call_recovery_event_chain_heads
+                BEGIN SELECT RAISE(ABORT, 'injected chain-head write failure'); END;
+            """)
+        with pytest.raises(Exception):
+            store.transition(
+                record.record_id, expected_version=1,
+                new_state=PreparedCallState.ABORTED,
+                reason_code="chain-head-write-failure",
+            )
+        assert store.get(record.record_id) == record
+        assert store.list_events(record.record_id) == before_events
+    finally:
+        store.close()
