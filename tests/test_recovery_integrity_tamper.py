@@ -3004,3 +3004,51 @@ def test_atomic_v5_to_v6_rolls_back_ddl_and_version_on_injected_apply_failure(
         assert not connection.in_transaction
     finally:
         connection.close()
+
+
+def test_v5_to_v6_rejects_missing_or_extra_event_identity_heads(tmp_path):
+    protector = HMACSHA256RecordProtector(_KEY)
+    connection = _schema_v2_migration_fixture(
+        tmp_path / "atomic-v5-v6-inventory.db", protector,
+    )
+    try:
+        prepared = _prepare_v5_to_v6_fixture(
+            connection, protector, "recovery-db:atomic-v5-v6-inventory",
+        )
+        with pytest.raises(ValueError, match="inventory is incomplete"):
+            verify_prepared_recovery_migration_v5_to_v6(
+                replace(prepared, heads=()), verifier=protector,
+            )
+        extra = replace(
+            prepared.heads[0],
+            record_id=prepared.heads[0].record_id + ":extra",
+        )
+        with pytest.raises(ValueError, match="does not match verified snapshot history"):
+            verify_prepared_recovery_migration_v5_to_v6(
+                replace(prepared, heads=prepared.heads + (extra,)),
+                verifier=protector,
+            )
+    finally:
+        connection.close()
+
+
+def test_v5_to_v6_rejects_altered_event_identity_head_digest(tmp_path):
+    protector = HMACSHA256RecordProtector(_KEY)
+    connection = _schema_v2_migration_fixture(
+        tmp_path / "atomic-v5-v6-head-tamper.db", protector,
+    )
+    try:
+        prepared = _prepare_v5_to_v6_fixture(
+            connection, protector, "recovery-db:atomic-v5-v6-head-tamper",
+        )
+        altered_head = replace(
+            prepared.heads[0],
+            identity_digest="0" * 64,
+        )
+        with pytest.raises(ValueError, match="does not match verified snapshot history"):
+            verify_prepared_recovery_migration_v5_to_v6(
+                replace(prepared, heads=(altered_head,)),
+                verifier=protector,
+            )
+    finally:
+        connection.close()
