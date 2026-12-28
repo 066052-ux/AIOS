@@ -242,6 +242,7 @@ class PreparedToolCall:
     permission_request: PermissionRequest
     decision: PermissionDecision
     call_id: str
+    tool_request_digest: str
     _issuer: object = field(repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -253,6 +254,8 @@ class PreparedToolCall:
             raise ValueError("decision must be a PermissionDecision")
         if not isinstance(self.call_id, str) or not self.call_id.strip():
             raise ValueError("call_id must be a non-empty string")
+        if not isinstance(self.tool_request_digest, str) or len(self.tool_request_digest) != 64:
+            raise ValueError("tool_request_digest must be a SHA-256 hex digest")
 
 
 
@@ -308,6 +311,26 @@ def _json_digest(arguments: Mapping[str, Any]) -> str:
         raise ToolSchemaError("tool arguments must be JSON-compatible values") from exc
     return hashlib.sha256(encoded).hexdigest()
 
+
+
+def _tool_request_binding_digest(request: ToolRequest) -> str:
+    """Digest every invocation-relevant request field except the later approval reference."""
+    binding = {
+        "task_id": request.task_id,
+        "plan_id": request.plan_id,
+        "plan_version": request.plan_version,
+        "step_id": request.step_id,
+        "actor_ref": request.actor_ref,
+        "scope": request.scope,
+        "tool_name": request.tool_name,
+        "tool_version": request.tool_version,
+        "action": request.action,
+        "resource_ref": request.resource_ref,
+        "arguments_digest": _json_digest(request.arguments),
+        "idempotency_key": request.idempotency_key,
+    }
+    encoded = json.dumps(binding, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
 
 def _matches_type(value: Any, expected: str) -> bool:
     if expected == "object":
@@ -432,7 +455,10 @@ class ToolGateway:
             raise PermissionDenied(decision.reason_code)
         if spec.side_effect_class is SideEffectClass.CONSEQUENTIAL and decision.effect is not PermissionEffect.REQUIRE_APPROVAL:
             raise PermissionDecisionInvalid("consequential side effects must require explicit approval")
-        return PreparedToolCall(request, permission_request, decision, uuid.uuid4().hex, self._prepared_issuer)
+        return PreparedToolCall(
+            request, permission_request, decision, uuid.uuid4().hex,
+            _tool_request_binding_digest(request), self._prepared_issuer,
+        )
 
     def invoke_prepared(
         self, prepared: PreparedToolCall, *, approval_ref: str | None = None,
@@ -453,14 +479,20 @@ class ToolGateway:
             resource_ref=request.resource_ref, side_effect_class=spec.side_effect_class,
             arguments_digest=current_digest,
         )
-        if current_digest != prepared.permission_request.arguments_digest or expected != prepared.permission_request:
+        if (
+            current_digest != prepared.permission_request.arguments_digest
+            or expected != prepared.permission_request
+            or _tool_request_binding_digest(request) != prepared.tool_request_digest
+        ):
             raise PermissionDecisionInvalid("prepared request changed after permission evaluation")
         self._validate_decision(prepared.decision, prepared.permission_request)
         if prepared.decision.effect is PermissionEffect.DENY:
             raise PermissionDenied(prepared.decision.reason_code)
         if spec.side_effect_class is SideEffectClass.CONSEQUENTIAL and prepared.decision.effect is not PermissionEffect.REQUIRE_APPROVAL:
             raise PermissionDecisionInvalid("consequential side effects must require explicit approval")
-        effective_approval_ref = approval_ref or request.approval_ref
+        if approval_ref is not None and (not isinstance(approval_ref, str) or not approval_ref.strip()):
+            raise ApprovalRequired("approval_ref must be a non-empty reference")
+        effective_approval_ref = approval_ref
         if prepared.decision.effect is PermissionEffect.REQUIRE_APPROVAL:
             if effective_approval_ref is None or self._approval_verifier is None:
                 raise ApprovalRequired("an action-scoped approval is required")
