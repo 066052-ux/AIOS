@@ -13,6 +13,9 @@ import pytest
 from aios_harness.migration import (
     apply_recovery_migration_v1_to_v2,
     apply_recovery_migration_v2_to_v3,
+    apply_recovery_migration_v3_to_v4,
+    prepare_recovery_migration_v3_to_v4,
+    verify_prepared_recovery_migration_v3_to_v4,
     prepare_recovery_migration_v2_to_v3,
     verify_prepared_recovery_migration_v2_to_v3,
     apply_recovery_migration_v6_to_v7,
@@ -2519,5 +2522,122 @@ def test_v2_to_v3_verification_rejects_typed_anchor_inventory_tampering(tmp_path
             verify_prepared_recovery_migration_v2_to_v3(
                 altered, legacy_record_verifier=protector, verifier=protector,
             )
+    finally:
+        connection.close()
+
+
+def _prepare_v3_to_v4_fixture(connection, protector, database_id):
+    v2_prepared = _prepare_v2_to_v3_fixture(
+        connection, protector, f"{database_id}:v2-v3",
+    )
+    apply_recovery_migration_v2_to_v3(
+        connection, v2_prepared,
+        legacy_record_verifier=protector, verifier=protector,
+    )
+    database_path = connection.execute("PRAGMA database_list").fetchone()[2]
+    with sqlite3.connect(database_path) as raw:
+        snapshot = capture_recovery_migration_snapshot(raw, database_id=database_id)
+
+    class Signer:
+        def sign(self, key_id, canonical_payload):
+            assert key_id == protector.key_id
+            return protector.protect(canonical_payload)
+
+    return prepare_recovery_migration_v3_to_v4(
+        snapshot,
+        anchor_verifiers=((protector.key_id, protector),),
+        signing_key_id=protector.key_id,
+        signer=Signer(),
+    )
+
+
+def test_atomic_v3_to_v4_migration_installs_signed_chain_head_inventory(tmp_path):
+    protector = HMACSHA256RecordProtector(_KEY)
+    connection = _schema_v2_migration_fixture(tmp_path / "atomic-v3-v4.db", protector)
+    try:
+        prepared = _prepare_v3_to_v4_fixture(
+            connection, protector, "recovery-db:atomic-v3-v4",
+        )
+        verify_prepared_recovery_migration_v3_to_v4(prepared, verifier=protector)
+        apply_recovery_migration_v3_to_v4(connection, prepared, verifier=protector)
+        head = connection.execute(
+            "SELECT last_event_id, last_record_version, chain_digest, key_id, "
+            "protocol_version, authenticator FROM prepared_call_recovery_event_chain_heads "
+            "WHERE record_id = ?",
+            (_record().record_id,),
+        ).fetchone()
+        assert head[0] == 9
+        assert head[1] == 1
+        assert len(head[2]) == 64
+        assert head[3] == protector.key_id
+        assert head[4] == 1
+        assert isinstance(head[5], bytes) and head[5]
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert not connection.in_transaction
+    finally:
+        connection.close()
+
+
+def test_v3_to_v4_preparation_rejects_invalid_legacy_anchor_authenticator(tmp_path):
+    protector = HMACSHA256RecordProtector(_KEY)
+    connection = _schema_v2_migration_fixture(tmp_path / "atomic-v3-v4-bad-anchor.db", protector)
+    try:
+        v2_prepared = _prepare_v2_to_v3_fixture(
+            connection, protector, "recovery-db:atomic-v3-v4-bad-anchor-v2",
+        )
+        apply_recovery_migration_v2_to_v3(
+            connection, v2_prepared,
+            legacy_record_verifier=protector, verifier=protector,
+        )
+        connection.execute(
+            "UPDATE prepared_call_recovery_legacy_anchors SET authenticator = ?",
+            (b"tampered-anchor",),
+        )
+        connection.commit()
+        database_path = connection.execute("PRAGMA database_list").fetchone()[2]
+        with sqlite3.connect(database_path) as raw:
+            snapshot = capture_recovery_migration_snapshot(
+                raw, database_id="recovery-db:atomic-v3-v4-bad-anchor",
+            )
+
+        class Signer:
+            def sign(self, key_id, canonical_payload):
+                return protector.protect(canonical_payload)
+
+        with pytest.raises(ValueError, match="legacy anchor authentication failed"):
+            prepare_recovery_migration_v3_to_v4(
+                snapshot,
+                anchor_verifiers=((protector.key_id, protector),),
+                signing_key_id=protector.key_id,
+                signer=Signer(),
+            )
+    finally:
+        connection.close()
+
+
+def test_atomic_v3_to_v4_rolls_back_chain_head_ddl_on_apply_failure(tmp_path, monkeypatch):
+    protector = HMACSHA256RecordProtector(_KEY)
+    connection = _schema_v2_migration_fixture(tmp_path / "atomic-v3-v4-failure.db", protector)
+    try:
+        prepared = _prepare_v3_to_v4_fixture(
+            connection, protector, "recovery-db:atomic-v3-v4-failure",
+        )
+        from aios_harness.recovery import _apply_recovery_schema_v4 as original
+
+        def fail_after_apply(target, heads):
+            original(target, heads)
+            raise RuntimeError("injected v4 apply failure")
+
+        monkeypatch.setattr(
+            "aios_harness.recovery._apply_recovery_schema_v4", fail_after_apply,
+        )
+        with pytest.raises(RuntimeError, match="injected v4 apply failure"):
+            apply_recovery_migration_v3_to_v4(connection, prepared, verifier=protector)
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' "
+            "AND name='prepared_call_recovery_event_chain_heads'"
+        ).fetchone() is None
+        assert not connection.in_transaction
     finally:
         connection.close()
