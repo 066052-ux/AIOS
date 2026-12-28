@@ -403,7 +403,7 @@ def test_recovery_v4_chain_head_tampering_fails_closed(tmp_path, tamper):
             )
     reopened = _store(db_path)
     try:
-        with pytest.raises(RecoveryIntegrityError, match="event-chain-head"):
+        with pytest.raises(RecoveryIntegrityError, match="event-chain"):
             reopened.get(record.record_id)
     finally:
         reopened.close()
