@@ -211,3 +211,19 @@ def test_restore_prepared_requires_approval_decision_and_registered_version():
             recovery_record_id="recovery:1",
         )
     assert adapter.calls == []
+
+
+def test_restore_prepared_rejects_caller_supplied_approval_reference():
+    gateway, adapter, _ = make_gateway(
+        PermissionEffect.REQUIRE_APPROVAL, side_effect=SideEffectClass.CONSEQUENTIAL,
+        restore_authorizer=RestoreAuthorizer(),
+    )
+    request = make_request()
+    original = gateway.prepare(request)
+    gateway.discard_prepared(original.prepared_call_ref)
+    with pytest.raises(PermissionDecisionInvalid):
+        gateway.restore_prepared(
+            make_request(approval_ref="approval:forged"),
+            original.permission_decision, recovery_record_id="recovery:1",
+        )
+    assert adapter.calls == []
