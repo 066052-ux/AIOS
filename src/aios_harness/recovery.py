@@ -1103,10 +1103,97 @@ class SQLitePreparedCallRecoveryStore:
             raise RecoveryIntegrityError("recovery audit-event schema version is inconsistent")
 
 
+    def _legacy_v3_source_fingerprint(self) -> str:
+        """Fingerprint the exact v2 record/event source read before anchor signing."""
+        def normalize(value: Any) -> Any:
+            if isinstance(value, bytes):
+                return {"$blob_hex": value.hex()}
+            if value is None or isinstance(value, (str, int, float, bool)):
+                return value
+            raise RecoveryIntegrityError("unsupported legacy migration source value")
+
+        material = {
+            "records": [
+                [normalize(value) for value in tuple(row)]
+                for row in self._db.execute(
+                    "SELECT * FROM prepared_call_recovery ORDER BY record_id"
+                ).fetchall()
+            ],
+            "events": [
+                [normalize(value) for value in tuple(row)]
+                for row in self._db.execute(
+                    "SELECT * FROM prepared_call_recovery_events ORDER BY event_id"
+                ).fetchall()
+            ],
+        }
+        encoded = json.dumps(
+            material, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+        ).encode("utf-8")
+        return hashlib.sha256(encoded).hexdigest()
+
+    def _prepare_v3_legacy_anchors(self) -> tuple[str, tuple[tuple[Any, ...], ...]]:
+        """Read and sign legacy anchors before acquiring the migration write lock."""
+        source_fingerprint = self._legacy_v3_source_fingerprint()
+        orphan = self._db.execute(
+            "SELECT e.record_id FROM prepared_call_recovery_events e "
+            "LEFT JOIN prepared_call_recovery r ON r.record_id = e.record_id "
+            "WHERE r.record_id IS NULL LIMIT 1"
+        ).fetchone()
+        if orphan is not None:
+            raise RecoveryIntegrityError("legacy recovery events have no parent record")
+
+        key_id = self._protector.key_id
+        prepared: list[tuple[Any, ...]] = []
+        records = self._db.execute(
+            "SELECT * FROM prepared_call_recovery ORDER BY record_id"
+        ).fetchall()
+        for row in records:
+            record = self._load_row(row)
+            events = self._db.execute(
+                "SELECT event_id, record_id, record_version, event_type, payload_json, created_at "
+                "FROM prepared_call_recovery_events WHERE record_id = ? ORDER BY event_id",
+                (record.record_id,),
+            ).fetchall()
+            if len(events) != record.version:
+                raise RecoveryIntegrityError(
+                    "legacy recovery event count does not match the authenticated record version"
+                )
+            event_data = [dict(event) for event in events]
+            if any(event["record_id"] != record.record_id for event in event_data):
+                raise RecoveryIntegrityError("legacy recovery event record binding is inconsistent")
+            prefix_digest = _legacy_prefix_digest(event_data)
+            if [event["record_version"] for event in event_data] != list(range(1, record.version + 1)):
+                raise RecoveryIntegrityError(
+                    "legacy recovery event versions do not match the authenticated record version"
+                )
+            last_event_id = event_data[-1]["event_id"]
+            anchored_at = datetime.now(timezone.utc).isoformat()
+            payload = _legacy_anchor_payload(
+                record_id=record.record_id,
+                prefix_last_event_id=last_event_id,
+                prefix_record_version=record.version,
+                prefix_digest=prefix_digest,
+                key_id=key_id,
+                anchored_at=anchored_at,
+            )
+            authenticator = self._protector.protect(payload)
+            if not isinstance(authenticator, bytes) or not authenticator:
+                raise RecoveryProtectionError("legacy anchor protector must return non-empty bytes")
+            prepared.append((
+                record.record_id, last_event_id, record.version, prefix_digest,
+                key_id, anchored_at, authenticator,
+            ))
+        return source_fingerprint, tuple(prepared)
+
     def _migrate_v3(self) -> None:
-        """Authenticate a deterministic baseline for each structurally valid legacy prefix."""
+        """Prepare signatures outside the write transaction; apply them with source CAS."""
+        source_fingerprint, prepared_anchors = self._prepare_v3_legacy_anchors()
         try:
             self._db.execute("BEGIN IMMEDIATE")
+            if self._legacy_v3_source_fingerprint() != source_fingerprint:
+                raise RecoveryVersionConflict(
+                    "legacy recovery source changed while v3 anchors were being prepared"
+                )
             self._db.execute("""
                 CREATE TABLE IF NOT EXISTS prepared_call_recovery_legacy_anchors (
                     record_id TEXT PRIMARY KEY,
@@ -1120,62 +1207,25 @@ class SQLitePreparedCallRecoveryStore:
                     FOREIGN KEY(record_id) REFERENCES prepared_call_recovery(record_id) ON DELETE RESTRICT
                 )
             """)
-            orphan = self._db.execute(
-                "SELECT e.record_id FROM prepared_call_recovery_events e "
-                "LEFT JOIN prepared_call_recovery r ON r.record_id = e.record_id "
-                "WHERE r.record_id IS NULL LIMIT 1"
-            ).fetchone()
-            if orphan is not None:
-                raise RecoveryIntegrityError("legacy recovery events have no parent record")
-            records = self._db.execute(
-                "SELECT * FROM prepared_call_recovery ORDER BY record_id"
-            ).fetchall()
-            key_id = self._protector.key_id
-            for row in records:
-                record = self._load_row(row)
-                events = self._db.execute(
-                    "SELECT event_id, record_id, record_version, event_type, payload_json, created_at "
-                    "FROM prepared_call_recovery_events WHERE record_id = ? ORDER BY event_id",
-                    (record.record_id,),
-                ).fetchall()
-                if len(events) != record.version:
-                    raise RecoveryIntegrityError(
-                        "legacy recovery event count does not match the authenticated record version"
-                    )
-                event_data = [dict(event) for event in events]
-                if any(event["record_id"] != record.record_id for event in event_data):
-                    raise RecoveryIntegrityError("legacy recovery event record binding is inconsistent")
-                prefix_digest = _legacy_prefix_digest(event_data)
-                if [event["record_version"] for event in event_data] != list(range(1, record.version + 1)):
-                    raise RecoveryIntegrityError(
-                        "legacy recovery event versions do not match the authenticated record version"
-                    )
-                last_event_id = event_data[-1]["event_id"]
-                anchored_at = datetime.now(timezone.utc).isoformat()
-                payload = _legacy_anchor_payload(
-                    record_id=record.record_id,
-                    prefix_last_event_id=last_event_id,
-                    prefix_record_version=record.version,
-                    prefix_digest=prefix_digest,
-                    key_id=key_id,
-                    anchored_at=anchored_at,
-                )
-                authenticator = self._protector.protect(payload)
-                if not isinstance(authenticator, bytes) or not authenticator:
-                    raise RecoveryProtectionError("legacy anchor protector must return non-empty bytes")
+            for (
+                record_id, last_event_id, record_version, prefix_digest,
+                key_id, anchored_at, authenticator,
+            ) in prepared_anchors:
                 existing = self._db.execute(
                     "SELECT 1 FROM prepared_call_recovery_legacy_anchors WHERE record_id = ?",
-                    (record.record_id,),
+                    (record_id,),
                 ).fetchone()
                 if existing is not None:
-                    raise RecoveryIntegrityError("legacy recovery anchor already exists before schema migration")
+                    raise RecoveryIntegrityError(
+                        "legacy recovery anchor already exists before schema migration"
+                    )
                 self._db.execute(
                     "INSERT INTO prepared_call_recovery_legacy_anchors "
                     "(record_id, prefix_last_event_id, prefix_record_version, prefix_digest, "
                     "key_id, protocol_version, anchored_at, authenticator) "
                     "VALUES (?, ?, ?, ?, ?, 1, ?, ?)",
                     (
-                        record.record_id, last_event_id, record.version, prefix_digest,
+                        record_id, last_event_id, record_version, prefix_digest,
                         key_id, anchored_at, authenticator,
                     ),
                 )
