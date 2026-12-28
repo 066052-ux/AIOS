@@ -3238,3 +3238,69 @@ def test_prepared_migration_sequence_binds_each_stage_artifact(tmp_path):
             )
     finally:
         connection.close()
+
+
+def test_atomic_migration_sequence_applies_v5_to_v7_with_typed_and_generic_stages(
+    tmp_path,
+):
+    import aios_harness.recovery as recovery_module
+
+    protector = HMACSHA256RecordProtector(_KEY)
+    connection = _schema_v2_migration_fixture(
+        tmp_path / "atomic-sequence-v5-v7.db", protector,
+    )
+    try:
+        prepared_v5_v6 = _prepare_v5_to_v6_fixture(
+            connection, protector, "recovery-db:atomic-sequence-v5-v7",
+        )
+        shadow = sqlite3.connect(":memory:")
+        try:
+            connection.backup(shadow)
+            shadow_heads = tuple(
+                (
+                    item.record_id, item.event_count, item.last_event_id,
+                    item.identity_digest, item.key_id, item.authenticator,
+                )
+                for item in prepared_v5_v6.heads
+            )
+            shadow.execute("BEGIN IMMEDIATE")
+            recovery_module._apply_recovery_schema_v6(
+                shadow, shadow_heads, preserve_existing=False,
+            )
+            shadow.execute("COMMIT")
+            snapshot_v6 = capture_recovery_migration_snapshot(
+                shadow, database_id="recovery-db:atomic-sequence-v5-v7",
+            )
+        finally:
+            shadow.close()
+
+        class Signer:
+            def sign(self, key_id, canonical_payload):
+                assert key_id == protector.key_id
+                return protector.protect(canonical_payload)
+
+        prepared_v6_v7 = prepare_recovery_migration(
+            snapshot_v6,
+            target_schema_version=7,
+            key_id=protector.key_id,
+            signer=Signer(),
+        )
+        sequence = prepare_recovery_migration_sequence(
+            (prepared_v5_v6, prepared_v6_v7),
+            sequence_key_id=protector.key_id,
+            signer=Signer(),
+        )
+        target = apply_recovery_migration_sequence(
+            connection, sequence,
+            verifiers=((protector.key_id, protector),),
+        )
+        assert target == 7
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 7
+        allocator = connection.execute(
+            "SELECT high_water FROM prepared_call_recovery_event_id_allocator "
+            "WHERE singleton = 1"
+        ).fetchone()
+        assert allocator is not None and allocator[0] > 0
+        assert not connection.in_transaction
+    finally:
+        connection.close()
