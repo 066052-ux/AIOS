@@ -149,6 +149,19 @@ class PermissionRequest:
     side_effect_class: SideEffectClass
     arguments_digest: str
 
+    def __post_init__(self) -> None:
+        for name in (
+            "task_id", "plan_id", "step_id", "actor_ref", "scope",
+            "tool_name", "tool_version", "action", "resource_ref", "arguments_digest",
+        ):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{name} must be a non-empty string")
+        if isinstance(self.plan_version, bool) or not isinstance(self.plan_version, int) or self.plan_version < 1:
+            raise ValueError("plan_version must be a positive integer")
+        if not isinstance(self.side_effect_class, SideEffectClass):
+            raise ValueError("side_effect_class must be a SideEffectClass")
+
 
 @dataclass(frozen=True)
 class PermissionDecision:
