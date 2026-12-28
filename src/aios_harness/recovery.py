@@ -643,6 +643,39 @@ def _apply_recovery_schema_v2(connection: sqlite3.Connection) -> None:
     connection.execute("PRAGMA user_version = 2")
 
 
+def _apply_recovery_schema_v4(
+    connection: sqlite3.Connection,
+    prepared_heads: tuple[tuple[Any, ...], ...],
+) -> None:
+    """Apply v3→v4 chain-head writes inside the caller-owned transaction."""
+    connection.execute("""
+        CREATE TABLE prepared_call_recovery_event_chain_heads (
+            record_id TEXT PRIMARY KEY,
+            last_event_id INTEGER NOT NULL CHECK(last_event_id > 0),
+            last_record_version INTEGER NOT NULL CHECK(last_record_version > 0),
+            chain_digest TEXT NOT NULL,
+            key_id TEXT NOT NULL,
+            protocol_version INTEGER NOT NULL CHECK(protocol_version = 1),
+            authenticator BLOB NOT NULL,
+            FOREIGN KEY(record_id) REFERENCES prepared_call_recovery(record_id) ON DELETE RESTRICT
+        )
+    """)
+    for (
+        record_id, last_event_id, record_version, chain_digest,
+        key_id, authenticator,
+    ) in prepared_heads:
+        connection.execute(
+            "INSERT INTO prepared_call_recovery_event_chain_heads "
+            "(record_id, last_event_id, last_record_version, chain_digest, key_id, "
+            "protocol_version, authenticator) VALUES (?, ?, ?, ?, ?, 1, ?)",
+            (
+                record_id, last_event_id, record_version,
+                chain_digest, key_id, authenticator,
+            ),
+        )
+    connection.execute("PRAGMA user_version = 4")
+
+
 def _apply_recovery_schema_v3(
     connection: sqlite3.Connection,
     prepared_anchors: tuple[tuple[Any, ...], ...],
@@ -1771,32 +1804,7 @@ class SQLitePreparedCallRecoveryStore:
                 raise RecoveryIntegrityError(
                     "event-chain-head table exists before schema v4 migration"
                 )
-            self._db.execute("""
-                CREATE TABLE prepared_call_recovery_event_chain_heads (
-                    record_id TEXT PRIMARY KEY,
-                    last_event_id INTEGER NOT NULL CHECK(last_event_id > 0),
-                    last_record_version INTEGER NOT NULL CHECK(last_record_version > 0),
-                    chain_digest TEXT NOT NULL,
-                    key_id TEXT NOT NULL,
-                    protocol_version INTEGER NOT NULL CHECK(protocol_version = 1),
-                    authenticator BLOB NOT NULL,
-                    FOREIGN KEY(record_id) REFERENCES prepared_call_recovery(record_id) ON DELETE RESTRICT
-                )
-            """)
-            for (
-                record_id, last_event_id, record_version, chain_digest,
-                key_id, authenticator,
-            ) in prepared_heads:
-                self._db.execute(
-                    "INSERT INTO prepared_call_recovery_event_chain_heads "
-                    "(record_id, last_event_id, last_record_version, chain_digest, key_id, "
-                    "protocol_version, authenticator) VALUES (?, ?, ?, ?, ?, 1, ?)",
-                    (
-                        record_id, last_event_id, record_version,
-                        chain_digest, key_id, authenticator,
-                    ),
-                )
-            self._db.execute("PRAGMA user_version = 4")
+            _apply_recovery_schema_v4(self._db, prepared_heads)
             self._db.execute("COMMIT")
         except Exception:
             if self._db.in_transaction:
