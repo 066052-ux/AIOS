@@ -118,7 +118,7 @@ __all__ = [
     "ToolOutcome", "ToolResult", "RunRecord", "RunState",
     "StateTransitionError", "StateVersionConflict", "StepRecord",
     "StepState", "transition_run", "transition_step",
-    "HMACSHA256RecordProtector", "PreparedCallRecordProtector",
+    "PreparedCallRecoveryCoordinator", "RecoveryBindingError",\n    "RecoveryCoordinatorError", "RecoveryExecutionResult",\n    "RecoveryExecutionUncertain", "RestoredPreparedCall",\n    "SQLitePreparedCallRestoreAuthorizer",\n    "HMACSHA256RecordProtector", "PreparedCallRecordProtector",
     "PreparedCallRecoveryRecord", "PreparedCallState", "RecoveryIntegrityError",
     "RecoveryProtectionError", "RecoveryRecordNotFound", "RecoveryStoreError",
     "RecoveryTransitionError", "RecoveryVersionConflict", "SQLitePreparedCallRecoveryStore",
@@ -141,4 +141,11 @@ from .recovery import (
     RecoveryTransitionError,
     RecoveryVersionConflict,
     SQLitePreparedCallRecoveryStore,
+)
+
+from .recovery_runtime import (
+    PreparedCallRecoveryCoordinator, RecoveryBindingError,
+    RecoveryCoordinatorError, RecoveryExecutionResult,
+    RecoveryExecutionUncertain, RestoredPreparedCall,
+    SQLitePreparedCallRestoreAuthorizer,
 )
