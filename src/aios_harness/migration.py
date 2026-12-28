@@ -1756,6 +1756,11 @@ def _snapshot_v3_v4_chain_head_expectations(
             or _legacy_prefix_digest(prefix) != digest
         ):
             raise ValueError(f"legacy event prefix does not match anchor: {record_id}")
+        if any(
+            event.get("integrity_status") not in {"legacy_unverified", "authenticated"}
+            for event in prefix
+        ):
+            raise ValueError("legacy event prefix has an unsupported integrity status")
         authenticated = [event for event in prefix if event.get("integrity_status") == "authenticated"]
         chain_digest = digest
         if authenticated:
