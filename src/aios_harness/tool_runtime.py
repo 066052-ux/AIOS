@@ -358,7 +358,11 @@ class ApprovalGatedToolRuntime:
             )
 
         restored = self.recovery_coordinator.restore(recovery_record_id, tool)
-        approval = self.approval_service.get(restored.record.approval_ref)
+        try:
+            approval = self.approval_service.get(restored.record.approval_ref)
+        except Exception:
+            self.tool_gateway.discard_prepared(restored.prepared.prepared_call_ref)
+            raise
         if restored.approval_status is not ApprovalStatus.APPROVED or approval.status is not ApprovalStatus.APPROVED:
             self.tool_gateway.discard_prepared(restored.prepared.prepared_call_ref)
             raise ToolRuntimePolicyError("H004 approval changed before restart execution")
@@ -373,7 +377,16 @@ class ApprovalGatedToolRuntime:
             self.tool_gateway.discard_prepared(restored.prepared.prepared_call_ref)
             raise
 
-        checkpoint = self.checkpoint_store.load(request.run_id)
+        try:
+            checkpoint = self.checkpoint_store.load(request.run_id)
+        except Exception:
+            self.tool_gateway.discard_prepared(restored.prepared.prepared_call_ref)
+            self.recovery_coordinator.recovery_store.transition(
+                recovery_record_id, expected_version=claimed.version,
+                new_state=PreparedCallState.UNKNOWN,
+                reason_code="restart_checkpoint_read_failed_after_claim",
+            )
+            raise
         if checkpoint is None or checkpoint.run.state not in {RunState.AWAITING_APPROVAL, RunState.READY}:
             self.tool_gateway.discard_prepared(restored.prepared.prepared_call_ref)
             self.recovery_coordinator.recovery_store.transition(
