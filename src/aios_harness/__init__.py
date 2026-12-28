@@ -1,3 +1,16 @@
+from .evaluator import (
+    DeterministicEvaluator,
+    EvaluationFinding,
+    EvaluationInput,
+    EvaluationProfile,
+    EvaluationReport,
+    EvaluationVerdict,
+    FindingSeverity,
+    RecoveryAction,
+    RecoveryPlan,
+    RecoveryPlanner,
+    ToolExecutionObservation,
+)
 from .context import (
     ContextEnvelope,
     ContextGateway,
@@ -43,6 +56,10 @@ from .state import (
 )
 
 __all__ = [
+    "DeterministicEvaluator", "EvaluationFinding", "EvaluationInput",
+    "EvaluationProfile", "EvaluationReport", "EvaluationVerdict",
+    "FindingSeverity", "RecoveryAction", "RecoveryPlan", "RecoveryPlanner",
+    "ToolExecutionObservation",
     "ContextEnvelope", "ContextGateway", "ContextRequest", "DataSensitivity",
     "EvidenceReference", "KEEContextResponse", "KnowledgeItem",
     "ApprovalEvent", "ApprovalEventType", "ApprovalRecord", "ApprovalService",
