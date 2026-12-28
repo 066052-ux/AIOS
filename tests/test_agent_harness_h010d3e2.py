@@ -1514,6 +1514,7 @@ def test_e4_restart_discards_h003_and_marks_claim_unknown_when_checkpoint_read_f
 def test_e4_approval_binding_failure_aborts_durable_record_and_discards_h003(tmp_path):
     case = make_case(tmp_path)
     runtime, approval, adapter, policy, recovery, _, request, _, _, _ = case
+    pending_before = dict(runtime._pending)
     coordinator = runtime.recovery_coordinator
     captured = {}
     original_prepare = runtime.tool_gateway.prepare
@@ -1563,6 +1564,8 @@ def test_e4_approval_binding_failure_aborts_durable_record_and_discards_h003(tmp
     assert durable.reason_code == "prepare_approval_binding_failed"
     assert approval.get(captured["approval_ref"]).status is ApprovalStatus.PENDING
     assert discarded == [(captured["prepared_ref"], True)]
-    assert runtime._pending == {}
+    # make_case already prepared a separate run; the failed preparation must
+    # not add or remove entries belonging to that existing run.
+    assert runtime._pending == pending_before
     assert adapter.calls == []
     assert policy.calls == 1
