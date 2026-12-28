@@ -567,3 +567,16 @@ This API is deliberately preparation/verification only: it has no SQLite connect
 The helper has no SQLite connection and performs no writes. It does not convert snapshot inventory artifacts into executable per-version migration inputs, and it does not imply that a verified inventory is sufficient to authorize a schema transition by itself. The coordinator must still derive each transition's concrete prepared inputs from the exact source snapshot and enforce each transition's invariants before applying the transaction-neutral primitives.
 
 A test confirms deterministic ordering, unique identities, complete artifact cardinality, and inclusion of the authenticated migration-plan artifact.
+
+#### 18.29 First atomic apply coordinator: schema v6→v7
+
+`apply_recovery_migration_v6_to_v7(connection, prepared, verifier)` now closes the first end-to-end adjacent-version migration path:
+- It accepts only a prepared v6→v7 plan and requires an idle SQLite connection; the coordinator owns the transaction.
+- The allocator high-water mark is derived from the signed snapshot's complete event-table inventory, not from a caller-supplied integer.
+- It acquires `BEGIN IMMEDIATE`, re-captures and compares the full logical snapshot, then locally verifies the prepared plan, complete artifact inventory, and signatures while the write reservation is held.
+- It applies the existing transaction-neutral v7 primitive and updates `user_version` in the same transaction. The commit is singular; every exception rolls back both DDL and version metadata.
+- No remote signer or network operation is invoked during apply. Snapshot conflict is fail-closed.
+
+Fault-injection coverage includes successful seeding from historical event IDs, a concurrent source change rejected before DDL, and an exception after DDL proving that allocator creation and schema-version advancement both roll back.
+
+This is intentionally the first supported coordinator slice, not a claim that v1→v7 is now one atomic transaction. Coordinating v1→v6 still requires deriving and preparing the concrete v3 legacy-anchor, v4 chain-head, v5 key-identity, and v6 event-identity inputs from one consistent source snapshot, then applying all adjacent primitives under one final transaction. Existing per-version migration wrappers remain separate transactions until that unified path is implemented and tested.
