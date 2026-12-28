@@ -719,6 +719,73 @@ def _apply_recovery_schema_v3(
     connection.execute("PRAGMA user_version = 3")
 
 
+def _apply_recovery_schema_v6(
+    connection: sqlite3.Connection,
+    prepared_heads: tuple[tuple[Any, ...], ...],
+    *,
+    preserve_existing: bool,
+) -> None:
+    """Apply v5→v6 event-ID heads inside the caller-owned transaction."""
+    existing = connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+        "AND name = 'prepared_call_recovery_event_id_heads'"
+    ).fetchone() is not None
+    if existing != preserve_existing:
+        raise RecoveryVersionConflict(
+            "event-ID identity-head table changed before schema v6 apply"
+        )
+    if not preserve_existing:
+        connection.execute("""
+            CREATE TABLE prepared_call_recovery_event_id_heads (
+                record_id TEXT PRIMARY KEY,
+                event_count INTEGER NOT NULL CHECK(event_count > 0),
+                last_event_id INTEGER NOT NULL CHECK(last_event_id > 0),
+                identity_digest TEXT NOT NULL,
+                key_id TEXT NOT NULL,
+                authenticator BLOB NOT NULL,
+                FOREIGN KEY(record_id) REFERENCES prepared_call_recovery(record_id) ON DELETE RESTRICT
+            )
+        """)
+        for record_id, count, last_event_id, digest, key_id, authenticator in prepared_heads:
+            connection.execute(
+                "INSERT INTO prepared_call_recovery_event_id_heads "
+                "(record_id, event_count, last_event_id, identity_digest, key_id, authenticator) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (record_id, count, last_event_id, digest, key_id, authenticator),
+            )
+    connection.execute("PRAGMA user_version = 6")
+
+
+def _apply_recovery_schema_v7(
+    connection: sqlite3.Connection,
+    high_water: int,
+) -> None:
+    """Apply v6→v7 allocator initialization inside the caller-owned transaction."""
+    if (
+        isinstance(high_water, bool) or not isinstance(high_water, int)
+        or high_water < 0 or high_water > 2**63 - 1
+    ):
+        raise RecoveryIntegrityError("event-ID allocator high-water mark is invalid")
+    existing = connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+        "AND name = 'prepared_call_recovery_event_id_allocator'"
+    ).fetchone()
+    if existing is not None:
+        raise RecoveryIntegrityError("event-ID allocator already exists before schema v7 apply")
+    connection.execute("""
+        CREATE TABLE prepared_call_recovery_event_id_allocator (
+            singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+            high_water INTEGER NOT NULL CHECK(high_water >= 0)
+        )
+    """)
+    connection.execute(
+        "INSERT INTO prepared_call_recovery_event_id_allocator "
+        "(singleton, high_water) VALUES (1, ?)",
+        (high_water,),
+    )
+    connection.execute("PRAGMA user_version = 7")
+
+
 def _apply_recovery_schema_v5(
     connection: sqlite3.Connection,
     prepared_key_ids: tuple[tuple[str, str], ...],
@@ -1161,34 +1228,9 @@ class SQLitePreparedCallRecoveryStore:
                 raise RecoveryVersionConflict(
                     "recovery v5 source changed while event-ID heads were being prepared"
                 )
-            current_head = self._db.execute(
-                "SELECT 1 FROM sqlite_master WHERE type = 'table' "
-                "AND name = 'prepared_call_recovery_event_id_heads'"
-            ).fetchone() is not None
-            if current_head != existing_head:
-                raise RecoveryVersionConflict(
-                    "recovery event-ID identity-head table changed during schema v6 migration"
-                )
-            if not existing_head:
-                self._db.execute("""
-                    CREATE TABLE prepared_call_recovery_event_id_heads (
-                        record_id TEXT PRIMARY KEY,
-                        event_count INTEGER NOT NULL CHECK(event_count > 0),
-                        last_event_id INTEGER NOT NULL CHECK(last_event_id > 0),
-                        identity_digest TEXT NOT NULL,
-                        key_id TEXT NOT NULL,
-                        authenticator BLOB NOT NULL,
-                        FOREIGN KEY(record_id) REFERENCES prepared_call_recovery(record_id) ON DELETE RESTRICT
-                    )
-                """)
-                for record_id, count, last_event_id, digest, key_id, authenticator in prepared_heads:
-                    self._db.execute(
-                        "INSERT INTO prepared_call_recovery_event_id_heads "
-                        "(record_id, event_count, last_event_id, identity_digest, key_id, authenticator) "
-                        "VALUES (?, ?, ?, ?, ?, ?)",
-                        (record_id, count, last_event_id, digest, key_id, authenticator),
-                    )
-            self._db.execute("PRAGMA user_version = 6")
+            _apply_recovery_schema_v6(
+                self._db, prepared_heads, preserve_existing=existing_head,
+            )
             self._db.execute("COMMIT")
         except Exception:
             if self._db.in_transaction:
@@ -1314,26 +1356,7 @@ class SQLitePreparedCallRecoveryStore:
                 raise RecoveryVersionConflict(
                     "recovery v6 source changed while event-ID allocator was being prepared"
                 )
-            existing = self._db.execute(
-                "SELECT 1 FROM sqlite_master WHERE type = 'table' "
-                "AND name = 'prepared_call_recovery_event_id_allocator'"
-            ).fetchone()
-            if existing is not None:
-                raise RecoveryIntegrityError(
-                    "event-ID allocator exists before its schema migration"
-                )
-            self._db.execute("""
-                CREATE TABLE prepared_call_recovery_event_id_allocator (
-                    singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
-                    high_water INTEGER NOT NULL CHECK(high_water >= 0)
-                )
-            """)
-            self._db.execute(
-                "INSERT INTO prepared_call_recovery_event_id_allocator "
-                "(singleton, high_water) VALUES (1, ?)",
-                (maximum,),
-            )
-            self._db.execute("PRAGMA user_version = 7")
+            _apply_recovery_schema_v7(self._db, maximum)
             self._db.execute("COMMIT")
         except Exception:
             if self._db.in_transaction:
