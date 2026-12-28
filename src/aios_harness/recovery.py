@@ -70,7 +70,9 @@ _ALLOWED = {
         PreparedCallState.EXPIRED, PreparedCallState.REVOKED,
         PreparedCallState.ABORTED,
     },
-    PreparedCallState.APPROVED: {PreparedCallState.EXECUTION_CLAIMED, PreparedCallState.ABORTED},
+    PreparedCallState.APPROVED: {
+        PreparedCallState.EXECUTION_CLAIMED, PreparedCallState.EXPIRED, PreparedCallState.ABORTED,
+    },
     PreparedCallState.EXECUTION_CLAIMED: {
         PreparedCallState.SUCCEEDED, PreparedCallState.FAILED, PreparedCallState.UNKNOWN,
     },
