@@ -32,6 +32,7 @@ class RestartBindingError(RestartReconciliationError):
 
 class RestartRecoveryClass(str, Enum):
     WAITING = "waiting"
+    ORPHAN_PREPARED = "orphan_prepared"
     APPROVED_WAITING_EXECUTION = "approved_waiting_execution"
     REJECTED = "rejected"
     EXPIRED = "expired"
@@ -120,6 +121,12 @@ class RestartRecoveryReconciler:
         except ApprovalNotFound:
             approval = None
 
+        if record.state is PreparedCallState.PREPARED and record.approval_ref is None:
+            return self._result(
+                record, None, checkpoint, RestartRecoveryClass.ORPHAN_PREPARED,
+                "prepared_record_has_no_durable_approval_binding", False,
+            )
+
         if record.state is PreparedCallState.EXECUTION_CLAIMED:
             if approval is None or not self._approval_binding_matches(record, approval):
                 return self._result(
@@ -145,7 +152,9 @@ class RestartRecoveryReconciler:
                 RestartRecoveryClass.UNKNOWN_RECONCILE, "explicit_reconciliation_required", False,
             )
 
-        if approval is None or not self._approval_binding_matches(record, approval):
+        if record.state is PreparedCallState.ABORTED and approval is None:
+            pass
+        elif approval is None or not self._approval_binding_matches(record, approval):
             return self._result(
                 record, None if approval is None else approval.status, checkpoint,
                 RestartRecoveryClass.CONFLICT, "approval_missing_or_binding_mismatch", False,
