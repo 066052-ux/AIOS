@@ -103,6 +103,103 @@ def _hold_uncommitted_recovery_write(db_path, record_id, ready):
         connection.close()
 
 
+
+def test_recovery_v1_database_migrates_legacy_events_as_unverified(tmp_path):
+    db_path = tmp_path / "legacy-v1.db"
+    with sqlite3.connect(db_path) as raw:
+        raw.executescript("""
+            CREATE TABLE prepared_call_recovery (
+                record_id TEXT PRIMARY KEY,
+                record_version INTEGER NOT NULL CHECK(record_version > 0),
+                state TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                authenticator BLOB NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE prepared_call_recovery_events (
+                event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                record_id TEXT NOT NULL,
+                record_version INTEGER NOT NULL,
+                event_type TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                UNIQUE(record_id, record_version),
+                FOREIGN KEY(record_id) REFERENCES prepared_call_recovery(record_id) ON DELETE RESTRICT
+            );
+            CREATE INDEX idx_prepared_call_recovery_events
+                ON prepared_call_recovery_events(record_id, event_id);
+            PRAGMA user_version = 1;
+        """)
+        raw.execute(
+            "INSERT INTO prepared_call_recovery VALUES (?, 1, 'prepared', '{}', ?, ?)",
+            ("recovery:legacy", b"legacy-authenticator", "2026-01-01T00:00:00+00:00"),
+        )
+        raw.execute(
+            "INSERT INTO prepared_call_recovery_events"
+            "(record_id, record_version, event_type, payload_json, created_at) "
+            "VALUES (?, 1, 'record.created', '{}', ?)",
+            ("recovery:legacy", "2026-01-01T00:00:00+00:00"),
+        )
+
+    migrated = _store(db_path)
+    try:
+        with sqlite3.connect(db_path) as raw:
+            version = raw.execute("PRAGMA user_version").fetchone()[0]
+            columns = {
+                row[1] for row in raw.execute(
+                    "PRAGMA table_info(prepared_call_recovery_events)"
+                ).fetchall()
+            }
+            event = raw.execute(
+                "SELECT event_id, record_id, record_version, event_type, payload_json, "
+                "created_at, integrity_status, protocol_version, key_id, previous_digest, "
+                "event_digest, authenticator FROM prepared_call_recovery_events"
+            ).fetchone()
+        assert version == 2
+        assert {
+            "integrity_status", "protocol_version", "key_id",
+            "previous_digest", "event_digest", "authenticator",
+        }.issubset(columns)
+        assert event[:6] == (
+            1, "recovery:legacy", 1, "record.created", "{}",
+            "2026-01-01T00:00:00+00:00",
+        )
+        assert event[6:] == ("legacy_unverified", None, None, None, None, None)
+    finally:
+        migrated.close()
+
+    reopened = _store(db_path)
+    try:
+        with sqlite3.connect(db_path) as raw:
+            assert raw.execute("PRAGMA user_version").fetchone()[0] == 2
+            assert raw.execute(
+                "SELECT integrity_status FROM prepared_call_recovery_events "
+                "WHERE record_id = 'recovery:legacy'"
+            ).fetchone()[0] == "legacy_unverified"
+    finally:
+        reopened.close()
+
+
+def test_recovery_fresh_database_uses_v2_event_integrity_schema(tmp_path):
+    db_path = tmp_path / "fresh-v2.db"
+    store = _store(db_path)
+    try:
+        record = _record()
+        store.create(record)
+        with sqlite3.connect(db_path) as raw:
+            assert raw.execute("PRAGMA user_version").fetchone()[0] == 2
+            status = raw.execute(
+                "SELECT integrity_status, protocol_version, key_id, previous_digest, "
+                "event_digest, authenticator FROM prepared_call_recovery_events "
+                "WHERE record_id = ?",
+                (record.record_id,),
+            ).fetchone()
+        # Event signing is a later integration phase; do not mislabel unsigned rows.
+        assert status == ("legacy_unverified", None, None, None, None, None)
+    finally:
+        store.close()
+
+
 def test_recovery_uncommitted_wal_transaction_rolls_back_after_process_termination(tmp_path):
     db_path = tmp_path / "recovery.db"
     store = _store(db_path)
