@@ -2,7 +2,7 @@
 
 ## Status
 
-Design slice for the H010 runtime. This document is intentionally separate from the H010-C read-only implementation. It does not enable tool execution or change runtime policy.
+Implementation staging document for the H010 runtime. H010-D1 now adds a gateway-issued prepared-call boundary and focused contract tests. The H010 runtime itself remains read-only: this PR does not route TaskEnvelope plans into tool execution.
 
 ## Objective
 
@@ -31,18 +31,20 @@ A runtime tool step must carry an explicit `ToolRequest`. It is not safe to infe
 
 H010-D must not create an approval from a model claim or from a fabricated PermissionDecision. The approval request must be based on the exact PermissionRequest and REQUIRE_APPROVAL PermissionDecision produced by the authoritative permission evaluation.
 
-The current H003 `invoke()` combines permission evaluation, approval verification, and adapter invocation in one operation. H010 needs an explicit prepare/authorize boundary so that a pending approval can be created before adapter execution without evaluating policy twice or silently changing the decision binding.
+H003 now exposes `ToolGateway.prepare()` and `ToolGateway.invoke_prepared()`. The former validates arguments and evaluates permission exactly once without calling the adapter; the latter accepts only the exact in-memory object issued by that gateway, revalidates its binding, verifies/consumes the same approval decision, and then crosses the adapter boundary.
 
-The implementation must therefore introduce a narrow H003 preparation contract (or equivalent) that:
+The H010-D1 implementation provides the narrow H003 preparation contract:
 - validates the registered tool and arguments;
 - computes the canonical PermissionRequest and obtains exactly one PermissionDecision;
 - returns a typed prepared-call object bound to that decision;
-- allows H004 to create an approval only for REQUIRE_APPROVAL;
+- allows H004 `ApprovalService.create_request()` to create an approval from the prepared call's exact `permission_request` and `decision` only for REQUIRE_APPROVAL;
 - revalidates the prepared binding at execution time;
 - verifies and consumes the exact approval before invoking the adapter;
-- rejects stale, altered, expired, revoked, consumed, or mismatched approvals.
+- rejects stale, altered, expired, revoked, consumed, or mismatched approvals;
+- expires prepared permission decisions after a bounded 300-second default TTL;
+- bounds pending in-memory prepared calls (default maximum 256) and supports explicit discard.
 
-If the prepared decision cannot be safely persisted/reconstructed across process restart, H010-D must explicitly limit the approval round-trip to an in-process prepared call and defer durable resume. It must not assume that a PermissionDecision can be regenerated with the same decision reference.
+Prepared calls are process-local capabilities held by the issuing ToolGateway instance. They cannot be serialized, restored, or used by another gateway after restart. Durable approval resume is deferred; no decision reference is regenerated.
 
 ## Runtime behavior
 
@@ -80,7 +82,7 @@ The first implementation must not claim exactly-once external effects. If the pr
 
 ## Staging
 
-- H010-D1: H003 prepared-call/decision-continuity contract and focused tests.
+- H010-D1: implemented in this PR: `PreparedToolCall`, `prepare()`, `invoke_prepared()`, explicit discard, bounded TTL/capacity, public exports, and focused tests. The runtime remains read-only.
 - H010-D2: H010 runtime single-step tool orchestration and pending-approval result.
 - H010-D3: approval round-trip, evaluator observations, checkpoint persistence, and uncertainty tests.
 
