@@ -115,3 +115,28 @@ def test_static_local_verifier_registry_rejects_key_identity_mismatch():
 
     with pytest.raises(ValueError, match="exact key identities"):
         StaticLocalPreparedCallVerifierResolver({"kms:recovery:claimed": Verifier()})
+
+
+def test_static_local_verifier_registry_is_immutable_after_construction():
+    from aios_harness.authentication import StaticLocalPreparedCallVerifierResolver
+
+    class Verifier:
+        def __init__(self, key_id: str):
+            self.key_id = key_id
+
+        def verify(self, canonical_payload: bytes, authenticator: bytes) -> bool:
+            return True
+
+    first = Verifier("kms:recovery:v1")
+    second = Verifier("kms:recovery:v2")
+    supplied = {first.key_id: first}
+    resolver = StaticLocalPreparedCallVerifierResolver(supplied)
+
+    supplied[second.key_id] = second
+    supplied[first.key_id] = second
+
+    assert resolver.resolve_local(first.key_id) is first
+    with pytest.raises(KeyError, match="unavailable"):
+        resolver.resolve_local(second.key_id)
+    with pytest.raises(TypeError):
+        resolver._verifiers[second.key_id] = second
