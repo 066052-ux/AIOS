@@ -1108,3 +1108,59 @@ def test_recovery_authenticated_event_chain_same_record_cross_process_race(tmp_p
         ]
     finally:
         reopened.close()
+
+
+@pytest.mark.parametrize(
+    ("mutation", "sql", "parameters"),
+    [
+        (
+            "event_count",
+            "UPDATE prepared_call_recovery_event_id_heads SET event_count = event_count + 1 WHERE record_id = ?",
+            (),
+        ),
+        (
+            "last_event_id",
+            "UPDATE prepared_call_recovery_event_id_heads SET last_event_id = last_event_id + 1 WHERE record_id = ?",
+            (),
+        ),
+        (
+            "identity_digest",
+            "UPDATE prepared_call_recovery_event_id_heads SET identity_digest = ? WHERE record_id = ?",
+            ("0" * 64,),
+        ),
+        (
+            "key_id",
+            "UPDATE prepared_call_recovery_event_id_heads SET key_id = ? WHERE record_id = ?",
+            ("recovery:unknown-key-version",),
+        ),
+        (
+            "authenticator",
+            "UPDATE prepared_call_recovery_event_id_heads SET authenticator = ? WHERE record_id = ?",
+            (b"tampered-authenticator",),
+        ),
+        (
+            "delete",
+            "DELETE FROM prepared_call_recovery_event_id_heads WHERE record_id = ?",
+            (),
+        ),
+    ],
+)
+def test_recovery_event_id_identity_head_tampering_fails_closed(
+    tmp_path, mutation, sql, parameters,
+):
+    db_path = tmp_path / f"event-id-head-{mutation}.db"
+    record = _record()
+    store = _store(db_path)
+    store.create(record)
+    store.close()
+
+    with sqlite3.connect(db_path) as raw:
+        raw.execute(sql, (*parameters, record.record_id))
+        raw.commit()
+
+    reopened = _store(db_path)
+    try:
+        with pytest.raises(RecoveryIntegrityError):
+            reopened.get(record.record_id)
+    finally:
+        reopened.close()
