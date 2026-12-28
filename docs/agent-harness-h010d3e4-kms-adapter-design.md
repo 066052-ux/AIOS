@@ -1,0 +1,183 @@
+# H010-D3 KMS Adapter and Key Lifecycle Design
+
+Status: design only; no KMS provider integration or production key lifecycle is implemented by this document.
+
+Target: AIOS Agent Harness H010-D3 recovery integrity  
+Branch: `feat/aios-agent-harness-h010d3e4-fault-matrix`  
+PR: #170 (Open / Draft / unmerged)
+
+## 1. Objective and scope
+
+Define a safe integration boundary between the recovery store and a host-controlled Key Management Service (KMS) or Hardware Security Module (HSM). The design must preserve the current fail-closed historical-key resolver contract, local SQLite transaction boundaries, and authenticated event-chain semantics.
+
+This document does not select a cloud vendor, create credentials, provision keys, or claim compliance certification. The first implementation target should be a provider-neutral adapter contract plus deterministic fake-KMS tests. A real provider adapter is a separate, explicitly configured integration.
+
+## 2. Current implementation boundary
+
+The current code exposes:
+
+- `PreparedCallRecordProtector`: active signer and verifier with `key_id`, `protect(bytes)`, and `verify(bytes, authenticator)`.
+- `PreparedCallRecordVerifier`: read-only verifier with exact `key_id`.
+- `PreparedCallRecordKeyResolver`: resolves one verifier by persisted key ID.
+- `StaticPreparedCallRecordKeyResolver`: in-process exact-ID resolver used by tests and simple host configuration.
+- `RecoveryKeyUnavailable`: fail-closed integrity error subtype for unknown or unavailable historical keys.
+
+The SQLite store calls protector/verifier operations as part of record, anchor, event, and chain-head persistence/verification. Therefore, directly implementing `protect()` or `verify()` as a network KMS call would risk holding a SQLite transaction or write lock across network I/O. That is not an acceptable integration.
+
+## 3. Non-negotiable invariants
+
+1. No network request, KMS RPC, retry sleep, or remote credential refresh occurs while a SQLite transaction is open or a SQLite write lock is held.
+2. No remote call occurs inside `BEGIN IMMEDIATE`, schema migration transactions, or a callback invoked from those transactions.
+3. The exact immutable key version used for each authenticated object is persisted as `key_id`; key aliases such as `current` or `latest` are not acceptable persisted identities.
+4. Historical verification resolves the exact persisted key version. Unknown, disabled, deleted, or inaccessible historical keys fail closed; never fall back to the active key.
+5. Signing failure means no durable state transition. The caller may retry the signing preparation only when it is known that no external business side effect was invoked.
+6. A signing response lost after remote key service execution is an ambiguous signing operation, not evidence that the database commit happened. Signing is not an external business action and can be repeated with the same canonical payload only if the signature scheme and provider contract make that safe; the resulting signature must still be committed only after local CAS validation.
+7. The external KMS does not participate in a distributed transaction with SQLite. Never claim atomicity between KMS and SQLite.
+8. Key deletion/retirement is prohibited while any retained record, legacy anchor, event, or chain head still requires that key for verification.
+9. Secret key bytes, credentials, raw tool arguments, and idempotency secrets never enter SQLite, logs, traces, metric labels, or exception text.
+10. No automatic replay of a D3 external adapter invocation is introduced by KMS retry logic.
+
+## 4. Preferred cryptographic integration profile
+
+### 4.1 Separate remote signing from local verification
+
+Preferred profile: KMS/HSM holds a non-exportable asymmetric private key; the host receives a signature from KMS and uses a locally cached, authenticated public key for verification.
+
+- Signing: remote KMS operation, performed before opening the SQLite write transaction.
+- Verification: local cryptographic verification using a public key pinned to the exact immutable `key_id`; no KMS network call.
+- Key resolver: returns a read-only local verifier for the exact key version.
+- Public-key cache: keyed by immutable key version, bounded, integrity-protected, and refreshable outside SQLite transactions. Cache refresh failure for a required version fails closed unless a previously authenticated, policy-valid public key is still available.
+- Key metadata: binds provider, tenant/account, key resource, immutable version ID, algorithm, public-key fingerprint, activation time, and retirement state. Do not persist provider credentials.
+
+The exact algorithm and signature encoding must be selected after reviewing supported provider capabilities and the host threat model. Do not silently substitute algorithms or key versions.
+
+### 4.2 HMAC-only KMS limitation
+
+A remote HMAC `Sign` and remote HMAC `Verify` API cannot safely be dropped into the current synchronous protector/verifier protocol without redesign: verification may occur while a database transaction is open. A remote HMAC verifier would violate invariant 1.
+
+HMAC may remain supported through the current local `HMACSHA256RecordProtector` where the host explicitly supplies an in-process secret, or through a future architecture that proves all remote verification is completed outside transactions and revalidates the complete snapshot before commit. That alternative is not part of the initial adapter.
+
+## 5. Required write-path refactor before a remote signer is enabled
+
+The current store performs authentication operations in its persistence flow. Before any network-backed signer is introduced, refactor writes into a prepare / validate / commit sequence:
+
+1. **Read snapshot:** read the record, current chain head, and required metadata without holding a write transaction. Verify using local verifiers.
+2. **Prepare candidate:** deterministically construct the candidate record, event envelope, digest, and next chain-head envelope from the observed snapshot and requested transition.
+3. **Remote sign:** request signatures for the exact canonical byte strings using the active immutable key version. This phase must not hold a SQLite write transaction.
+4. **Local CAS commit:** open `BEGIN IMMEDIATE`; re-read the record, chain head, and required index fields; verify that the observed version and chain-head tuple are unchanged; re-check allowed state transition and expected version; verify locally the prepared signatures; insert/update all rows and commit atomically.
+5. **Conflict handling:** if the snapshot changed, roll back and return the existing conflict outcome. Discard the unused signatures. Do not apply stale prepared bytes to a newer record version.
+6. **Failure handling:** if KMS signing fails or times out, do not mutate durable recovery state. If KMS returned a signature but the response was lost, no SQLite mutation is assumed; a later attempt may prepare a new candidate after re-reading state.
+
+For `create()`, construct and sign the record, creation event, legacy anchor, and chain head before the transaction, then validate uniqueness and insert them in one short local transaction. Duplicate create conflicts discard the unused signatures.
+
+The transaction must perform local cryptographic verification only. A local public-key verifier is therefore a prerequisite for the preferred profile.
+
+## 6. Migration strategy
+
+Schema migration must not make remote KMS calls inside its transaction.
+
+- Existing v5 records retain their historical `key_id` values.
+- A migration that needs to create a new authenticated object must first enumerate and validate a stable migration candidate outside the write transaction.
+- Any required remote signature is prepared outside the transaction.
+- The migration then opens a write transaction, rechecks schema version and all source-row digests/counts/versions, verifies prepared signatures locally, applies the schema/data changes, and updates `PRAGMA user_version` in the same transaction.
+- If the source snapshot changed, abort and rebuild the candidate; do not partially migrate.
+- Never rewrite legacy rows as historically authenticated. Preserve `legacy_unverified` status and the existing explicit migration trust boundary.
+- If the exact historical signing/verification key is unavailable, migration and reads fail closed. Do not mint a new anchor that disguises an unknown old key.
+
+## 7. Key lifecycle contract
+
+### Provisioning
+
+- Host creates or imports a key through its approved KMS/HSM workflow.
+- Host pins the immutable version identifier and expected algorithm/public-key fingerprint.
+- Adapter startup validates key metadata and proves that the signer identity matches the configured immutable version.
+- The adapter must not resolve mutable aliases for persisted writes.
+
+### Rotation A to B
+
+1. Provision B and register B's immutable key ID and local verifier.
+2. Deploy readers that can resolve both A and B.
+3. Confirm every runtime instance can verify A and B before switching writers.
+4. Switch the active signer to B through explicit deployment configuration.
+5. New records and transitions use B; historical A-authenticated material remains unchanged and verifiable with A.
+6. Observe key-resolution failures and inventory all retained A references.
+7. Retire A only after a separately reviewed retention/backup/restore policy proves no retained database, backup, export, or recovery workflow needs A.
+
+Never rotate by changing what an existing key ID means. Never overwrite an old key version in place.
+
+### Revocation and retirement
+
+- A key that is suspected compromised may need immediate write disablement, but historical verification policy must be explicit.
+- Disabling signing does not automatically mean historical verification is impossible; provider policy may permit verify-only operation.
+- If a historical verifier is revoked or unavailable, records depending on it become unavailable for verified use and fail closed.
+- Do not silently re-sign historical events under B. Any re-attestation requires a separately specified migration record that preserves the original key identity and states exactly what was re-attested; it cannot retroactively prove old authenticity.
+- Destruction is the final step and requires retention, backup, disaster-recovery, legal-hold, and rollback review.
+
+## 8. Failure, timeout, and retry policy
+
+- Use bounded connect/read deadlines and bounded retries with jitter only for idempotent KMS metadata/read operations.
+- Do not blindly retry an unknown provider operation outcome. Re-read key metadata and reconcile by immutable key version and request correlation where the provider supports it.
+- A signing timeout is a signing-preparation failure; no recovery record state transition is committed.
+- A local CAS conflict after successful signing discards the unused signature bundle.
+- A KMS outage blocks writes that require the unavailable active signer. Reads may continue only when all required historical verification keys are locally available and authenticated.
+- A missing historical verification key blocks the affected read/transition. No key fallback.
+- Never translate KMS unavailability into `UNKNOWN` for an external adapter call unless the adapter call itself crossed the D3 execution-claim boundary; signing is not adapter execution.
+- Expose bounded error classes and operation categories, not raw provider error bodies or key material.
+
+## 9. Adapter interface requirements
+
+A future provider-neutral adapter should expose distinct capabilities rather than one ambiguous `protect` method:
+
+- `active_signing_key_id()`: immutable active version identity.
+- `sign(key_id, canonical_payload, context)`: signs exact bytes with the requested immutable version; returns a typed signature envelope.
+- `load_verifier(key_id)`: obtains authenticated public verification material outside a SQLite transaction.
+- `verify_local(key_id, canonical_payload, signature)`: performs deterministic local verification without network access.
+- `describe_key(key_id)`: returns bounded, non-secret metadata and lifecycle status.
+
+The signature envelope should carry algorithm ID, immutable key ID, signature bytes, and protocol version. The canonical payload already includes its domain separation and protocol-specific fields. The envelope must not permit algorithm downgrade or key-ID substitution.
+
+The adapter must be injectable. Tests must not require cloud credentials or external network access.
+
+## 10. Required test matrix before enabling a provider adapter
+
+- Exact immutable key ID is persisted for every new record/event/head.
+- Alias or mutable key names are rejected as persisted IDs.
+- A/B rotation: old A records verify with A; new B writes verify with B; mixed chains validate end-to-end.
+- Missing A verifier fails closed even when B is active.
+- A verifier whose returned key ID differs from the requested ID fails closed.
+- KMS signing timeout/failure leaves all SQLite tables and `user_version` unchanged.
+- Remote signer spy asserts no call occurs while `connection.in_transaction` is true.
+- Local verifier spy asserts all verification inside transactions is offline.
+- Two writers prepare signatures from the same snapshot; exactly one CAS commit succeeds and the loser discards its signature bundle.
+- KMS success followed by local SQLite failure leaves no partial record/event/head state.
+- KMS signing success followed by process termination before SQLite commit leaves no committed transition; restart safely re-reads and prepares again.
+- Migration signing failure leaves schema and data unchanged.
+- Migration source changes between preparation and commit cause a clean abort and retry from a new snapshot.
+- Key disablement, verify-only status, revocation, retention, and retirement behavior are tested.
+- No provider secret, canonical payload content beyond allowlisted digests, or raw provider response appears in logs.
+
+## 11. Rollout gates
+
+Gate 0 — design: this document and provider-neutral threat model reviewed.
+
+Gate 1 — local contract: refactor persistence into prepare / local-CAS-commit with a fake signer/verifier; prove zero network-capable calls inside transactions.
+
+Gate 2 — cryptographic adapter: implement one provider adapter using immutable asymmetric key versions and local public-key verification; test offline verification and A/B rotation.
+
+Gate 3 — operational lifecycle: deployment configuration, access controls, key inventory, backup/restore verification, revocation and retirement runbooks, and monitored outage behavior.
+
+Gate 4 — production review: security review, threat model, operational recovery drill, and explicit owner approval. Passing unit tests alone is not production approval.
+
+## 12. Explicit non-goals and guarantees
+
+- No exactly-once external side-effect guarantee.
+- No distributed transaction between KMS and SQLite.
+- No detection of whole-database rollback without an external trusted monotonic anchor.
+- No retroactive authenticity for legacy-unverified events.
+- No automatic key fallback, alias substitution, or silent algorithm migration.
+- No production readiness or regulatory compliance claim.
+- No KMS vendor or cloud account selection in this design.
+
+## 13. Acceptance statement
+
+A KMS adapter is not safe to enable until the recovery store can complete all remote signing before entering SQLite write transactions and perform all in-transaction verification locally. Historical key IDs must remain immutable and resolvable. Any missing key, failed signature, stale snapshot, or unavailable provider must fail closed without creating partial recovery state.
