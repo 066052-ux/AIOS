@@ -394,6 +394,7 @@ class ToolGateway:
         permission_evaluator: PermissionEvaluator,
         *,
         approval_verifier: ApprovalVerifier | None = None,
+        max_prepared_calls: int = 1024,
     ) -> None:
         if not isinstance(registry, ToolRegistry):
             raise ValueError("registry must be a ToolRegistry")
@@ -401,6 +402,9 @@ class ToolGateway:
             raise ValueError("permission_evaluator must implement evaluate")
         if approval_verifier is not None and not callable(getattr(approval_verifier, "verify", None)):
             raise ValueError("approval_verifier must implement verify")
+        if isinstance(max_prepared_calls, bool) or not isinstance(max_prepared_calls, int) or max_prepared_calls < 1:
+            raise ValueError("max_prepared_calls must be a positive integer")
+        self._max_prepared_calls = max_prepared_calls
         self._registry = registry
         self._permission_evaluator = permission_evaluator
         self._approval_verifier = approval_verifier
@@ -464,6 +468,8 @@ class ToolGateway:
         prepared_ref = f"prepared:{uuid.uuid4().hex}"
         state = _PreparedState(snapshot, spec, adapter, permission_request, decision)
         with self._prepared_lock:
+            if len(self._prepared) >= self._max_prepared_calls:
+                raise GatewayError("prepared tool call capacity reached; execution blocked")
             self._prepared[prepared_ref] = state
         return PreparedToolCall(
             prepared_call_ref=prepared_ref,
@@ -519,9 +525,14 @@ class ToolGateway:
     def invoke(self, request: ToolRequest) -> GatewayResult:
         """Backward-compatible prepare-and-execute convenience path."""
         prepared = self.prepare(request)
-        return self.invoke_prepared(
-            prepared.prepared_call_ref, approval_ref=request.approval_ref
-        )
+        try:
+            return self.invoke_prepared(
+                prepared.prepared_call_ref, approval_ref=request.approval_ref
+            )
+        except GatewayError:
+            with self._prepared_lock:
+                self._prepared.pop(prepared.prepared_call_ref, None)
+            raise
 
     @staticmethod
     def _invoke_adapter(call: ToolCall, adapter: ToolAdapter, spec: ToolSpec) -> GatewayResult:
