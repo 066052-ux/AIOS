@@ -744,17 +744,17 @@ def test_recovery_store_independent_records_transition_concurrently_without_cros
     recovery_a.create(independent)
     barrier = Barrier(2)
 
-    def abort(store, record_id):
+    def abort(store, record_id, expected_version):
         barrier.wait(timeout=5)
         return store.transition(
-            record_id, expected_version=1,
+            record_id, expected_version=expected_version,
             new_state=PreparedCallState.ABORTED,
             reason_code="independent_concurrent_abort",
         )
 
     with ThreadPoolExecutor(max_workers=2) as pool:
-        first = pool.submit(abort, recovery_a, original.record_id)
-        second = pool.submit(abort, recovery_b, independent.record_id)
+        first = pool.submit(abort, recovery_a, original.record_id, original.version)
+        second = pool.submit(abort, recovery_b, independent.record_id, independent.version)
         outcomes = (first.result(timeout=10), second.result(timeout=10))
 
     assert all(item.state is PreparedCallState.ABORTED for item in outcomes)
