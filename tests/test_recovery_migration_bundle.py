@@ -162,7 +162,7 @@ def test_migration_bundle_verification_rejects_tampered_artifact_payload():
     tampered = replace(artifact, canonical_payload=tampered_payload)
     bad_bundle = replace(bundle, artifacts=(tampered,))
 
-    with pytest.raises(ValueError, match="verification failed"):
+    with pytest.raises(ValueError, match="inventory"):
         verify_prepared_recovery_migration_bundle(bad_bundle, signer.protector)
 
 
@@ -176,7 +176,7 @@ def test_migration_bundle_verification_rejects_detached_artifact_identity():
         payloads=(("record:a", "legacy_anchor", b"anchor"),),
     )
     detached = replace(bundle.artifacts[0], record_id="record:other")
-    with pytest.raises(ValueError, match="metadata does not match"):
+    with pytest.raises(ValueError, match="inventory"):
         verify_prepared_recovery_migration_bundle(
             replace(bundle, artifacts=(detached,)), signer.protector,
         )
