@@ -359,3 +359,15 @@ Remote transition now has a regression matrix for a record created under key A a
 - The store's ordinary read path still requires its configured historical key resolver to retain old verification material. The local resolver used by remote transition is not a replacement for durable historical key-retention policy.
 
 This test coverage validates key identity continuity and fail-closed behavior at the application boundary. It does not implement key revocation policy, KMS key deletion recovery, cross-database key migration, or automated retirement of old public verification material.
+
+
+### 18.9 Fail-closed schema migration boundary for remote-signing mode
+
+The schema v2–v7 migration routines still perform their own local-protector operations and may resolve historical verifiers while holding SQLite migration transactions. They have not been refactored into a prepare/verify/CAS migration protocol. Therefore the remote-signing constructor now refuses to open a populated database whose schema version is below v7.
+
+- An empty database may still initialize to v7 because no historical record or event authentication is needed during migration.
+- A populated v1–v6 database must first be upgraded through the dedicated local migration workflow, then reopened in remote-signing mode.
+- The guard executes before schema DDL or migration mutation and leaves the populated legacy database unchanged.
+- A regression test verifies that no remote signature is requested, the schema version remains v6, and existing records remain present after rejection.
+
+This is an intentional safety barrier, not a completed remote-KMS migration implementation. A future migration adapter must pre-resolve every historical verifier and prepare every required authenticator outside the migration transaction, then revalidate a complete migration snapshot and commit only local verification plus CAS-bound writes. Until that work is complete, do not describe schema migration as KMS-safe.
