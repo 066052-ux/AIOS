@@ -86,7 +86,7 @@ class RestartRecoveryReconciler:
     ) -> None:
         for obj, methods, label in (
             (recovery_store, ("get", "transition"), "recovery_store"),
-            (approval_service, ("get",), "approval_service"),
+            (approval_service, ("get", "expire_if_due"), "approval_service"),
             (checkpoint_store, ("load", "save"), "checkpoint_store"),
         ):
             if any(not callable(getattr(obj, method, None)) for method in methods):
@@ -125,6 +125,8 @@ class RestartRecoveryReconciler:
 
         try:
             approval = self.approval_service.get(record.approval_ref) if record.approval_ref else None
+            if approval is not None:
+                approval = self.approval_service.expire_if_due(record.approval_ref)
         except ApprovalNotFound:
             approval = None
 
@@ -198,6 +200,12 @@ class RestartRecoveryReconciler:
             record = self.recovery_store.transition(
                 record.record_id, expected_version=record.version,
                 new_state=target, reason_code=f"h004_{approval.status.value}",
+            )
+
+        if record.state is PreparedCallState.APPROVED and approval.status is ApprovalStatus.EXPIRED:
+            record = self.recovery_store.transition(
+                record.record_id, expected_version=record.version,
+                new_state=PreparedCallState.EXPIRED, reason_code="h004_expired",
             )
 
         if record.state is PreparedCallState.APPROVED:
