@@ -1174,3 +1174,44 @@ def test_recovery_event_id_identity_head_tampering_fails_closed(
                 )
     finally:
         reopened.close()
+
+
+def test_recovery_v5_to_v6_migration_rejects_preexisting_cross_record_event_id_swap(tmp_path):
+    db_path = tmp_path / "v5-cross-record-event-id-tamper.db"
+    store = _store(db_path)
+    first = _record()
+    second = replace(first, record_id="recovery:integrity:second")
+    try:
+        store.create(first)
+        store.create(second)
+    finally:
+        store.close()
+
+    with sqlite3.connect(db_path) as raw:
+        first_id = raw.execute(
+            "SELECT event_id FROM prepared_call_recovery_events WHERE record_id = ?",
+            (first.record_id,),
+        ).fetchone()[0]
+        second_id = raw.execute(
+            "SELECT event_id FROM prepared_call_recovery_events WHERE record_id = ?",
+            (second.record_id,),
+        ).fetchone()[0]
+        # Move the first row out of the way before swapping globally unique IDs.
+        raw.execute(
+            "UPDATE prepared_call_recovery_events SET event_id = 1000000 WHERE record_id = ?",
+            (first.record_id,),
+        )
+        raw.execute(
+            "UPDATE prepared_call_recovery_events SET event_id = ? WHERE record_id = ?",
+            (first_id, second.record_id),
+        )
+        raw.execute(
+            "UPDATE prepared_call_recovery_events SET event_id = ? WHERE record_id = ?",
+            (second_id, first.record_id),
+        )
+        raw.execute("DROP TABLE prepared_call_recovery_event_id_heads")
+        raw.execute("PRAGMA user_version = 5")
+        raw.commit()
+
+    with pytest.raises(RecoveryIntegrityError):
+        _store(db_path)
