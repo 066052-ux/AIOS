@@ -747,3 +747,152 @@ def verify_complete_recovery_migration_bundle_for_snapshot(
         actual[identity] = payload
     if actual != expected:
         raise ValueError("migration artifact inventory is incomplete or differs from snapshot")
+
+
+@dataclass(frozen=True, slots=True)
+class RecoveryMigrationStep:
+    """One explicit, adjacent schema-version transition in a migration plan."""
+
+    source_schema_version: int
+    target_schema_version: int
+    step_id: str
+    required_invariants: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        if (
+            isinstance(self.source_schema_version, bool)
+            or not isinstance(self.source_schema_version, int)
+            or self.source_schema_version < 1
+        ):
+            raise ValueError("migration step source version must be >= 1")
+        if (
+            isinstance(self.target_schema_version, bool)
+            or not isinstance(self.target_schema_version, int)
+            or self.target_schema_version != self.source_schema_version + 1
+        ):
+            raise ValueError("migration steps must advance exactly one schema version")
+        if not isinstance(self.step_id, str) or not self.step_id.strip():
+            raise ValueError("migration step_id must be non-empty")
+        if (
+            not isinstance(self.required_invariants, tuple)
+            or not self.required_invariants
+            or any(not isinstance(item, str) or not item.strip()
+                   for item in self.required_invariants)
+        ):
+            raise ValueError("migration step invariants must be a non-empty tuple")
+
+
+@dataclass(frozen=True, slots=True)
+class RecoveryMigrationPlan:
+    """Deterministic, reviewable plan; it does not execute SQLite migrations."""
+
+    database_id: str
+    snapshot_digest: bytes
+    source_schema_version: int
+    target_schema_version: int
+    migration_id: str
+    steps: tuple[RecoveryMigrationStep, ...]
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.database_id, str) or not self.database_id.strip():
+            raise ValueError("migration plan database_id must be non-empty")
+        if not isinstance(self.snapshot_digest, bytes) or len(self.snapshot_digest) != 32:
+            raise ValueError("migration plan snapshot_digest must be exactly 32 bytes")
+        if (
+            isinstance(self.source_schema_version, bool)
+            or not isinstance(self.source_schema_version, int)
+            or self.source_schema_version < 1
+        ):
+            raise ValueError("migration plan source version must be >= 1")
+        if (
+            isinstance(self.target_schema_version, bool)
+            or not isinstance(self.target_schema_version, int)
+            or self.target_schema_version > 7
+            or self.target_schema_version <= self.source_schema_version
+        ):
+            raise ValueError("migration plan target must be between source + 1 and schema v7")
+        if self.migration_id != _migration_identity(
+            self.database_id, self.source_schema_version,
+            self.target_schema_version, self.snapshot_digest,
+        ):
+            raise ValueError("migration plan identity does not match its snapshot")
+        if not isinstance(self.steps, tuple) or len(self.steps) != (
+            self.target_schema_version - self.source_schema_version
+        ):
+            raise ValueError("migration plan must contain every adjacent schema transition")
+        expected_source = self.source_schema_version
+        for step in self.steps:
+            if not isinstance(step, RecoveryMigrationStep):
+                raise ValueError("migration plan contains an invalid step")
+            if step.source_schema_version != expected_source:
+                raise ValueError("migration plan steps are not contiguous")
+            expected_source = step.target_schema_version
+        if expected_source != self.target_schema_version:
+            raise ValueError("migration plan does not reach its target version")
+
+
+_RECOVERY_SCHEMA_TRANSITIONS = {
+    1: (
+        "schema-v2-authentication-metadata",
+        ("preserve_existing_record_identity", "preserve_legacy_event_bytes"),
+    ),
+    2: (
+        "schema-v3-legacy-prefix-anchors",
+        ("legacy_events_remain_legacy_unverified", "anchor_and_schema_version_commit_atomically"),
+    ),
+    3: (
+        "schema-v4-authenticated-event-chain",
+        ("verify_legacy_anchor_before_chain_initialization", "chain_head_matches_event_history"),
+    ),
+    4: (
+        "schema-v5-key-identity-and-resolution",
+        ("every_authenticated_record_names_key_id", "missing_historical_key_fails_closed"),
+    ),
+    5: (
+        "schema-v6-event-identity-head",
+        ("event_id_is_bound_to_event_identity", "identity_head_matches_complete_event_inventory"),
+    ),
+    6: (
+        "schema-v7-monotonic-event-id-allocator",
+        ("allocator_high_water_covers_historical_event_ids", "reserved_event_ids_are_never_reused"),
+    ),
+}
+
+
+def build_recovery_migration_plan(
+    snapshot: RecoveryMigrationSnapshot,
+    *,
+    target_schema_version: int,
+) -> RecoveryMigrationPlan:
+    """Build the supported v1-v7 adjacent migration plan from a captured snapshot."""
+    if not isinstance(snapshot, RecoveryMigrationSnapshot):
+        raise TypeError("snapshot must be a RecoveryMigrationSnapshot")
+    if (
+        isinstance(target_schema_version, bool)
+        or not isinstance(target_schema_version, int)
+        or target_schema_version > 7
+        or target_schema_version <= snapshot.schema_version
+    ):
+        raise ValueError("target schema version must exceed source and be <= 7")
+    if snapshot.schema_version not in range(1, 7):
+        raise ValueError("source schema version must be between 1 and 6")
+    steps = tuple(
+        RecoveryMigrationStep(
+            source_schema_version=version,
+            target_schema_version=version + 1,
+            step_id=_RECOVERY_SCHEMA_TRANSITIONS[version][0],
+            required_invariants=_RECOVERY_SCHEMA_TRANSITIONS[version][1],
+        )
+        for version in range(snapshot.schema_version, target_schema_version)
+    )
+    return RecoveryMigrationPlan(
+        database_id=snapshot.database_id,
+        snapshot_digest=snapshot.digest,
+        source_schema_version=snapshot.schema_version,
+        target_schema_version=target_schema_version,
+        migration_id=_migration_identity(
+            snapshot.database_id, snapshot.schema_version,
+            target_schema_version, snapshot.digest,
+        ),
+        steps=steps,
+    )
