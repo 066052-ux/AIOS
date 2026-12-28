@@ -1871,7 +1871,7 @@ def _snapshot_v3_v4_chain_head_expectations(
             or record.get("record_version") != last_version
             or decoded.version != last_version
         ):
-            raise ValueError("recovery record version does not match authenticated event history")
+            raise ValueError("record index version does not match legacy anchor or authenticated event history")
 
         if snapshot.schema_version == 4:
             head = heads_by_id[record_id]
