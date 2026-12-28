@@ -1016,6 +1016,29 @@ def prepare_recovery_migration(
     return PreparedRecoveryMigration(snapshot=snapshot, plan=plan, bundle=bundle)
 
 
+def verified_recovery_migration_payloads(
+    prepared: PreparedRecoveryMigration,
+    verifier: LocalPreparedCallVerifier,
+) -> tuple[tuple[str, str, bytes], ...]:
+    """Return the exact signed payload inventory only after full local verification.
+
+    The returned tuple is deterministic and immutable. It is an input bridge
+    for a future transaction coordinator; it does not itself apply SQLite DDL.
+    """
+    verify_prepared_recovery_migration(prepared, verifier)
+    payloads: list[tuple[str, str, bytes]] = []
+    for artifact in prepared.bundle.artifacts:
+        try:
+            envelope = json.loads(
+                artifact.canonical_payload[len(_MIGRATION_ARTIFACT_DOMAIN):]
+            )
+            payload = bytes.fromhex(envelope["payload_hex"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError("verified migration artifact payload is malformed") from exc
+        payloads.append((artifact.record_id, artifact.purpose, payload))
+    return tuple(sorted(payloads, key=lambda item: (item[0], item[1])))
+
+
 def verify_prepared_recovery_migration(
     prepared: PreparedRecoveryMigration,
     verifier: LocalPreparedCallVerifier,
