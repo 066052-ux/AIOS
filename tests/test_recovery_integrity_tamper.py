@@ -36,6 +36,7 @@ from aios_harness.recovery import (
     _verify_audit_event_authenticator,
     _verify_event_chain_head_authenticator,
     _apply_recovery_schema_v3,
+    _apply_recovery_schema_v4,
     _apply_recovery_schema_v5,
     SQLitePreparedCallRecoveryStore,
 )
@@ -1319,6 +1320,46 @@ def test_recovery_v6_migration_signs_outside_write_transaction_and_rejects_stale
             "SELECT 1 FROM sqlite_master WHERE type = 'table' "
             "AND name = 'prepared_call_recovery_event_id_heads'"
         ).fetchone() is None
+
+
+def test_recovery_v4_apply_primitive_preserves_caller_transaction_and_rolls_back():
+    connection = sqlite3.connect(":memory:")
+    connection.row_factory = sqlite3.Row
+    connection.execute(
+        "CREATE TABLE prepared_call_recovery (record_id TEXT PRIMARY KEY)"
+    )
+    connection.execute(
+        "INSERT INTO prepared_call_recovery (record_id) VALUES (?)",
+        ("record:v4-primitive",),
+    )
+    connection.commit()
+
+    connection.execute("BEGIN IMMEDIATE")
+    _apply_recovery_schema_v4(
+        connection,
+        ((
+            "record:v4-primitive", 3, 3, "chain-digest",
+            "key:historical", b"signature",
+        ),),
+    )
+
+    assert connection.in_transaction
+    assert connection.execute("PRAGMA user_version").fetchone()[0] == 4
+    head = connection.execute(
+        "SELECT chain_digest, key_id FROM prepared_call_recovery_event_chain_heads "
+        "WHERE record_id = ?",
+        ("record:v4-primitive",),
+    ).fetchone()
+    assert head["chain_digest"] == "chain-digest"
+    assert head["key_id"] == "key:historical"
+
+    connection.execute("ROLLBACK")
+    assert connection.execute("PRAGMA user_version").fetchone()[0] == 0
+    assert connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+        "AND name = 'prepared_call_recovery_event_chain_heads'"
+    ).fetchone() is None
+    connection.close()
 
 
 def test_recovery_v3_apply_primitive_preserves_caller_transaction_and_rolls_back():
