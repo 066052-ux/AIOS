@@ -6,8 +6,6 @@ invoked. Execution composition is introduced in the subsequent H010-C slice.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
-
 from .context import ContextRequest
 from .contracts import Plan, SideEffectClass, TaskClass, TaskEnvelope
 from .kernel import ExecutionBudget, ExecutionCheckpoint
@@ -122,6 +120,8 @@ class AgentHarnessRuntime:
             actual = (context.task_id, context.plan_id, context.plan_version, context.actor_ref, context.scope)
             if actual != expected:
                 raise RuntimeIdentityError("ContextRequest identity does not match task and plan")
+            if context.step_id not in {step.step_id for step in plan.steps}:
+                raise RuntimeIdentityError("ContextRequest step_id is not present in the plan")
 
         if request.model_request is not None:
             model = request.model_request
@@ -151,6 +151,8 @@ class AgentHarnessRuntime:
                 raise RuntimeIdentityError("checkpoint identity does not match this run request")
             if checkpoint.plan != plan:
                 raise RuntimeIdentityError("checkpoint plan payload differs from the supplied plan")
+            if checkpoint.run.state.value != "PAUSED":
+                raise RuntimePolicyError("only a PAUSED checkpoint can enter the resume path")
             if checkpoint.budget != request.budget:
                 raise RuntimePolicyError("resume cannot replace the persisted execution budget")
 
