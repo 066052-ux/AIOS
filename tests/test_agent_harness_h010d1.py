@@ -4,7 +4,7 @@ from aios_harness.contracts import SideEffectClass, ToolOutcome
 from aios_harness.gateway import (
     AdapterResult, ApprovalRequired, PermissionDecision, PermissionDenied,
     PermissionEffect, PermissionDecisionInvalid, PermissionUnavailable,
-    ToolGateway, ToolRegistry, ToolRequest, ToolSpec,
+    ToolGateway, ToolNotFound, ToolRegistry, ToolRequest, ToolSpec,
 )
 
 SCHEMA = {
@@ -179,8 +179,7 @@ def test_restore_prepared_rejects_changed_arguments_and_authorizer_denial():
         gateway.restore_prepared(
             changed, original.permission_decision, recovery_record_id="recovery:1",
         )
-    denied = RestoreAuthorizer(valid=False)
-    gateway._prepared_call_restore_authorizer = denied
+    authorizer.valid = False
     with pytest.raises(PermissionDecisionInvalid):
         gateway.restore_prepared(
             request, original.permission_decision, recovery_record_id="recovery:1",
@@ -200,7 +199,7 @@ def test_restore_prepared_requires_approval_decision_and_registered_version():
         gateway.restore_prepared(
             request, allowed.permission_decision, recovery_record_id="recovery:1",
         )
-    with pytest.raises(Exception):
+    with pytest.raises(ToolNotFound):
         gateway.restore_prepared(
             make_request(tool_version="v2"), allowed.permission_decision,
             recovery_record_id="recovery:1",
