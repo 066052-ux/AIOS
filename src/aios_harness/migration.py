@@ -850,6 +850,15 @@ class RecoveryMigrationPlan:
             expected_source = step.target_schema_version
         if expected_source != self.target_schema_version:
             raise ValueError("migration plan does not reach its target version")
+        for step in self.steps:
+            expected_step_id, expected_invariants = _RECOVERY_SCHEMA_TRANSITIONS[
+                step.source_schema_version
+            ]
+            if (
+                step.step_id != expected_step_id
+                or step.required_invariants != expected_invariants
+            ):
+                raise ValueError("migration plan step does not match the canonical transition contract")
 
 
 _RECOVERY_SCHEMA_TRANSITIONS = {
