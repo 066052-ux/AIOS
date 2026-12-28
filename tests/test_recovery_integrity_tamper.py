@@ -18,11 +18,14 @@ from aios_harness.recovery import (
     RecoveryProtectionError,
     _audit_event_authenticator,
     _audit_event_digest,
+    _canonical_event_chain_head,
+    _event_chain_head_authenticator,
     _canonical,
     _canonical_event_envelope,
     _legacy_anchor_payload,
     _legacy_prefix_digest,
     _verify_audit_event_authenticator,
+    _verify_event_chain_head_authenticator,
     SQLitePreparedCallRecoveryStore,
 )
 
