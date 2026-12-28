@@ -709,7 +709,7 @@ def test_recovery_transition_persists_authenticated_event_and_advances_chain_hea
         store.close()
 
 
-@pytest.mark.parametrize("tamper", ["payload", "digest", "authenticator", "delete"])
+@pytest.mark.parametrize("tamper", ["payload", "digest", "authenticator", "previous_digest", "key_id", "delete"])
 def test_recovery_authenticated_transition_event_tampering_fails_closed(tmp_path, tamper):
     db_path = tmp_path / f"authenticated-event-{tamper}.db"
     store = _store(db_path)
@@ -741,6 +741,18 @@ def test_recovery_authenticated_transition_event_tampering_fails_closed(tmp_path
                 "UPDATE prepared_call_recovery_events SET authenticator = ? "
                 "WHERE record_id = ? AND record_version = 2",
                 (b"tampered", record.record_id),
+            )
+        elif tamper == "previous_digest":
+            raw.execute(
+                "UPDATE prepared_call_recovery_events SET previous_digest = ? "
+                "WHERE record_id = ? AND record_version = 2",
+                ("0" * 64, record.record_id),
+            )
+        elif tamper == "key_id":
+            raw.execute(
+                "UPDATE prepared_call_recovery_events SET key_id = ? "
+                "WHERE record_id = ? AND record_version = 2",
+                ("rotated-without-authorization", record.record_id),
             )
         else:
             raw.execute(
@@ -782,3 +794,67 @@ def test_recovery_chain_head_update_failure_rolls_back_record_and_event(tmp_path
         assert store.list_events(record.record_id) == before_events
     finally:
         store.close()
+
+
+def _create_two_transition_chain(store, record):
+    store.create(record)
+    awaiting = store.transition(
+        record.record_id, expected_version=1,
+        new_state=PreparedCallState.AWAITING_APPROVAL,
+        reason_code="chain-order-setup", approval_ref="approval:chain-test",
+    )
+    return store.transition(
+        record.record_id, expected_version=awaiting.version,
+        new_state=PreparedCallState.APPROVED,
+        reason_code="chain-order-setup-approved",
+    )
+
+
+@pytest.mark.parametrize("tamper", ["delete_interior", "reorder"])
+def test_recovery_authenticated_chain_internal_history_tampering_fails_closed(tmp_path, tamper):
+    db_path = tmp_path / f"authenticated-chain-{tamper}.db"
+    store = _store(db_path)
+    record = _record()
+    final_record = _create_two_transition_chain(store, record)
+    assert final_record.version == 3
+    store.close()
+
+    with sqlite3.connect(db_path) as raw:
+        raw.execute("DROP TRIGGER prepared_call_recovery_events_no_update")
+        raw.execute("DROP TRIGGER prepared_call_recovery_events_no_delete")
+        rows = raw.execute(
+            "SELECT event_id, record_version FROM prepared_call_recovery_events "
+            "WHERE record_id = ? ORDER BY record_version",
+            (record.record_id,),
+        ).fetchall()
+        assert len(rows) == 3
+        if tamper == "delete_interior":
+            raw.execute(
+                "DELETE FROM prepared_call_recovery_events "
+                "WHERE record_id = ? AND record_version = 2",
+                (record.record_id,),
+            )
+        else:
+            first_id, second_id = rows[1][0], rows[2][0]
+            temporary_id = max(row[0] for row in rows) + 1000
+            raw.execute(
+                "UPDATE prepared_call_recovery_events SET event_id = ? "
+                "WHERE event_id = ?", (temporary_id, first_id),
+            )
+            raw.execute(
+                "UPDATE prepared_call_recovery_events SET event_id = ? "
+                "WHERE event_id = ?", (first_id, second_id),
+            )
+            raw.execute(
+                "UPDATE prepared_call_recovery_events SET event_id = ? "
+                "WHERE event_id = ?", (second_id, temporary_id),
+            )
+
+    reopened = _store(db_path)
+    try:
+        with pytest.raises(RecoveryIntegrityError):
+            reopened.get(record.record_id)
+        with pytest.raises(RecoveryIntegrityError):
+            reopened.list_events(record.record_id)
+    finally:
+        reopened.close()
