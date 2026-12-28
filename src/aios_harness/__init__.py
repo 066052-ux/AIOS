@@ -126,6 +126,8 @@ __all__ = [
     "PreparedCallRecoveryRecord", "PreparedCallState", "RecoveryIntegrityError",
     "RecoveryProtectionError", "RecoveryRecordNotFound", "RecoveryStoreError",
     "RecoveryTransitionError", "RecoveryVersionConflict", "SQLitePreparedCallRecoveryStore",
+    "RestartBindingError", "RestartReconciliationError", "RestartRecoveryClass",
+    "RestartRecoveryReconciler", "RestartRecoveryResult",
 ]
 
 from .tool_runtime import (
