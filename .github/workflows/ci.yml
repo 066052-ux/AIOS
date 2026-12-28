@@ -89,6 +89,7 @@ on:
       - feat/aios-agent-harness-h010-runtime-orchestrator-v1
       - feat/aios-agent-harness-h010d1-tool-prepare
       - feat/aios-agent-harness-h010d2-runtime-approval-orchestration
+      - feat/aios-agent-harness-h010d3-durable-recovery-design
   pull_request:
     branches:
       - perf/kee-m052-f7e-d-index-replay-retention-v1
@@ -157,6 +158,7 @@ on:
       - feat/aios-agent-harness-h010-runtime-orchestrator-v1
       - feat/aios-agent-harness-h010d1-tool-prepare
       - feat/aios-agent-harness-h010d2-runtime-approval-orchestration
+      - feat/aios-agent-harness-h010d3-durable-recovery-design
 
 jobs:
   test:
