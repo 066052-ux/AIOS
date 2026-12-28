@@ -123,3 +123,50 @@ class StaticLocalPreparedCallVerifierResolver:
         if verifier.key_id != key_id:
             raise KeyError("local verifier key identity mismatch")
         return verifier
+
+def prepare_authentication_bundle(
+    *,
+    record_id: str,
+    expected_version: int | None,
+    reserved_event_id: int,
+    key_id: str,
+    signer: RemotePreparedCallSigner,
+    payloads: tuple[tuple[str, bytes], ...],
+) -> PreparedAuthenticationBundle:
+    """Sign a complete artifact set before entering a persistence transaction.
+
+    The caller is responsible for invoking this function outside any SQLite
+    transaction or write lock. Payload order is preserved and purposes must be
+    unique. A signing failure aborts preparation; no partial bundle is returned.
+    """
+    if not callable(getattr(signer, "sign", None)):
+        raise TypeError("signer must implement sign(key_id, canonical_payload)")
+    if not isinstance(payloads, tuple) or not payloads:
+        raise ValueError("payloads must be a non-empty tuple")
+    artifacts: list[PreparedAuthenticationArtifact] = []
+    seen: set[str] = set()
+    for item in payloads:
+        if not isinstance(item, tuple) or len(item) != 2:
+            raise ValueError("each payload entry must be a (purpose, canonical_payload) tuple")
+        purpose, canonical_payload = item
+        if not isinstance(purpose, str) or not purpose.strip() or purpose in seen:
+            raise ValueError("payload purposes must be non-empty and unique")
+        if not isinstance(canonical_payload, bytes) or not canonical_payload:
+            raise ValueError("canonical payloads must be non-empty bytes")
+        authenticator = signer.sign(key_id, canonical_payload)
+        if not isinstance(authenticator, bytes) or not authenticator:
+            raise ValueError(f"signer returned an invalid authenticator for {purpose}")
+        artifacts.append(PreparedAuthenticationArtifact(
+            purpose=purpose,
+            key_id=key_id,
+            canonical_payload=canonical_payload,
+            authenticator=authenticator,
+        ))
+        seen.add(purpose)
+    return PreparedAuthenticationBundle(
+        record_id=record_id,
+        expected_version=expected_version,
+        reserved_event_id=reserved_event_id,
+        key_id=key_id,
+        artifacts=tuple(artifacts),
+    )
