@@ -2173,3 +2173,32 @@ def test_atomic_v6_to_v7_rejects_event_autoincrement_sequence_truncation(tmp_pat
         ).fetchone() is None
     finally:
         connection.close()
+
+
+def test_recovery_v6_to_v7_migration_rejects_autoincrement_sequence_ahead_of_history(tmp_path):
+    db_path = tmp_path / "event-id-allocator-sequence-tamper.db"
+    store = _store(db_path)
+    store.create(_record())
+    store.close()
+
+    with sqlite3.connect(db_path) as raw:
+        raw.execute("DROP TABLE prepared_call_recovery_event_id_allocator")
+        raw.execute("PRAGMA user_version = 6")
+        raw.execute(
+            "UPDATE sqlite_sequence SET seq = seq + 1 "
+            "WHERE name = 'prepared_call_recovery_events'"
+        )
+        raw.commit()
+
+    with pytest.raises(
+        RecoveryIntegrityError,
+        match="AUTOINCREMENT sequence does not match visible history",
+    ):
+        _store(db_path)
+
+    with sqlite3.connect(db_path) as raw:
+        assert raw.execute("PRAGMA user_version").fetchone()[0] == 6
+        assert raw.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' "
+            "AND name='prepared_call_recovery_event_id_allocator'"
+        ).fetchone() is None
