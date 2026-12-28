@@ -929,3 +929,25 @@ def test_recovery_creation_event_is_authenticated_and_tampering_fails_closed(tmp
             reopened.list_events(record.record_id)
     finally:
         reopened.close()
+
+
+def test_recovery_list_events_authenticates_parent_record_index(tmp_path):
+    db_path = tmp_path / "authenticated-parent-index.db"
+    store = _store(db_path)
+    record = _record()
+    store.create(record)
+    store.close()
+
+    with sqlite3.connect(db_path) as raw:
+        raw.execute("DROP TRIGGER prepared_call_recovery_no_update")
+        raw.execute(
+            "UPDATE prepared_call_recovery SET record_version = 99 WHERE record_id = ?",
+            (record.record_id,),
+        )
+
+    reopened = _store(db_path)
+    try:
+        with pytest.raises(RecoveryIntegrityError):
+            reopened.list_events(record.record_id)
+    finally:
+        reopened.close()
