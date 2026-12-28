@@ -723,6 +723,47 @@ def test_recovery_store_concurrent_cas_allows_only_one_transition(tmp_path):
     assert len(recovery_a.list_events(record.record_id)) == 3
 
 
+def test_recovery_store_independent_records_transition_concurrently_without_cross_conflict(tmp_path):
+    case = make_case(tmp_path)
+    recovery_a = case[4]
+    recovery_b = SQLitePreparedCallRecoveryStore(
+        str(tmp_path / "recovery.db"),
+        protector=HMACSHA256RecordProtector(b"e" * 32),
+    )
+    original = recovery_a.get(case[7].recovery_record_id)
+    independent = replace(
+        original,
+        record_id="recovery:independent",
+        run_id="run:independent",
+        task_id="task:independent",
+        plan_id="plan:independent",
+        step_id="step:independent",
+        approval_ref=None,
+    )
+    recovery_a.create(independent)
+    barrier = Barrier(2)
+
+    def abort(store, record_id):
+        barrier.wait(timeout=5)
+        return store.transition(
+            record_id, expected_version=1,
+            new_state=PreparedCallState.ABORTED,
+            reason_code="independent_concurrent_abort",
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(abort, recovery_a, original.record_id)
+        second = pool.submit(abort, recovery_b, independent.record_id)
+        outcomes = (first.result(timeout=10), second.result(timeout=10))
+
+    assert all(item.state is PreparedCallState.ABORTED for item in outcomes)
+    assert recovery_a.get(original.record_id).version == 2
+    assert recovery_b.get(independent.record_id).version == 2
+    assert len(recovery_a.list_events(original.record_id)) == 2
+    assert len(recovery_b.list_events(independent.record_id)) == 2
+    recovery_b.close()
+
+
 def test_checkpoint_store_failure_does_not_replay_and_can_be_reconciled(tmp_path):
     case = make_case(tmp_path)
     _, approval, adapter, _, recovery, checkpoints, request, pending, record, reconciler = case
