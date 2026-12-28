@@ -1018,6 +1018,56 @@ def test_e4_two_independent_runtime_instances_race_claim_once(tmp_path):
     assert checkpoints_b.load(request.run_id).run.state is RunState.SUCCEEDED
 
 
+def test_e4_d3_claim_write_failure_discards_restored_h003_without_invoking_adapter(tmp_path, monkeypatch):
+    case = make_case(tmp_path)
+    runtime, approval, adapter, _, recovery, checkpoints, request, pending, record, _ = case
+    approval.approve(pending.approval_ref, approver_ref="approver:1")
+    original_transition = recovery.transition
+    original_restore = runtime.tool_gateway.restore_prepared
+    original_discard = runtime.tool_gateway.discard_prepared
+    restored_refs = []
+    discarded = []
+
+    def capture_restore(*args, **kwargs):
+        prepared = original_restore(*args, **kwargs)
+        restored_refs.append(prepared.prepared_call_ref)
+        return prepared
+
+    def capture_discard(prepared_ref):
+        result = original_discard(prepared_ref)
+        discarded.append((prepared_ref, result))
+        return result
+
+    def fail_claim(record_id, *, expected_version, new_state, reason_code,
+                   approval_ref=None, adapter_idempotency_ref=None):
+        if new_state is PreparedCallState.EXECUTION_CLAIMED:
+            raise RuntimeError("injected D3 execution claim write failure")
+        return original_transition(
+            record_id, expected_version=expected_version,
+            new_state=new_state, reason_code=reason_code,
+            approval_ref=approval_ref,
+            adapter_idempotency_ref=adapter_idempotency_ref,
+        )
+
+    monkeypatch.setattr(runtime.tool_gateway, "restore_prepared", capture_restore)
+    monkeypatch.setattr(runtime.tool_gateway, "discard_prepared", capture_discard)
+    monkeypatch.setattr(recovery, "transition", fail_claim)
+
+    with pytest.raises(RuntimeError, match="D3 execution claim write failure"):
+        runtime.resume_approved(
+            request, recovery_record_id=pending.recovery_record_id,
+            tool_spec_digest=record.tool_spec_digest, policy_version="policy:e2:v1",
+            authorize_restart=lambda submitted: True,
+        )
+
+    assert len(restored_refs) == 1
+    assert discarded == [(restored_refs[0], True)]
+    assert recovery.get(pending.recovery_record_id).state is PreparedCallState.APPROVED
+    assert approval.get(pending.approval_ref).status is ApprovalStatus.APPROVED
+    assert checkpoints.load(request.run_id).run.state is RunState.AWAITING_APPROVAL
+    assert adapter.calls == []
+
+
 def test_e4_running_checkpoint_persist_failure_after_claim_never_invokes_adapter(tmp_path):
     case = make_case(tmp_path)
     runtime, approval, adapter, _, recovery, checkpoints, request, pending, record, _ = case
