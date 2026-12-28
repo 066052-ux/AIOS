@@ -1,6 +1,6 @@
 # Recovery Audit Event Integrity Design
 
-Status: design proposal; implementation not yet started  
+Status: partially implemented; canonical helpers, schema v2 scaffolding, and stable protector key identity are implemented; authenticated event persistence is not yet implemented  
 Target: AIOS Agent Harness H010-D3 recovery store  
 Branch: `feat/aios-agent-harness-h010d3e4-fault-matrix`
 
@@ -125,6 +125,8 @@ Do not perform a state mutation after verifying only the recovery record while i
 ## 8. Key rotation
 
 Key rotation must be explicit and versioned. Persist only a non-secret `key_id`; resolve the corresponding key through the host key provider. Never persist the HMAC key in SQLite or logs.
+
+The protector contract exposes a stable, non-empty `key_id`. A host KMS/HSM integration should provide its immutable key-version identifier. The built-in `HMACSHA256RecordProtector` accepts an explicit host identifier; when omitted, it derives a stable opaque fingerprint from the 256-bit-or-stronger key bytes. This fingerprint is an identifier only, not key material or an authenticator. Hosts must still manage key entropy, storage, access, rotation, and historical key availability.
 
 A rotation operation must authenticate the existing chain under the old key, then append a signed key-rotation checkpoint under a defined transition protocol. Verification must support the declared key IDs needed to validate retained history. Unknown or unavailable key IDs fail closed.
 
