@@ -273,3 +273,9 @@ The branch now defines `src/aios_harness/authentication.py` with distinct contra
 The bundle validates its structural invariants but does not itself authorize persistence. The SQLite transaction must still re-read the snapshot, enforce CAS conditions, and locally verify every artifact before committing.
 
 Initial tests cover immutable bundles, invalid event reservations, key-identity mismatch, duplicate artifact purposes, and empty authentication material. These contracts are a preparatory API foundation only: the existing `SQLitePreparedCallRecoveryStore` has not yet been rewired to consume them, and its current protector/resolver paths remain transaction-unsafe for remote KMS use. Do not configure a remote signer or remote verifier against the existing store.
+
+### 18.1 Exact-key local verifier registry
+
+The authentication foundation now includes `StaticLocalPreparedCallVerifierResolver`. It accepts only an immutable in-process mapping whose registry key exactly matches each verifier's `key_id`, and `resolve_local()` fails closed when an exact key is unavailable. It performs no network lookup and has no fallback to another key version.
+
+Tests cover exact-key resolution, missing-key failure, and registry identity mismatch. This is a local verifier registry primitive; it is not yet connected to `SQLitePreparedCallRecoveryStore`. The existing store still uses its legacy resolver path until the transaction-safe integration is implemented.
