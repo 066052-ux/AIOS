@@ -133,6 +133,7 @@ on:
       - feat/kee-m052-f7e-d-replay-pending-retention-v1
       - feat/aios-agent-harness-architecture-v1
       - feat/aios-agent-harness-h001-contract-state-v1
+      - feat/aios-agent-harness-h002-local-kernel-v1
 
 jobs:
   test:
