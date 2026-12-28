@@ -571,7 +571,7 @@ class SQLitePreparedCallRecoveryStore:
     transition and its audit event are committed in one local transaction.
     """
 
-    SCHEMA_VERSION = 6
+    SCHEMA_VERSION = 7
 
     def __init__(
         self, database: str, *, protector: PreparedCallRecordProtector,
@@ -672,6 +672,9 @@ class SQLitePreparedCallRecoveryStore:
         if version < 6:
             self._migrate_v6()
         self._validate_schema_v6()
+        if version < 7:
+            self._migrate_v7()
+        self._validate_schema_v7()
 
     def _migrate_v5(self) -> None:
         """Persist the exact key identity used to authenticate each recovery record."""
@@ -700,7 +703,7 @@ class SQLitePreparedCallRecoveryStore:
     def _validate_schema_v5(self) -> None:
         columns = {row["name"] for row in self._db.execute("PRAGMA table_info(prepared_call_recovery)").fetchall()}
         version = self._db.execute("PRAGMA user_version").fetchone()[0]
-        if "key_id" not in columns or version not in {5, 6}:
+        if "key_id" not in columns or version not in {5, 6, 7}:
             raise RecoveryIntegrityError("recovery record key identity schema is inconsistent")
 
     def _migrate_v6(self) -> None:
@@ -751,8 +754,104 @@ class SQLitePreparedCallRecoveryStore:
         }
         if not required.issubset(columns) or self._db.execute(
             "PRAGMA user_version"
-        ).fetchone()[0] != 6:
+        ).fetchone()[0] not in {6, 7}:
             raise RecoveryIntegrityError("recovery event-ID identity schema is inconsistent")
+
+    def _migrate_v7(self) -> None:
+        """Initialize a durable, globally monotonic event-ID reservation high-water mark."""
+        try:
+            self._db.execute("BEGIN IMMEDIATE")
+            existing = self._db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+                "AND name = 'prepared_call_recovery_event_id_allocator'"
+            ).fetchone()
+            if existing is not None:
+                raise RecoveryIntegrityError(
+                    "event-ID allocator exists before its schema migration"
+                )
+            self._db.execute("""
+                CREATE TABLE prepared_call_recovery_event_id_allocator (
+                    singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+                    high_water INTEGER NOT NULL CHECK(high_water >= 0)
+                )
+            """)
+            for row in self._db.execute(
+                "SELECT record_id FROM prepared_call_recovery ORDER BY record_id"
+            ).fetchall():
+                record_id = row["record_id"]
+                self._verify_legacy_anchor(record_id)
+                self._verify_event_chain_head(record_id)
+                self._verify_event_id_head(record_id)
+            maximum = self._db.execute(
+                "SELECT COALESCE(MAX(event_id), 0) FROM prepared_call_recovery_events"
+            ).fetchone()[0]
+            self._db.execute(
+                "INSERT INTO prepared_call_recovery_event_id_allocator "
+                "(singleton, high_water) VALUES (1, ?)",
+                (maximum,),
+            )
+            self._db.execute("PRAGMA user_version = 7")
+            self._db.execute("COMMIT")
+        except Exception:
+            if self._db.in_transaction:
+                self._db.execute("ROLLBACK")
+            raise
+
+    def _validate_schema_v7(self) -> None:
+        columns = {
+            row["name"] for row in self._db.execute(
+                "PRAGMA table_info(prepared_call_recovery_event_id_allocator)"
+            ).fetchall()
+        }
+        if not {"singleton", "high_water"}.issubset(columns):
+            raise RecoveryIntegrityError("recovery event-ID allocator schema is incomplete")
+        allocator = self._db.execute(
+            "SELECT singleton, high_water FROM prepared_call_recovery_event_id_allocator"
+        ).fetchall()
+        maximum = self._db.execute(
+            "SELECT COALESCE(MAX(event_id), 0) FROM prepared_call_recovery_events"
+        ).fetchone()[0]
+        version = self._db.execute("PRAGMA user_version").fetchone()[0]
+        if (
+            version != 7 or len(allocator) != 1
+            or allocator[0]["singleton"] != 1
+            or allocator[0]["high_water"] < maximum
+        ):
+            raise RecoveryIntegrityError("recovery event-ID allocator state is inconsistent")
+
+    def _reserve_event_id(self) -> int:
+        """Commit a globally unique event ID reservation before any remote signing."""
+        with self._lock:
+            try:
+                self._db.execute("BEGIN IMMEDIATE")
+                row = self._db.execute(
+                    "SELECT high_water FROM prepared_call_recovery_event_id_allocator "
+                    "WHERE singleton = 1"
+                ).fetchone()
+                if row is None:
+                    raise RecoveryIntegrityError("recovery event-ID allocator is unavailable")
+                reserved = row["high_water"] + 1
+                self._db.execute(
+                    "UPDATE prepared_call_recovery_event_id_allocator "
+                    "SET high_water = ? WHERE singleton = 1 AND high_water = ?",
+                    (reserved, row["high_water"]),
+                )
+                if self._db.execute("SELECT changes()").fetchone()[0] != 1:
+                    raise RecoveryStoreError("event-ID reservation lost its allocator compare-and-swap")
+                self._db.execute("COMMIT")
+                return reserved
+            except (RecoveryIntegrityError, RecoveryStoreError):
+                if self._db.in_transaction:
+                    self._db.execute("ROLLBACK")
+                raise
+            except sqlite3.Error as exc:
+                if self._db.in_transaction:
+                    self._db.execute("ROLLBACK")
+                raise RecoveryStoreError("unable to reserve recovery event ID") from exc
+            except Exception:
+                if self._db.in_transaction:
+                    self._db.execute("ROLLBACK")
+                raise
 
     def _event_identity_material(self, record_id: str) -> tuple[int, int, str]:
         rows = self._db.execute(
@@ -1067,7 +1166,7 @@ class SQLitePreparedCallRecoveryStore:
         if not required.issubset(columns):
             raise RecoveryIntegrityError("recovery event-chain-head schema is incomplete")
         version = self._db.execute("PRAGMA user_version").fetchone()[0]
-        if version not in (4, 5, 6):
+        if version not in (4, 5, 6, 7):
             raise RecoveryIntegrityError("recovery event-chain-head schema version is inconsistent")
 
     def _insert_event_chain_head_from_anchor(self, record_id: str) -> None:
@@ -1225,7 +1324,7 @@ class SQLitePreparedCallRecoveryStore:
             raise RecoveryIntegrityError("recovery event-chain head does not match authenticated event history")
 
     def _append_authenticated_event(
-        self, *, record_id: str, record_version: int, event_type: str,
+        self, *, event_id: int, record_id: str, record_version: int, event_type: str,
         payload: dict[str, Any], created_at: str,
     ) -> None:
         """Append one signed event and advance its authenticated head in the caller's transaction."""
@@ -1253,17 +1352,17 @@ class SQLitePreparedCallRecoveryStore:
         payload_json = json.dumps(
             payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False,
         )
-        cursor = self._db.execute(
+        self._db.execute(
             "INSERT INTO prepared_call_recovery_events "
-            "(record_id, record_version, event_type, payload_json, created_at, "
+            "(event_id, record_id, record_version, event_type, payload_json, created_at, "
             "integrity_status, protocol_version, key_id, previous_digest, event_digest, authenticator) "
-            "VALUES (?, ?, ?, ?, ?, 'authenticated', 1, ?, ?, ?, ?)",
+            "VALUES (?, ?, ?, ?, ?, ?, 'authenticated', 1, ?, ?, ?, ?)",
             (
-                record_id, record_version, event_type, payload_json, created_at,
+                event_id, record_id, record_version, event_type, payload_json, created_at,
                 self._protector.key_id, previous_digest, digest, authenticator,
             ),
         )
-        last_event_id = cursor.lastrowid
+        last_event_id = event_id
         canonical_head = _canonical_event_chain_head(
             record_id=record_id,
             last_event_id=last_event_id,
@@ -1430,6 +1529,7 @@ class SQLitePreparedCallRecoveryStore:
             or record.state is not PreparedCallState.PREPARED
         ):
             raise ValueError("create requires a version-1 PREPARED recovery record")
+        event_id = self._reserve_event_id()
         raw = _canonical(record).decode("utf-8")
         mac = self._protector.protect(raw.encode("utf-8"))
         if not isinstance(mac, bytes) or not mac:
@@ -1466,11 +1566,11 @@ class SQLitePreparedCallRecoveryStore:
                 )
                 self._db.execute(
                     "INSERT INTO prepared_call_recovery_events "
-                    "(record_id, record_version, event_type, payload_json, created_at, "
+                    "(event_id, record_id, record_version, event_type, payload_json, created_at, "
                     "integrity_status, protocol_version, key_id, previous_digest, event_digest, authenticator) "
-                    "VALUES (?, ?, 'record.created', ?, ?, 'authenticated', 1, ?, ?, ?, ?)",
+                    "VALUES (?, ?, ?, 'record.created', ?, ?, 'authenticated', 1, ?, ?, ?, ?)",
                     (
-                        record.record_id, record.version, event, record.updated_at,
+                        event_id, record.record_id, record.version, event, record.updated_at,
                         self._protector.key_id, previous_digest, event_digest, event_authenticator,
                     ),
                 )
@@ -1517,6 +1617,7 @@ class SQLitePreparedCallRecoveryStore:
         if adapter_idempotency_ref is not None:
             _required(adapter_idempotency_ref, "adapter_idempotency_ref")
         now = datetime.now(timezone.utc).isoformat()
+        event_id = self._reserve_event_id()
         with self._lock:
             try:
                 self._db.execute("BEGIN IMMEDIATE")
@@ -1560,6 +1661,7 @@ class SQLitePreparedCallRecoveryStore:
                 if self._db.execute("SELECT changes()").fetchone()[0] != 1:
                     raise RecoveryVersionConflict("recovery record changed concurrently")
                 self._append_authenticated_event(
+                    event_id=event_id,
                     record_id=record_id,
                     record_version=updated.version,
                     event_type="record.transitioned",
