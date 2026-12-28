@@ -2641,3 +2641,57 @@ def test_atomic_v3_to_v4_rolls_back_chain_head_ddl_on_apply_failure(tmp_path, mo
         assert not connection.in_transaction
     finally:
         connection.close()
+
+
+def test_v3_to_v4_verification_rejects_tampered_chain_head_authenticator(tmp_path):
+    protector = HMACSHA256RecordProtector(_KEY)
+    connection = _schema_v2_migration_fixture(tmp_path / "atomic-v3-v4-head-tamper.db", protector)
+    try:
+        prepared = _prepare_v3_to_v4_fixture(
+            connection, protector, "recovery-db:atomic-v3-v4-head-tamper",
+        )
+        altered_head = replace(
+            prepared.heads[0],
+            authenticator=b"tampered-chain-head-authenticator",
+        )
+        altered = replace(prepared, heads=(altered_head,))
+        with pytest.raises(ValueError, match="chain-head signature verification failed"):
+            verify_prepared_recovery_migration_v3_to_v4(altered, verifier=protector)
+    finally:
+        connection.close()
+
+
+def test_v3_to_v4_preparation_rejects_record_version_ahead_of_legacy_anchor(tmp_path):
+    protector = HMACSHA256RecordProtector(_KEY)
+    connection = _schema_v2_migration_fixture(tmp_path / "atomic-v3-v4-post-anchor.db", protector)
+    try:
+        v2_prepared = _prepare_v2_to_v3_fixture(
+            connection, protector, "recovery-db:atomic-v3-v4-post-anchor-v2",
+        )
+        apply_recovery_migration_v2_to_v3(
+            connection, v2_prepared,
+            legacy_record_verifier=protector, verifier=protector,
+        )
+        connection.execute(
+            "UPDATE prepared_call_recovery SET record_version = record_version + 1"
+        )
+        connection.commit()
+        database_path = connection.execute("PRAGMA database_list").fetchone()[2]
+        with sqlite3.connect(database_path) as raw:
+            snapshot = capture_recovery_migration_snapshot(
+                raw, database_id="recovery-db:atomic-v3-v4-post-anchor",
+            )
+
+        class Signer:
+            def sign(self, key_id, canonical_payload):
+                return protector.protect(canonical_payload)
+
+        with pytest.raises(ValueError, match="record index version does not match legacy anchor"):
+            prepare_recovery_migration_v3_to_v4(
+                snapshot,
+                anchor_verifiers=((protector.key_id, protector),),
+                signing_key_id=protector.key_id,
+                signer=Signer(),
+            )
+    finally:
+        connection.close()
