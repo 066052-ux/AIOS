@@ -13,6 +13,8 @@ from aios_harness.migration import (
     verify_prepared_recovery_migration_bundle,
     capture_recovery_migration_snapshot,
     prepare_recovery_migration_bundle_from_snapshot,
+    assert_recovery_migration_snapshot_unchanged,
+    RecoveryMigrationSnapshotConflict,
 )
 
 
@@ -325,3 +327,32 @@ def test_migration_bundle_can_only_take_source_identity_from_captured_snapshot()
     assert bundle.source_schema_version == snapshot.schema_version
     assert bundle.snapshot_digest == snapshot.digest
     verify_prepared_recovery_migration_bundle(bundle, signer.protector)
+
+
+
+def test_snapshot_revalidation_requires_transaction_and_accepts_unchanged_database():
+    connection = _snapshot_connection()
+    snapshot = capture_recovery_migration_snapshot(connection, database_id="db:cas")
+
+    with pytest.raises(RuntimeError, match="active caller-owned"):
+        assert_recovery_migration_snapshot_unchanged(connection, snapshot)
+
+    connection.execute("BEGIN IMMEDIATE")
+    assert_recovery_migration_snapshot_unchanged(connection, snapshot)
+    assert connection.in_transaction
+    connection.rollback()
+
+
+def test_snapshot_revalidation_detects_changes_before_final_commit():
+    connection = _snapshot_connection()
+    snapshot = capture_recovery_migration_snapshot(connection, database_id="db:cas")
+
+    connection.execute("UPDATE prepared_call_recovery SET payload = ?", (b"concurrent-change",))
+    connection.commit()
+    connection.execute("BEGIN IMMEDIATE")
+
+    with pytest.raises(RecoveryMigrationSnapshotConflict, match="changed after"):
+        assert_recovery_migration_snapshot_unchanged(connection, snapshot)
+
+    assert connection.in_transaction
+    connection.rollback()
