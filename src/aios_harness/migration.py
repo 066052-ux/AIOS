@@ -2732,6 +2732,7 @@ def apply_recovery_migration_sequence(
             _apply_recovery_schema_v2, _apply_recovery_schema_v3,
             _apply_recovery_schema_v4, _apply_recovery_schema_v5,
             _apply_recovery_schema_v6, _apply_recovery_schema_v7,
+            RecoveryVersionConflict,
         )
         for step in prepared.steps:
             migration = step if isinstance(step, PreparedRecoveryMigration) else step.migration
