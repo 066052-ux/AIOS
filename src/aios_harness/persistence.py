@@ -10,6 +10,8 @@ from datetime import datetime, timezone
 import hashlib
 import json
 import sqlite3
+from math import isfinite
+from pathlib import Path
 from threading import RLock
 from typing import Any
 
@@ -135,9 +137,11 @@ class SQLiteCheckpointStore:
     def __init__(self, database: str, *, timeout_seconds: float = 10.0) -> None:
         if not isinstance(database, str) or not database.strip():
             raise ValueError("database must be a non-empty path")
-        if isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, (int, float)) or timeout_seconds <= 0:
-            raise ValueError("timeout_seconds must be positive")
+        if isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, (int, float)) or not isfinite(timeout_seconds) or timeout_seconds <= 0:
+            raise ValueError("timeout_seconds must be finite and positive")
         self.database = database
+        if database != ":memory:":
+            Path(database).parent.mkdir(parents=True, exist_ok=True)
         self._lock = RLock()
         try:
             self._connection = sqlite3.connect(
@@ -151,7 +155,15 @@ class SQLiteCheckpointStore:
                 self._connection.execute("PRAGMA synchronous = FULL")
             self._initialize()
         except sqlite3.Error as exc:
+            connection = getattr(self, "_connection", None)
+            if connection is not None:
+                connection.close()
             raise PersistenceError("unable to initialize SQLite checkpoint store") from exc
+        except PersistenceError:
+            connection = getattr(self, "_connection", None)
+            if connection is not None:
+                connection.close()
+            raise
 
     def _initialize(self) -> None:
         version = self._connection.execute("PRAGMA user_version").fetchone()[0]
@@ -177,6 +189,12 @@ class SQLiteCheckpointStore:
             );
             CREATE INDEX IF NOT EXISTS idx_harness_events_run
                 ON harness_checkpoint_events(run_id, event_id);
+            CREATE TRIGGER IF NOT EXISTS harness_checkpoint_events_no_update
+                BEFORE UPDATE ON harness_checkpoint_events
+                BEGIN SELECT RAISE(ABORT, 'checkpoint audit events are append-only'); END;
+            CREATE TRIGGER IF NOT EXISTS harness_checkpoint_events_no_delete
+                BEFORE DELETE ON harness_checkpoint_events
+                BEGIN SELECT RAISE(ABORT, 'checkpoint audit events are append-only'); END;
         """)
         self._connection.execute(f"PRAGMA user_version = {self.SCHEMA_VERSION}")
 
@@ -185,7 +203,7 @@ class SQLiteCheckpointStore:
             raise ValueError("run_id must be a non-empty string")
         with self._lock:
             row = self._connection.execute(
-                "SELECT payload_json, payload_sha256 FROM harness_checkpoints WHERE run_id = ?",
+                "SELECT checkpoint_version, payload_json, payload_sha256 FROM harness_checkpoints WHERE run_id = ?",
                 (run_id,),
             ).fetchone()
         if row is None:
@@ -200,6 +218,8 @@ class SQLiteCheckpointStore:
             raise PersistenceError("stored checkpoint JSON is malformed") from exc
         if checkpoint.run.run_id != run_id:
             raise PersistenceError("stored checkpoint run_id does not match its key")
+        if checkpoint.checkpoint_version != row["checkpoint_version"]:
+            raise PersistenceError("stored checkpoint version does not match its database index")
         return checkpoint
 
     def save(self, checkpoint: ExecutionCheckpoint, *, expected_version: int | None) -> None:
@@ -271,11 +291,14 @@ class SQLiteCheckpointStore:
                 FROM harness_checkpoint_events
                 WHERE run_id = ? AND event_id > ? ORDER BY event_id LIMIT ?
             """, (run_id, after_event_id, limit)).fetchall()
-        return tuple({
-            "event_id": row["event_id"], "run_id": row["run_id"],
-            "checkpoint_version": row["checkpoint_version"], "event_type": row["event_type"],
-            "payload": json.loads(row["payload_json"]), "created_at": row["created_at"],
-        } for row in rows)
+        try:
+            return tuple({
+                "event_id": row["event_id"], "run_id": row["run_id"],
+                "checkpoint_version": row["checkpoint_version"], "event_type": row["event_type"],
+                "payload": json.loads(row["payload_json"]), "created_at": row["created_at"],
+            } for row in rows)
+        except json.JSONDecodeError as exc:
+            raise PersistenceError("stored checkpoint event JSON is malformed") from exc
 
     def close(self) -> None:
         with self._lock:
