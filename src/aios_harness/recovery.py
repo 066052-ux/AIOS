@@ -140,6 +140,8 @@ class PreparedCallRecoveryRecord:
             raise ValueError("unsupported recovery record schema_version")
         if not isinstance(self.state, PreparedCallState):
             raise ValueError("state must be a PreparedCallState")
+        if self.side_effect_class not in {"none", "reversible", "consequential"}:
+            raise ValueError("side_effect_class is not a supported SideEffectClass value")
         for name in ("created_at", "updated_at"):
             _aware_iso(getattr(self, name), name)
         if datetime.fromisoformat(self.updated_at) < datetime.fromisoformat(self.created_at):
@@ -349,8 +351,12 @@ class SQLitePreparedCallRecoveryStore:
                     )
                 if new_state not in _ALLOWED.get(current.state, set()):
                     raise RecoveryTransitionError(f"invalid recovery transition: {current.state.value} -> {new_state.value}")
-                if new_state in {PreparedCallState.APPROVED, PreparedCallState.EXECUTION_CLAIMED} and not current.approval_ref:
-                    raise RecoveryTransitionError("approval_ref must be durably bound before approval or execution claim")
+                if new_state in {
+                    PreparedCallState.AWAITING_APPROVAL,
+                    PreparedCallState.APPROVED,
+                    PreparedCallState.EXECUTION_CLAIMED,
+                } and not (approval_ref or current.approval_ref):
+                    raise RecoveryTransitionError("approval_ref must be durably bound before approval lifecycle transitions")
                 updated = replace(
                     current, state=new_state, version=current.version + 1, updated_at=now,
                     reason_code=reason_code,
@@ -383,6 +389,9 @@ class SQLitePreparedCallRecoveryStore:
             except sqlite3.Error as exc:
                 self._db.execute("ROLLBACK")
                 raise RecoveryStoreError("transactional recovery transition failed") from exc
+            except Exception:
+                self._db.execute("ROLLBACK")
+                raise
 
     def list_events(self, record_id: str, *, after_event_id: int = 0, limit: int = 100) -> tuple[dict[str, Any], ...]:
         _required(record_id, "record_id")
