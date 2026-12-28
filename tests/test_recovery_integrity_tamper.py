@@ -721,7 +721,7 @@ def test_recovery_transition_persists_authenticated_event_and_advances_chain_hea
         store.close()
 
 
-@pytest.mark.parametrize("tamper", ["payload", "digest", "authenticator", "previous_digest", "key_id", "delete"])
+@pytest.mark.parametrize("tamper", ["payload", "event_type", "created_at", "record_id", "digest", "authenticator", "previous_digest", "key_id", "delete"])
 def test_recovery_authenticated_transition_event_tampering_fails_closed(tmp_path, tamper):
     db_path = tmp_path / f"authenticated-event-{tamper}.db"
     store = _store(db_path)
@@ -741,6 +741,24 @@ def test_recovery_authenticated_transition_event_tampering_fails_closed(tmp_path
                 "UPDATE prepared_call_recovery_events SET payload_json = ? "
                 "WHERE record_id = ? AND record_version = 2",
                 ('{"reason_code":"tampered"}', record.record_id),
+            )
+        elif tamper == "event_type":
+            raw.execute(
+                "UPDATE prepared_call_recovery_events SET event_type = ? "
+                "WHERE record_id = ? AND record_version = 2",
+                ("record.relabelled", record.record_id),
+            )
+        elif tamper == "created_at":
+            raw.execute(
+                "UPDATE prepared_call_recovery_events SET created_at = ? "
+                "WHERE record_id = ? AND record_version = 2",
+                ("2026-01-01T00:00:00+00:00", record.record_id),
+            )
+        elif tamper == "record_id":
+            raw.execute(
+                "UPDATE prepared_call_recovery_events SET record_id = ? "
+                "WHERE record_id = ? AND record_version = 2",
+                (record.record_id + ":substituted", record.record_id),
             )
         elif tamper == "digest":
             raw.execute(
