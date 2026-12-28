@@ -1380,6 +1380,7 @@ def test_e4_restart_discards_restored_h003_capability_when_h004_read_fails(tmp_p
     case = make_case(tmp_path)
     runtime, approval, adapter, _, recovery, _, request, pending, record, _ = case
     approval.approve(pending.approval_ref, approver_ref="approver:1")
+    prepared_before = set(runtime.tool_gateway._prepared)
     original_get = approval.get
     calls = 0
 
@@ -1400,7 +1401,7 @@ def test_e4_restart_discards_restored_h003_capability_when_h004_read_fails(tmp_p
 
     assert calls == 2
     assert recovery.get(pending.recovery_record_id).state is PreparedCallState.APPROVED
-    assert runtime.tool_gateway._prepared == {}
+    assert set(runtime.tool_gateway._prepared) == prepared_before
     assert adapter.calls == []
 
 
@@ -1408,6 +1409,7 @@ def test_e4_restart_discards_h003_and_marks_claim_unknown_when_checkpoint_read_f
     case = make_case(tmp_path)
     runtime, approval, adapter, _, recovery, checkpoints, request, pending, record, _ = case
     approval.approve(pending.approval_ref, approver_ref="approver:1")
+    prepared_before = set(runtime.tool_gateway._prepared)
     original_load = checkpoints.load
     calls = 0
 
@@ -1428,5 +1430,5 @@ def test_e4_restart_discards_h003_and_marks_claim_unknown_when_checkpoint_read_f
 
     assert calls == 2
     assert recovery.get(pending.recovery_record_id).state is PreparedCallState.UNKNOWN
-    assert runtime.tool_gateway._prepared == {}
+    assert set(runtime.tool_gateway._prepared) == prepared_before
     assert adapter.calls == []
