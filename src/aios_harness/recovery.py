@@ -1089,10 +1089,110 @@ class SQLitePreparedCallRecoveryStore:
         ).fetchone()[0] not in {6, 7}:
             raise RecoveryIntegrityError("recovery event-ID identity schema is inconsistent")
 
+    def _legacy_v7_source_fingerprint(self) -> str:
+        """Fingerprint the complete v6 authenticated state before allocator initialization."""
+        def normalize(value: Any) -> Any:
+            if isinstance(value, (bytes, bytearray, memoryview)):
+                return {"$blob_hex": bytes(value).hex()}
+            if value is None or isinstance(value, (str, int, float, bool)):
+                return value
+            raise RecoveryIntegrityError("unsupported v7 migration source value")
+
+        tables = (
+            "prepared_call_recovery",
+            "prepared_call_recovery_events",
+            "prepared_call_recovery_legacy_anchors",
+            "prepared_call_recovery_event_chain_heads",
+            "prepared_call_recovery_event_id_heads",
+        )
+        schema = self._db.execute(
+            "SELECT type, name, tbl_name, sql FROM sqlite_master "
+            "WHERE (type = 'table' AND name IN (?, ?, ?, ?, ?)) "
+            "OR (type IN ('index', 'trigger') AND tbl_name IN (?, ?, ?, ?, ?)) "
+            "ORDER BY type, name",
+            (*tables, *tables),
+        ).fetchall()
+        material = {
+            "user_version": self._db.execute("PRAGMA user_version").fetchone()[0],
+            "schema": [[normalize(value) for value in tuple(row)] for row in schema],
+            "tables": {},
+        }
+        for table, order in (
+            ("prepared_call_recovery", "record_id"),
+            ("prepared_call_recovery_events", "event_id"),
+            ("prepared_call_recovery_legacy_anchors", "record_id"),
+            ("prepared_call_recovery_event_chain_heads", "record_id"),
+            ("prepared_call_recovery_event_id_heads", "record_id"),
+        ):
+            material["tables"][table] = {
+                "columns": [
+                    [normalize(value) for value in tuple(row)]
+                    for row in self._db.execute(f"PRAGMA table_info({table})").fetchall()
+                ],
+                "rows": [
+                    [normalize(value) for value in tuple(row)]
+                    for row in self._db.execute(
+                        f"SELECT * FROM {table} ORDER BY {order}"
+                    ).fetchall()
+                ],
+            }
+        encoded = json.dumps(
+            material, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+        ).encode("utf-8")
+        return hashlib.sha256(encoded).hexdigest()
+
+    def _prepare_v7_allocator(self) -> tuple[str, int]:
+        """Resolve and verify v6 history before the allocator write transaction."""
+        key_rows = self._db.execute(
+            "SELECT key_id FROM prepared_call_recovery "
+            "UNION SELECT key_id FROM prepared_call_recovery_legacy_anchors "
+            "UNION SELECT key_id FROM prepared_call_recovery_event_chain_heads "
+            "UNION SELECT key_id FROM prepared_call_recovery_event_id_heads "
+            "UNION SELECT DISTINCT key_id FROM prepared_call_recovery_events "
+            "WHERE integrity_status = 'authenticated'"
+        ).fetchall()
+        key_ids = {row["key_id"] for row in key_rows if row["key_id"]}
+        verifiers = {
+            key_id: _resolve_recovery_verifier(self._key_resolver, key_id)
+            for key_id in key_ids
+        }
+
+        self._local_verifier_cache = verifiers
+        try:
+            self._db.execute("BEGIN")
+            source_fingerprint = self._legacy_v7_source_fingerprint()
+            records = self._db.execute(
+                "SELECT * FROM prepared_call_recovery ORDER BY record_id"
+            ).fetchall()
+            for record_row in records:
+                record_id = record_row["record_id"]
+                self._verify_legacy_anchor(record_id)
+                self._verify_event_chain_head(record_id)
+                self._verify_event_id_head(record_id)
+                self._load_row(record_row)
+            maximum = self._db.execute(
+                "SELECT COALESCE(MAX(event_id), 0) FROM prepared_call_recovery_events"
+            ).fetchone()[0]
+            if isinstance(maximum, bool) or not isinstance(maximum, int) or maximum < 0:
+                raise RecoveryIntegrityError("event-ID history maximum is invalid during v7 migration")
+            self._db.execute("COMMIT")
+        except Exception:
+            if self._db.in_transaction:
+                self._db.execute("ROLLBACK")
+            raise
+        finally:
+            self._local_verifier_cache = None
+        return source_fingerprint, maximum
+
     def _migrate_v7(self) -> None:
-        """Initialize a durable, globally monotonic event-ID reservation high-water mark."""
+        """Initialize the event-ID allocator after verified read-snapshot CAS."""
+        source_fingerprint, maximum = self._prepare_v7_allocator()
         try:
             self._db.execute("BEGIN IMMEDIATE")
+            if self._legacy_v7_source_fingerprint() != source_fingerprint:
+                raise RecoveryVersionConflict(
+                    "recovery v6 source changed while event-ID allocator was being prepared"
+                )
             existing = self._db.execute(
                 "SELECT 1 FROM sqlite_master WHERE type = 'table' "
                 "AND name = 'prepared_call_recovery_event_id_allocator'"
@@ -1107,16 +1207,6 @@ class SQLitePreparedCallRecoveryStore:
                     high_water INTEGER NOT NULL CHECK(high_water >= 0)
                 )
             """)
-            for row in self._db.execute(
-                "SELECT record_id FROM prepared_call_recovery ORDER BY record_id"
-            ).fetchall():
-                record_id = row["record_id"]
-                self._verify_legacy_anchor(record_id)
-                self._verify_event_chain_head(record_id)
-                self._verify_event_id_head(record_id)
-            maximum = self._db.execute(
-                "SELECT COALESCE(MAX(event_id), 0) FROM prepared_call_recovery_events"
-            ).fetchone()[0]
             self._db.execute(
                 "INSERT INTO prepared_call_recovery_event_id_allocator "
                 "(singleton, high_water) VALUES (1, ?)",
