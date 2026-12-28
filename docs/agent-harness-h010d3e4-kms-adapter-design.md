@@ -559,3 +559,11 @@ The migration module now exposes one immutable preparation object and two orches
 - `verify_prepared_recovery_migration(prepared, local_verifier)` rebuilds the canonical plan and verifies the complete signed inventory against the captured snapshot.
 
 This API is deliberately preparation/verification only: it has no SQLite connection and cannot apply DDL or commit state. Remote signing is therefore structurally outside SQLite transaction control. The next coordinator layer must still acquire `BEGIN IMMEDIATE`, compare the current full snapshot to the prepared snapshot, perform local verification, and apply every adjacent-version primitive in that same transaction. Atomic migration execution remains unimplemented until those steps and injected-failure rollback tests exist.
+
+#### 18.28 Verified migration payload handoff
+
+`verified_recovery_migration_payloads(prepared, local_verifier)` now provides the coordinator's read-only handoff boundary. It first revalidates the canonical plan, snapshot binding, complete artifact inventory, and every signature; only then does it decode the signed payloads into a deterministic immutable tuple of `(record_id, purpose, payload_bytes)`.
+
+The helper has no SQLite connection and performs no writes. It does not convert snapshot inventory artifacts into executable per-version migration inputs, and it does not imply that a verified inventory is sufficient to authorize a schema transition by itself. The coordinator must still derive each transition's concrete prepared inputs from the exact source snapshot and enforce each transition's invariants before applying the transaction-neutral primitives.
+
+A test confirms deterministic ordering, unique identities, complete artifact cardinality, and inclusion of the authenticated migration-plan artifact.
