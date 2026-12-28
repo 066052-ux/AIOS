@@ -10,7 +10,11 @@ import time
 
 import pytest
 
-from aios_harness.migration import (\n    capture_recovery_migration_snapshot,\n    prepare_complete_recovery_migration_bundle_from_snapshot,\n    verify_complete_recovery_migration_bundle_for_snapshot,\n)
+from aios_harness.migration import (
+    capture_recovery_migration_snapshot,
+    prepare_complete_recovery_migration_bundle_from_snapshot,
+    verify_complete_recovery_migration_bundle_for_snapshot,
+)
 from aios_harness.recovery import (
     HMACSHA256RecordProtector,
     PreparedCallRecoveryRecord,
