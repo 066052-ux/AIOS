@@ -371,3 +371,16 @@ The schema v2–v7 migration routines still perform their own local-protector op
 - A regression test verifies that no remote signature is requested, the schema version remains v6, and existing records remain present after rejection.
 
 This is an intentional safety barrier, not a completed remote-KMS migration implementation. A future migration adapter must pre-resolve every historical verifier and prepare every required authenticator outside the migration transaction, then revalidate a complete migration snapshot and commit only local verification plus CAS-bound writes. Until that work is complete, do not describe schema migration as KMS-safe.
+
+
+#### Safe operator handoff for a populated pre-v7 database
+
+Until the dedicated remote migration adapter exists, the supported boundary is:
+
+1. Stop writers and take the host's normal recoverable database backup.
+2. Open the populated database in migration-only mode with the historical local protector and the historical key resolver. Do not configure a remote signer for this migration process.
+3. Allow the existing v1–v7 migration chain to complete and validate schema v7. Preserve the historical local verification material; do not silently replace or relabel its key identity.
+4. Close the migration process. Reopen the v7 database in remote-signing mode with the active KMS signer/key ID, a local verifier resolver that can verify both historical and active keys, and a historical key resolver that retains the old key versions for ordinary read APIs.
+5. Verify a read-only record/event audit before enabling writes. The first successful remote transition re-authenticates the record under the active KMS key while preserving the historical creation event and legacy anchor under their original key.
+
+This handoff is an operational sequence, not an automated migration command. It assumes the historical local key is still available and does not make a legacy HMAC key equivalent to a KMS-managed key.
