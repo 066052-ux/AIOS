@@ -377,7 +377,7 @@ class SQLitePreparedCallRecoveryStore:
                 )
                 self._db.execute("COMMIT")
                 return updated
-            except (RecoveryRecordNotFound, RecoveryVersionConflict, RecoveryTransitionError, RecoveryIntegrityError):
+            except (RecoveryRecordNotFound, RecoveryVersionConflict, RecoveryTransitionError, RecoveryIntegrityError, RecoveryProtectionError):
                 self._db.execute("ROLLBACK")
                 raise
             except sqlite3.Error as exc:
