@@ -1085,8 +1085,11 @@ def test_recovery_authenticated_event_chain_same_record_cross_process_race(tmp_p
                 process.kill()
                 process.join(10)
 
-    assert sum(1 for outcome in outcomes if outcome[0] == "committed") == 1
-    assert sum(1 for outcome in outcomes if outcome[0] == "rejected") == 1
+    assert sum(1 for outcome in outcomes if outcome == ("committed", 2)) == 1
+    assert sum(
+        1 for outcome in outcomes
+        if outcome == ("rejected", "RecoveryVersionConflict")
+    ) == 1
 
     reopened = _store(db_path)
     try:
