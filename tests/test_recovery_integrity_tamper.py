@@ -2501,3 +2501,23 @@ def test_atomic_v2_to_v3_rolls_back_anchor_ddl_and_rows_on_injected_failure(tmp_
         assert not connection.in_transaction
     finally:
         connection.close()
+
+
+def test_v2_to_v3_verification_rejects_typed_anchor_inventory_tampering(tmp_path):
+    protector = HMACSHA256RecordProtector(_KEY)
+    connection = _schema_v2_migration_fixture(tmp_path / "atomic-v2-v3-anchor-tamper.db", protector)
+    try:
+        prepared = _prepare_v2_to_v3_fixture(
+            connection, protector, "recovery-db:atomic-v2-v3-anchor-tamper",
+        )
+        altered_anchor = replace(
+            prepared.anchors[0],
+            prefix_digest="0" * 64,
+        )
+        altered = replace(prepared, anchors=(altered_anchor,))
+        with pytest.raises(ValueError, match="does not match snapshot-derived history"):
+            verify_prepared_recovery_migration_v2_to_v3(
+                altered, legacy_record_verifier=protector, verifier=protector,
+            )
+    finally:
+        connection.close()
