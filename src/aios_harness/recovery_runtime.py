@@ -152,7 +152,11 @@ class PreparedCallRecoveryCoordinator:
             state=PreparedCallState.PREPARED, version=1,
             created_at=now, updated_at=now,
         )
-        self.recovery_store.create(record)
+        try:
+            self.recovery_store.create(record)
+        except Exception:
+            self.tool_gateway.discard_prepared(prepared.prepared_call_ref)
+            raise
         return record
 
     def bind_approval(self, record_id: str, approval_ref: str) -> PreparedCallRecoveryRecord:
@@ -248,6 +252,7 @@ class PreparedCallRecoveryCoordinator:
                 restored.prepared.prepared_call_ref, approval_ref=claimed.approval_ref,
             )
         except Exception as exc:
+            self.tool_gateway.discard_prepared(restored.prepared.prepared_call_ref)
             try:
                 self.recovery_store.transition(
                     record_id, expected_version=claimed.version,
