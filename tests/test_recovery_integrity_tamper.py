@@ -14,6 +14,9 @@ from aios_harness.migration import (
     apply_recovery_migration_v1_to_v2,
     apply_recovery_migration_v2_to_v3,
     apply_recovery_migration_v3_to_v4,
+    apply_recovery_migration_v4_to_v5,
+    prepare_recovery_migration_v4_to_v5,
+    verify_prepared_recovery_migration_v4_to_v5,
     prepare_recovery_migration_v3_to_v4,
     verify_prepared_recovery_migration_v3_to_v4,
     prepare_recovery_migration_v2_to_v3,
@@ -2693,5 +2696,135 @@ def test_v3_to_v4_preparation_rejects_record_version_ahead_of_legacy_anchor(tmp_
                 signing_key_id=protector.key_id,
                 signer=Signer(),
             )
+    finally:
+        connection.close()
+
+
+def _prepare_v4_to_v5_fixture(connection, protector, database_id):
+    v3_prepared = _prepare_v3_to_v4_fixture(
+        connection, protector, f"{database_id}:v3-v4",
+    )
+    apply_recovery_migration_v3_to_v4(
+        connection, v3_prepared, verifier=protector,
+    )
+    database_path = connection.execute("PRAGMA database_list").fetchone()[2]
+    with sqlite3.connect(database_path) as raw:
+        snapshot = capture_recovery_migration_snapshot(raw, database_id=database_id)
+
+    class Signer:
+        def sign(self, key_id, canonical_payload):
+            assert key_id == protector.key_id
+            return protector.protect(canonical_payload)
+
+    return prepare_recovery_migration_v4_to_v5(
+        snapshot,
+        verifiers=((protector.key_id, protector),),
+        signing_key_id=protector.key_id,
+        signer=Signer(),
+    )
+
+
+def test_atomic_v4_to_v5_migration_persists_verified_record_key_ids(tmp_path):
+    protector = HMACSHA256RecordProtector(_KEY)
+    connection = _schema_v2_migration_fixture(tmp_path / "atomic-v4-v5.db", protector)
+    try:
+        prepared = _prepare_v4_to_v5_fixture(
+            connection, protector, "recovery-db:atomic-v4-v5",
+        )
+        verify_prepared_recovery_migration_v4_to_v5(prepared, verifier=protector)
+        apply_recovery_migration_v4_to_v5(connection, prepared, verifier=protector)
+        row = connection.execute(
+            "SELECT key_id FROM prepared_call_recovery WHERE record_id = ?",
+            (_record().record_id,),
+        ).fetchone()
+        assert row["key_id"] == protector.key_id
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 5
+        assert not connection.in_transaction
+    finally:
+        connection.close()
+
+
+def test_v4_to_v5_rejects_missing_exact_historical_verifier(tmp_path):
+    protector = HMACSHA256RecordProtector(_KEY)
+    connection = _schema_v2_migration_fixture(tmp_path / "atomic-v4-v5-no-key.db", protector)
+    try:
+        v3_prepared = _prepare_v3_to_v4_fixture(
+            connection, protector, "recovery-db:atomic-v4-v5-no-key-v3",
+        )
+        apply_recovery_migration_v3_to_v4(connection, v3_prepared, verifier=protector)
+        database_path = connection.execute("PRAGMA database_list").fetchone()[2]
+        with sqlite3.connect(database_path) as raw:
+            snapshot = capture_recovery_migration_snapshot(
+                raw, database_id="recovery-db:atomic-v4-v5-no-key",
+            )
+
+        class Signer:
+            def sign(self, key_id, canonical_payload):
+                return protector.protect(canonical_payload)
+
+        with pytest.raises(ValueError, match="legacy anchor verifier unavailable"):
+            prepare_recovery_migration_v4_to_v5(
+                snapshot, verifiers=(), signing_key_id=protector.key_id, signer=Signer(),
+            )
+    finally:
+        connection.close()
+
+
+def test_v4_to_v5_rejects_tampered_parent_record_authenticator(tmp_path):
+    protector = HMACSHA256RecordProtector(_KEY)
+    connection = _schema_v2_migration_fixture(tmp_path / "atomic-v4-v5-record-tamper.db", protector)
+    try:
+        v3_prepared = _prepare_v3_to_v4_fixture(
+            connection, protector, "recovery-db:atomic-v4-v5-record-tamper-v3",
+        )
+        apply_recovery_migration_v3_to_v4(connection, v3_prepared, verifier=protector)
+        connection.execute(
+            "UPDATE prepared_call_recovery SET authenticator = ?",
+            (b"tampered-record-authenticator",),
+        )
+        connection.commit()
+        database_path = connection.execute("PRAGMA database_list").fetchone()[2]
+        with sqlite3.connect(database_path) as raw:
+            snapshot = capture_recovery_migration_snapshot(
+                raw, database_id="recovery-db:atomic-v4-v5-record-tamper",
+            )
+
+        class Signer:
+            def sign(self, key_id, canonical_payload):
+                return protector.protect(canonical_payload)
+
+        with pytest.raises(ValueError, match="recovery record authentication failed"):
+            prepare_recovery_migration_v4_to_v5(
+                snapshot,
+                verifiers=((protector.key_id, protector),),
+                signing_key_id=protector.key_id,
+                signer=Signer(),
+            )
+    finally:
+        connection.close()
+
+
+def test_atomic_v4_to_v5_snapshot_conflict_leaves_schema_unchanged(tmp_path):
+    protector = HMACSHA256RecordProtector(_KEY)
+    connection = _schema_v2_migration_fixture(tmp_path / "atomic-v4-v5-conflict.db", protector)
+    try:
+        prepared = _prepare_v4_to_v5_fixture(
+            connection, protector, "recovery-db:atomic-v4-v5-conflict",
+        )
+        connection.execute(
+            "UPDATE prepared_call_recovery SET state = state WHERE record_id = ?",
+            (_record().record_id,),
+        )
+        connection.commit()
+        with pytest.raises(RecoveryMigrationSnapshotConflict):
+            apply_recovery_migration_v4_to_v5(connection, prepared, verifier=protector)
+        columns = {
+            row["name"] for row in connection.execute(
+                "PRAGMA table_info(prepared_call_recovery)"
+            ).fetchall()
+        }
+        assert "key_id" not in columns
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert not connection.in_transaction
     finally:
         connection.close()
