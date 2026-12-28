@@ -3,7 +3,9 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import hashlib
 import json
+import multiprocessing
 import sqlite3
+import time
 
 import pytest
 
@@ -72,6 +74,61 @@ def _store(path):
     return SQLitePreparedCallRecoveryStore(
         str(path), protector=HMACSHA256RecordProtector(_KEY),
     )
+
+
+def _hold_uncommitted_recovery_write(db_path, record_id, ready):
+    connection = sqlite3.connect(str(db_path), timeout=10, isolation_level=None)
+    try:
+        connection.execute("BEGIN IMMEDIATE")
+        connection.execute(
+            "UPDATE prepared_call_recovery SET record_version = 2, state = 'aborted', "
+            "updated_at = ? WHERE record_id = ?",
+            (datetime.now(timezone.utc).isoformat(), record_id),
+        )
+        connection.execute(
+            "INSERT INTO prepared_call_recovery_events"
+            "(record_id, record_version, event_type, payload_json, created_at) "
+            "VALUES (?, 2, 'record.uncommitted_test', '{}', ?)",
+            (record_id, datetime.now(timezone.utc).isoformat()),
+        )
+        ready.set()
+        while True:
+            time.sleep(1)
+    finally:
+        connection.close()
+
+
+def test_recovery_uncommitted_wal_transaction_rolls_back_after_process_termination(tmp_path):
+    db_path = tmp_path / "recovery.db"
+    store = _store(db_path)
+    record = _record()
+    store.create(record)
+    events_before = store.list_events(record.record_id)
+    store.close()
+
+    context = multiprocessing.get_context("spawn")
+    ready = context.Event()
+    process = context.Process(
+        target=_hold_uncommitted_recovery_write,
+        args=(str(db_path), record.record_id, ready),
+    )
+    process.start()
+    try:
+        assert ready.wait(10), "child process did not establish its uncommitted transaction"
+        process.terminate()
+        process.join(10)
+        assert not process.is_alive(), "child process did not terminate"
+    finally:
+        if process.is_alive():
+            process.kill()
+            process.join(10)
+
+    reopened = _store(db_path)
+    try:
+        assert reopened.get(record.record_id) == record
+        assert reopened.list_events(record.record_id) == events_before
+    finally:
+        reopened.close()
 
 
 def test_recovery_get_rejects_tampered_authenticated_payload(tmp_path):
