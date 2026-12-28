@@ -4,7 +4,7 @@ from dataclasses import FrozenInstanceError
 
 import pytest
 
-from aios_harness.authentication import HMACSHA256RecordProtector
+from aios_harness.recovery import HMACSHA256RecordProtector
 from aios_harness.migration import (
     prepare_recovery_migration_bundle,
     verify_prepared_recovery_migration_bundle,
