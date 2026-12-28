@@ -7,7 +7,8 @@ must never call a remote signer or a remote-capable key resolver.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Protocol
+from types import MappingProxyType
+from typing import Mapping, Protocol
 
 
 class RemotePreparedCallSigner(Protocol):
@@ -99,8 +100,8 @@ class PreparedAuthenticationBundle:
 class StaticLocalPreparedCallVerifierResolver:
     """Immutable in-process registry; never performs network or KMS lookups."""
 
-    def __init__(self, verifiers: dict[str, LocalPreparedCallVerifier]) -> None:
-        if not isinstance(verifiers, dict) or not verifiers:
+    def __init__(self, verifiers: Mapping[str, LocalPreparedCallVerifier]) -> None:
+        if not isinstance(verifiers, Mapping) or not verifiers:
             raise ValueError("local verifier registry must be a non-empty mapping")
         resolved: dict[str, LocalPreparedCallVerifier] = {}
         for key_id, verifier in verifiers.items():
@@ -111,7 +112,7 @@ class StaticLocalPreparedCallVerifierResolver:
             ):
                 raise ValueError("local verifier registry entries must match exact key identities")
             resolved[key_id] = verifier
-        self._verifiers = resolved
+        self._verifiers = MappingProxyType(resolved)
 
     def resolve_local(self, key_id: str) -> LocalPreparedCallVerifier:
         if not isinstance(key_id, str) or not key_id.strip():
