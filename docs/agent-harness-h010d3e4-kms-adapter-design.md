@@ -625,3 +625,5 @@ The complete typed head inventory and verifier key-ID inventory are included in 
 Signing is performed during preparation, outside the SQLite write transaction. The apply phase performs local verification only. The identity head detects event-ID mapping changes relative to its authenticated digest; it does not independently prevent full-database rollback without an external trusted anchor.
 
 This is an adjacent v5→v6 migration primitive, not a unified v1→v7 migration coordinator.
+
+**历史边界：** v5 的源事件链认证信封不包含 `event_id`。因此 v5→v6 只能认证并固定签名迁移快照中观察到的 event-ID 映射，不能证明该映射在快照生成前从未被修改。v6 身份头保护的是迁移时点之后的映射完整性，不会追溯性地赋予历史 event ID 原有的密码学真实性。
