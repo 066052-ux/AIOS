@@ -1,3 +1,5 @@
+from .persistence import PersistenceError, SQLiteCheckpointStore, UnsupportedCheckpointPayload
+from .persistence import PersistenceError, SQLiteCheckpointStore, UnsupportedCheckpointPayload
 from .ops import (
     AcceptanceCase, AcceptanceReport, AcceptanceResult, AcceptanceStatus,
     AuditFinding, AuditReviewer, AuditReviewReport, AuditSeverity, AuditVerdict,
@@ -64,6 +66,8 @@ from .state import (
 )
 
 __all__ = [
+    "PersistenceError", "SQLiteCheckpointStore", "UnsupportedCheckpointPayload",
+    "PersistenceError", "SQLiteCheckpointStore", "UnsupportedCheckpointPayload",
     "AcceptanceCase", "AcceptanceReport", "AcceptanceResult", "AcceptanceStatus",
     "AuditFinding", "AuditReviewer", "AuditReviewReport", "AuditSeverity", "AuditVerdict",
     "HealthCheck", "HealthStatus", "InMemoryMetricRecorder", "MetricEvent",
