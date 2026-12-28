@@ -893,31 +893,32 @@ class SQLitePreparedCallRecoveryStore:
             self._protector, canonical, head["authenticator"],
         ):
             raise RecoveryIntegrityError("recovery event-chain-head authentication failed")
-        if (
-            head["last_event_id"] < anchor["prefix_last_event_id"]
-            or head["last_record_version"] < anchor["prefix_record_version"]
-            or head["last_event_id"] == anchor["prefix_last_event_id"]
-            and (
-                head["last_record_version"] != anchor["prefix_record_version"]
-                or head["chain_digest"] != anchor["prefix_digest"]
-            )
-        ):
-            raise RecoveryIntegrityError("recovery event-chain-head position precedes or conflicts with legacy anchor")
-
-        previous_event_id = anchor["prefix_last_event_id"]
-        previous_version = anchor["prefix_record_version"]
         anchor_event = self._db.execute(
             "SELECT integrity_status, event_digest FROM prepared_call_recovery_events "
             "WHERE record_id = ? AND event_id = ?",
             (record_id, anchor["prefix_last_event_id"]),
         ).fetchone()
-        previous_digest = (
+        anchor_chain_digest = (
             bytes(anchor_event["event_digest"]).hex()
             if anchor_event is not None
             and anchor_event["integrity_status"] == "authenticated"
             and isinstance(anchor_event["event_digest"], bytes)
             else anchor["prefix_digest"]
         )
+        if (
+            head["last_event_id"] < anchor["prefix_last_event_id"]
+            or head["last_record_version"] < anchor["prefix_record_version"]
+            or head["last_event_id"] == anchor["prefix_last_event_id"]
+            and (
+                head["last_record_version"] != anchor["prefix_record_version"]
+                or head["chain_digest"] != anchor_chain_digest
+            )
+        ):
+            raise RecoveryIntegrityError("recovery event-chain-head position precedes or conflicts with legacy anchor")
+
+        previous_event_id = anchor["prefix_last_event_id"]
+        previous_version = anchor["prefix_record_version"]
+        previous_digest = anchor_chain_digest
         events = self._db.execute(
             "SELECT event_id, record_version, event_type, payload_json, created_at, "
             "integrity_status, protocol_version, key_id, previous_digest, event_digest, authenticator "
