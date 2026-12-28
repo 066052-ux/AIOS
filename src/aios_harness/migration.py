@@ -422,7 +422,6 @@ def capture_recovery_migration_snapshot(
             columns = connection.execute(
                 f'PRAGMA table_info("{table_name}")'
             ).fetchall()
-            column_names = [row[1] for row in columns]
             rows = connection.execute(
                 f'SELECT * FROM "{table_name}"'
             ).fetchall()
