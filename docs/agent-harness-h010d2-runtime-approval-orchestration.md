@@ -11,7 +11,7 @@ H010-D2 adds a deliberately narrow, single-step approval-gated tool path. It com
 3. H003 resolves the registered ToolSpec, snapshots and validates arguments, evaluates permission once, and returns an opaque PreparedToolCall without invoking the adapter.
 4. The registered ToolSpec side-effect class must match the PlanStep. Every side-effecting call in this slice must produce REQUIRE_APPROVAL.
 5. H004 creates the approval request bound to the authoritative PermissionRequest and PermissionDecision.
-6. Runtime persists an AWAITING_APPROVAL run/step checkpoint before returning the approval reference. No adapter call occurs while approval is pending.
+6. Runtime writes an AWAITING_APPROVAL run/step checkpoint through the injected CheckpointStore before returning the approval reference. Durability depends on the configured store implementation. No adapter call occurs while approval is pending.
 7. An authorized, non-self approver explicitly approves or rejects through H004. On approval, runtime persists RUNNING before calling `invoke_prepared`.
 8. H003 verifies and consumes the single-use approval against the same request/decision, then invokes the original prepared adapter snapshot.
 9. Runtime persists the normalized outcome, evaluates it with H006, and asks RecoveryPlanner for the next safe action.
