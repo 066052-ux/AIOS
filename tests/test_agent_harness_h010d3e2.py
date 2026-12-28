@@ -2218,18 +2218,22 @@ def test_recovery_store_verifies_mixed_historical_and_active_key_versions(tmp_pa
         new_state=PreparedCallState.ABORTED,
         reason_code="rotate_to_key_b",
     )
-    assert updated.version == 2
+    assert updated.version == record.version + 1
     assert recovery_b.get(record.record_id) == updated
 
     events = recovery_b.list_events(record.record_id)
-    assert [event["record_version"] for event in events] == [1, 2]
+    assert [event["record_version"] for event in events] == list(
+        range(1, updated.version + 1)
+    )
 
     rows = recovery_b._db.execute(
         "SELECT record_version, key_id FROM prepared_call_recovery_events "
         "WHERE record_id = ? ORDER BY record_version",
         (record.record_id,),
     ).fetchall()
-    assert [row["key_id"] for row in rows] == [key_a.key_id, key_b.key_id]
+    assert [row["key_id"] for row in rows] == (
+        [key_a.key_id] * record.version + [key_b.key_id]
+    )
 
     record_row = recovery_b._db.execute(
         "SELECT key_id FROM prepared_call_recovery WHERE record_id = ?",
