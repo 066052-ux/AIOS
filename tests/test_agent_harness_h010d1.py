@@ -118,7 +118,16 @@ def test_fabricated_prepared_call_cannot_bypass_gateway_preparation():
     request = make_request()
     valid = gateway.prepare(request)
     forged_decision = decision_for(valid.permission_request, PermissionEffect.REQUIRE_APPROVAL)
-    forged = PreparedToolCall(request, valid.permission_request, forged_decision, "forged:call", object())
+    forged = PreparedToolCall(request, valid.permission_request, forged_decision, "forged:call", valid.tool_request_digest, object())
     with pytest.raises(PermissionDecisionInvalid, match="not issued"):
         gateway.invoke_prepared(forged, approval_ref="approval:unused")
+    assert adapter.calls == []
+def test_prepared_idempotency_key_mutation_is_rejected():
+    import pytest
+    gateway, adapter = make_gateway(make_approvals())
+    request = make_request()
+    prepared = gateway.prepare(request)
+    request.idempotency_key = "idem:changed"
+    with pytest.raises(PermissionDecisionInvalid, match="changed"):
+        gateway.invoke_prepared(prepared, approval_ref="approval:unused")
     assert adapter.calls == []
