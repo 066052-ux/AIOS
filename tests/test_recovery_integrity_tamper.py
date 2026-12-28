@@ -1937,12 +1937,9 @@ def test_verified_recovery_migration_payloads_returns_exact_signed_inventory(tmp
 
         assert payloads == tuple(sorted(payloads, key=lambda item: (item[0], item[1])))
         assert len(payloads) == len(prepared.bundle.artifacts)
-        assert (
-            snapshot.database_id,
-            "snapshot:migration:plan",
-            next(payload for record_id, purpose, payload in payloads
-                 if purpose == "snapshot:migration:plan"),
-        ) in payloads
+        identities = {(record_id, purpose) for record_id, purpose, _ in payloads}
+        assert len(identities) == len(payloads)
+        assert (snapshot.database_id, "snapshot:migration:plan") in identities
         assert all(isinstance(payload, bytes) and payload for _, _, payload in payloads)
     finally:
         store.close()
