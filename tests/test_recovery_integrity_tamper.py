@@ -1220,3 +1220,12 @@ def test_recovery_v5_to_v6_migration_rejects_preexisting_cross_record_event_id_s
 
     with pytest.raises(RecoveryIntegrityError):
         _store(db_path)
+
+    # The failed migration must roll back both its schema objects and version bump.
+    with sqlite3.connect(db_path) as raw:
+        assert raw.execute("PRAGMA user_version").fetchone()[0] == 5
+        identity_head_table = raw.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+            "AND name = 'prepared_call_recovery_event_id_heads'"
+        ).fetchone()
+        assert identity_head_table is None
