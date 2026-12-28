@@ -1,3 +1,12 @@
+from .approval import (
+    ApprovalEvent,
+    ApprovalEventType,
+    ApprovalRecord,
+    ApprovalService,
+    ApprovalStatus,
+    InMemoryApprovalStore,
+    SQLiteApprovalStore,
+)
 """AIOS Agent Harness contracts and deterministic state model."""
 
 from .contracts import (
@@ -25,6 +34,8 @@ from .state import (
 )
 
 __all__ = [
+    "ApprovalEvent", "ApprovalEventType", "ApprovalRecord", "ApprovalService",
+    "ApprovalStatus", "InMemoryApprovalStore", "SQLiteApprovalStore",
     "EvidenceItem", "EvidenceStatus", "Plan", "PlanStep", "RiskTier",
     "SideEffectClass", "TaskClass", "TaskEnvelope", "ToolCall",
     "ToolOutcome", "ToolResult", "RunRecord", "RunState",

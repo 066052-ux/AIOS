@@ -79,6 +79,9 @@ on:
       - feat/aios-agent-harness-h001-contract-state-v1
       - feat/aios-agent-harness-h002-local-kernel-v1
       - feat/aios-agent-harness-h003-tool-gateway-v1
+      - feat/aios-agent-harness-h004-approval-service-v1
+      - feat/aios-agent-harness-h004-approval-service-v1b
+      - feat/aios-agent-harness-h005-context-kee-adapter-v1
   pull_request:
     branches:
       - perf/kee-m052-f7e-d-index-replay-retention-v1
@@ -136,6 +139,9 @@ on:
       - feat/aios-agent-harness-h001-contract-state-v1
       - feat/aios-agent-harness-h002-local-kernel-v1
       - feat/aios-agent-harness-h003-tool-gateway-v1
+      - feat/aios-agent-harness-h004-approval-service-v1
+      - feat/aios-agent-harness-h004-approval-service-v1b
+      - feat/aios-agent-harness-h005-context-kee-adapter-v1
 
 jobs:
   test:
