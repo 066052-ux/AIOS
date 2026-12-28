@@ -778,23 +778,140 @@ class SQLitePreparedCallRecoveryStore:
             self._migrate_v7()
         self._validate_schema_v7()
 
+    def _legacy_v5_source_fingerprint(self) -> str:
+        """Fingerprint the v4 schema and authenticated data used by key-identity migration."""
+        def normalize(value: Any) -> Any:
+            if isinstance(value, (bytes, bytearray, memoryview)):
+                return {"$blob_hex": bytes(value).hex()}
+            if value is None or isinstance(value, (str, int, float, bool)):
+                return value
+            raise RecoveryIntegrityError("unsupported v5 migration source value")
+
+        tables = (
+            "prepared_call_recovery",
+            "prepared_call_recovery_events",
+            "prepared_call_recovery_legacy_anchors",
+            "prepared_call_recovery_event_chain_heads",
+        )
+        schema = self._db.execute(
+            "SELECT type, name, tbl_name, sql FROM sqlite_master "
+            "WHERE (type = 'table' AND name IN (?, ?, ?, ?)) "
+            "OR (type IN ('index', 'trigger') AND tbl_name IN (?, ?, ?, ?)) "
+            "ORDER BY type, name",
+            (*tables, *tables),
+        ).fetchall()
+        material = {
+            "user_version": self._db.execute("PRAGMA user_version").fetchone()[0],
+            "schema": [[normalize(value) for value in tuple(row)] for row in schema],
+            "tables": {},
+        }
+        for table, order in (
+            ("prepared_call_recovery", "record_id"),
+            ("prepared_call_recovery_events", "event_id"),
+            ("prepared_call_recovery_legacy_anchors", "record_id"),
+            ("prepared_call_recovery_event_chain_heads", "record_id"),
+        ):
+            material["tables"][table] = {
+                "columns": [
+                    [normalize(value) for value in tuple(row)]
+                    for row in self._db.execute(f"PRAGMA table_info({table})").fetchall()
+                ],
+                "rows": [
+                    [normalize(value) for value in tuple(row)]
+                    for row in self._db.execute(
+                        f"SELECT * FROM {table} ORDER BY {order}"
+                    ).fetchall()
+                ],
+            }
+        encoded = json.dumps(
+            material, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+        ).encode("utf-8")
+        return hashlib.sha256(encoded).hexdigest()
+
+    def _prepare_v5_record_key_ids(self) -> tuple[str, tuple[tuple[str, str], ...]]:
+        """Resolve historical verifiers and validate v4 records before the write transaction."""
+        key_rows = self._db.execute(
+            "SELECT key_id FROM prepared_call_recovery_legacy_anchors "
+            "UNION SELECT key_id FROM prepared_call_recovery_event_chain_heads "
+            "UNION SELECT DISTINCT key_id FROM prepared_call_recovery_events "
+            "WHERE integrity_status = 'authenticated'"
+        ).fetchall()
+        key_ids = {row["key_id"] for row in key_rows if row["key_id"]}
+        verifiers = {
+            key_id: _resolve_recovery_verifier(self._key_resolver, key_id)
+            for key_id in key_ids
+        }
+
+        prepared: list[tuple[str, str]] = []
+        self._local_verifier_cache = verifiers
+        try:
+            self._db.execute("BEGIN")
+            source_fingerprint = self._legacy_v5_source_fingerprint()
+            records = self._db.execute(
+                "SELECT * FROM prepared_call_recovery ORDER BY record_id"
+            ).fetchall()
+            for record_row in records:
+                record_id = record_row["record_id"]
+                self._verify_legacy_anchor(record_id)
+                self._verify_event_chain_head(record_id)
+                self._load_row(record_row)
+                anchor = self._db.execute(
+                    "SELECT key_id FROM prepared_call_recovery_legacy_anchors "
+                    "WHERE record_id = ?",
+                    (record_id,),
+                ).fetchone()
+                if anchor is None or not isinstance(anchor["key_id"], str) or not anchor["key_id"]:
+                    raise RecoveryIntegrityError(
+                        "recovery legacy anchor key identity is missing during schema v5 migration"
+                    )
+                prepared.append((record_id, anchor["key_id"]))
+            self._db.execute("COMMIT")
+        except Exception:
+            if self._db.in_transaction:
+                self._db.execute("ROLLBACK")
+            raise
+        finally:
+            self._local_verifier_cache = None
+        return source_fingerprint, tuple(prepared)
+
     def _migrate_v5(self) -> None:
-        """Persist the exact key identity used to authenticate each recovery record."""
+        """Persist verified record key identities using a pre-transaction read and source CAS."""
+        source_fingerprint, prepared_key_ids = self._prepare_v5_record_key_ids()
         try:
             self._db.execute("BEGIN IMMEDIATE")
-            columns = {row["name"] for row in self._db.execute("PRAGMA table_info(prepared_call_recovery)").fetchall()}
-            if "key_id" not in columns:
-                self._db.execute("ALTER TABLE prepared_call_recovery ADD COLUMN key_id TEXT")
-            rows = self._db.execute("SELECT r.record_id, a.key_id FROM prepared_call_recovery r JOIN prepared_call_recovery_legacy_anchors a ON a.record_id = r.record_id").fetchall()
-            for row in rows:
-                record_row = self._db.execute("SELECT * FROM prepared_call_recovery WHERE record_id = ?", (row["record_id"],)).fetchone()
-                if record_row is None:
-                    raise RecoveryIntegrityError("recovery record disappeared during schema v5 migration")
-                self._load_row(record_row)
-                self._db.execute("UPDATE prepared_call_recovery SET key_id = ? WHERE record_id = ?", (row["key_id"], row["record_id"]))
-            missing = self._db.execute("SELECT 1 FROM prepared_call_recovery WHERE key_id IS NULL OR key_id = '' LIMIT 1").fetchone()
+            if self._legacy_v5_source_fingerprint() != source_fingerprint:
+                raise RecoveryVersionConflict(
+                    "recovery v4 source changed while record key identities were being prepared"
+                )
+            columns = {
+                row["name"] for row in self._db.execute(
+                    "PRAGMA table_info(prepared_call_recovery)"
+                ).fetchall()
+            }
+            if "key_id" in columns:
+                raise RecoveryIntegrityError(
+                    "recovery record key identity column exists before schema v5 migration"
+                )
+            self._db.execute(
+                "ALTER TABLE prepared_call_recovery ADD COLUMN key_id TEXT"
+            )
+            for record_id, key_id in prepared_key_ids:
+                self._db.execute(
+                    "UPDATE prepared_call_recovery SET key_id = ? WHERE record_id = ?",
+                    (key_id, record_id),
+                )
+                if self._db.execute("SELECT changes()").fetchone()[0] != 1:
+                    raise RecoveryVersionConflict(
+                        "recovery record changed while schema v5 key identity was being applied"
+                    )
+            missing = self._db.execute(
+                "SELECT 1 FROM prepared_call_recovery "
+                "WHERE key_id IS NULL OR key_id = '' LIMIT 1"
+            ).fetchone()
             if missing is not None:
-                raise RecoveryIntegrityError("recovery record key identity is missing during schema v5 migration")
+                raise RecoveryIntegrityError(
+                    "recovery record key identity is missing during schema v5 migration"
+                )
             self._db.execute("PRAGMA user_version = 5")
             self._db.execute("COMMIT")
         except Exception:
