@@ -6,6 +6,7 @@ from aios_harness.approval import (
 from aios_harness.contracts import SideEffectClass, ToolOutcome
 from aios_harness.gateway import (
     AdapterResult, PermissionDecision, PermissionDecisionInvalid, PermissionEffect, ToolGateway,
+    ToolSchemaError,
     ToolRegistry, ToolRequest, ToolSpec,
 )
 from aios_harness.recovery import (
@@ -216,5 +217,43 @@ def test_unknown_adapter_outcome_is_persisted_and_never_retried(tmp_path):
     with pytest.raises(RecoveryBindingError):
         coordinator.execute_approved(record.record_id, tool)
     assert len(adapter.calls) == 1
+    approval_store._connection.close()
+    recovery.close()
+
+
+
+def test_changed_registered_tool_schema_fails_closed_after_restart(tmp_path):
+    recovery, approval_store, approval, registry, adapter, policy, gateway, coordinator = make_stack(tmp_path)
+    tool = request()
+    prepared = gateway.prepare(tool)
+    record = coordinator.create_record(run_id="run:schema", prepared=prepared, policy_version="policy:v1")
+    approval_record = approval.create_request(
+        prepared.permission_request, prepared.permission_decision, requested_by=tool.actor_ref,
+    )
+    coordinator.bind_approval(record.record_id, approval_record.approval_ref)
+    approval.approve(approval_record.approval_ref, approver_ref="approver:1")
+
+    changed_registry = ToolRegistry()
+    changed_adapter = Adapter()
+    changed_registry.register(ToolSpec(
+        "crm", "v1", "update_customer",
+        {
+            "type": "object",
+            "properties": {"customer_id": {"type": "string", "minLength": 50}},
+            "required": ["customer_id"],
+            "additionalProperties": False,
+        },
+        side_effect_class=SideEffectClass.CONSEQUENTIAL,
+    ), changed_adapter)
+    changed_gateway = ToolGateway(
+        changed_registry, policy, approval_verifier=approval,
+        prepared_call_restore_authorizer=SQLitePreparedCallRestoreAuthorizer(recovery, approval),
+    )
+    changed_coordinator = PreparedCallRecoveryCoordinator(
+        recovery_store=recovery, approval_service=approval, tool_gateway=changed_gateway,
+    )
+    with pytest.raises(ToolSchemaError):
+        changed_coordinator.restore(record.record_id, tool)
+    assert changed_adapter.calls == []
     approval_store._connection.close()
     recovery.close()
