@@ -634,14 +634,12 @@ def test_migration_plan_rejects_non_contiguous_steps():
     connection = _snapshot_connection()
     snapshot = capture_recovery_migration_snapshot(connection, database_id="db:plan:tamper")
     plan = build_recovery_migration_plan(snapshot, target_schema_version=7)
-    malformed = replace(plan, steps=plan.steps[1:])
-
     with pytest.raises(ValueError, match="every adjacent"):
         RecoveryMigrationPlan(
-            database_id=malformed.database_id,
-            snapshot_digest=malformed.snapshot_digest,
-            source_schema_version=malformed.source_schema_version,
-            target_schema_version=malformed.target_schema_version,
-            migration_id=malformed.migration_id,
-            steps=malformed.steps,
+            database_id=plan.database_id,
+            snapshot_digest=plan.snapshot_digest,
+            source_schema_version=plan.source_schema_version,
+            target_schema_version=plan.target_schema_version,
+            migration_id=plan.migration_id,
+            steps=plan.steps[1:],
         )
