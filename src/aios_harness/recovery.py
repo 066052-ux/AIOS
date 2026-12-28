@@ -340,10 +340,12 @@ class SQLitePreparedCallRecoveryStore:
                 )
                 self._db.execute("COMMIT")
             except sqlite3.IntegrityError as exc:
-                self._db.execute("ROLLBACK")
+                if self._db.in_transaction:
+                    self._db.execute("ROLLBACK")
                 raise RecoveryVersionConflict("recovery record already exists") from exc
             except sqlite3.Error as exc:
-                self._db.execute("ROLLBACK")
+                if self._db.in_transaction:
+                    self._db.execute("ROLLBACK")
                 raise RecoveryStoreError("unable to create recovery record") from exc
 
     def get(self, record_id: str) -> PreparedCallRecoveryRecord:
@@ -416,13 +418,16 @@ class SQLitePreparedCallRecoveryStore:
                 self._db.execute("COMMIT")
                 return updated
             except (RecoveryRecordNotFound, RecoveryVersionConflict, RecoveryTransitionError, RecoveryIntegrityError, RecoveryProtectionError):
-                self._db.execute("ROLLBACK")
+                if self._db.in_transaction:
+                    self._db.execute("ROLLBACK")
                 raise
             except sqlite3.Error as exc:
-                self._db.execute("ROLLBACK")
+                if self._db.in_transaction:
+                    self._db.execute("ROLLBACK")
                 raise RecoveryStoreError("transactional recovery transition failed") from exc
             except Exception:
-                self._db.execute("ROLLBACK")
+                if self._db.in_transaction:
+                    self._db.execute("ROLLBACK")
                 raise
 
     def list_events(self, record_id: str, *, after_event_id: int = 0, limit: int = 100) -> tuple[dict[str, Any], ...]:
