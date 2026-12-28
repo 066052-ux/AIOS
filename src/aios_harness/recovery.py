@@ -792,7 +792,7 @@ def _apply_recovery_schema_v5(
 ) -> None:
     """Apply v4→v5 key-identity writes inside the caller-owned transaction."""
     columns = {
-        row["name"]
+        row[1]
         for row in connection.execute(
             "PRAGMA table_info(prepared_call_recovery)"
         ).fetchall()
@@ -816,7 +816,7 @@ def _apply_recovery_schema_v5(
                 "SELECT key_id FROM prepared_call_recovery WHERE record_id = ?",
                 (record_id,),
             ).fetchone()
-            if existing_key is None or existing_key["key_id"] != expected_key_id:
+            if existing_key is None or existing_key[0] != expected_key_id:
                 raise RecoveryIntegrityError(
                     "existing recovery record key identity does not match its legacy anchor"
                 )
