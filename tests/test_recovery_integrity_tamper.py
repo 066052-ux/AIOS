@@ -2097,3 +2097,53 @@ def test_atomic_v6_to_v7_rolls_back_ddl_and_version_on_injected_apply_failure(
         assert not connection.in_transaction
     finally:
         connection.close()
+
+
+def test_atomic_v6_to_v7_supports_empty_event_history_with_zero_high_water(tmp_path):
+    db_path = tmp_path / "atomic-v6-v7-empty.db"
+    connection = _schema_v6_migration_fixture(db_path)
+    connection.execute("DELETE FROM prepared_call_recovery_events")
+    connection.commit()
+    protector = HMACSHA256RecordProtector(_KEY)
+    try:
+        prepared = _prepare_v6_to_v7_fixture(
+            connection, protector, "recovery-db:atomic-v6-v7-empty",
+        )
+        assert apply_recovery_migration_v6_to_v7(
+            connection, prepared, protector,
+        ) == 0
+        assert connection.execute(
+            "SELECT high_water FROM prepared_call_recovery_event_id_allocator"
+        ).fetchone()[0] == 0
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 7
+    finally:
+        connection.close()
+
+
+def test_atomic_v6_to_v7_verification_failure_rolls_back_without_schema_change(tmp_path):
+    db_path = tmp_path / "atomic-v6-v7-invalid-signature.db"
+    connection = _schema_v6_migration_fixture(db_path)
+    protector = HMACSHA256RecordProtector(_KEY)
+    try:
+        prepared = _prepare_v6_to_v7_fixture(
+            connection, protector, "recovery-db:atomic-v6-v7-invalid-signature",
+        )
+
+        class RejectingVerifier:
+            key_id = protector.key_id
+
+            def verify(self, canonical_payload, authenticator):
+                return False
+
+        with pytest.raises(Exception, match="signature|authentic|verification"):
+            apply_recovery_migration_v6_to_v7(
+                connection, prepared, RejectingVerifier(),
+            )
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 6
+        assert connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' "
+            "AND name='prepared_call_recovery_event_id_allocator'"
+        ).fetchone() is None
+        assert not connection.in_transaction
+    finally:
+        connection.close()
