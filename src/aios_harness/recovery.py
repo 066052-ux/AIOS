@@ -42,7 +42,7 @@ class RecoveryProtectionError(RecoveryStoreError):
     pass
 
 
-class RecoveryKeyUnavailable(RecoveryStoreError):
+class RecoveryKeyUnavailable(RecoveryIntegrityError):
     """The exact historical key version required for verification is unavailable."""
 
 
