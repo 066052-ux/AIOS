@@ -1515,6 +1515,7 @@ def test_e4_approval_creation_failure_aborts_durable_record_and_discards_h003(tm
     case = make_case(tmp_path)
     runtime, approval, adapter, policy, recovery, _, request, _, _, _ = case
     pending_before = dict(runtime._pending)
+    policy_calls_before = policy.calls
     coordinator = runtime.recovery_coordinator
     original_prepare = runtime.tool_gateway.prepare
     original_create_record = coordinator.create_record
@@ -1556,13 +1557,14 @@ def test_e4_approval_creation_failure_aborts_durable_record_and_discards_h003(tm
     assert discarded == [(captured["prepared_ref"], True)]
     assert runtime._pending == pending_before
     assert adapter.calls == []
-    assert policy.calls == 1
+    assert policy.calls == policy_calls_before + 1
 
 
 def test_e4_approval_binding_failure_aborts_durable_record_and_discards_h003(tmp_path):
     case = make_case(tmp_path)
     runtime, approval, adapter, policy, recovery, _, request, _, _, _ = case
     pending_before = dict(runtime._pending)
+    policy_calls_before = policy.calls
     coordinator = runtime.recovery_coordinator
     captured = {}
     original_prepare = runtime.tool_gateway.prepare
@@ -1616,4 +1618,4 @@ def test_e4_approval_binding_failure_aborts_durable_record_and_discards_h003(tmp
     # not add or remove entries belonging to that existing run.
     assert runtime._pending == pending_before
     assert adapter.calls == []
-    assert policy.calls == 1
+    assert policy.calls == policy_calls_before + 1
