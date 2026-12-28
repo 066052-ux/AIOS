@@ -745,7 +745,7 @@ class SQLitePreparedCallRecoveryStore:
         if not required.issubset(columns):
             raise RecoveryIntegrityError("recovery legacy-anchor schema is incomplete")
         version = self._db.execute("PRAGMA user_version").fetchone()[0]
-        if version != self.SCHEMA_VERSION:
+        if version < 3 or version > self.SCHEMA_VERSION:
             raise RecoveryIntegrityError("recovery legacy-anchor schema version is inconsistent")
 
     def _migrate_v4(self) -> None:
