@@ -3394,3 +3394,47 @@ def test_full_prepared_migration_sequence_v1_to_v7_handles_empty_legacy_store(
         assert not connection.in_transaction
     finally:
         connection.close()
+
+
+def test_migration_sequence_uses_caller_resolved_historical_verifiers(tmp_path):
+    protector = HMACSHA256RecordProtector(_KEY)
+    connection = _schema_v2_migration_fixture(
+        tmp_path / "sequence-external-verifiers.db", protector,
+    )
+
+    class Signer:
+        def sign(self, key_id, canonical_payload):
+            return protector.protect(canonical_payload)
+
+    class RejectingVerifier:
+        key_id = protector.key_id
+
+        def verify(self, canonical_payload, authenticator):
+            return False
+
+    try:
+        sequence = prepare_full_recovery_migration_sequence(
+            connection,
+            database_id="recovery-db:sequence-external-verifiers",
+            signing_key_id=protector.key_id,
+            signer=Signer(),
+            verifiers=((protector.key_id, protector),),
+        )
+        typed_v3_v4 = sequence.steps[1]
+        substituted = replace(
+            typed_v3_v4,
+            legacy_anchor_verifiers=((protector.key_id, RejectingVerifier()),),
+        )
+        altered_sequence = replace(
+            sequence,
+            steps=(sequence.steps[0], substituted, *sequence.steps[2:]),
+        )
+        # The sequence's caller-resolved key inventory is authoritative;
+        # embedded verifier objects are not trusted at apply time.
+        verify_prepared_recovery_migration_sequence(
+            altered_sequence,
+            verifiers=((protector.key_id, protector),),
+            legacy_record_verifiers=((protector.key_id, protector),),
+        )
+    finally:
+        connection.close()
