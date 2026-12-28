@@ -209,3 +209,16 @@ def test_terminal_states_cannot_be_reopened(tmp_path):
                 "prepared:1", expected_version=done.version,
                 new_state=PreparedCallState.FAILED, reason_code="rewrite",
             )
+
+
+
+def test_decision_request_digest_must_match_recovery_binding():
+    with pytest.raises(ValueError):
+        record(decision_request_digest="b" * 64)
+
+
+def test_recovery_record_preserves_original_permission_decision_fields():
+    item = record()
+    assert item.decision_effect == "require_approval"
+    assert item.decision_reason_code == "approval_required"
+    assert len(item.decision_request_digest) == 64
