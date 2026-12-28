@@ -94,6 +94,7 @@ on:
       - feat/aios-agent-harness-h010d3c-gateway-restore
       - feat/aios-agent-harness-h010d3d-recovery-runtime
       - feat/aios-agent-harness-h010d3e-runtime-recovery-integration-design
+      - feat/aios-agent-harness-h010d3e1-runtime-bridge
   pull_request:
     branches:
       - perf/kee-m052-f7e-d-index-replay-retention-v1
@@ -167,6 +168,7 @@ on:
       - feat/aios-agent-harness-h010d3c-gateway-restore
       - feat/aios-agent-harness-h010d3d-recovery-runtime
       - feat/aios-agent-harness-h010d3e-runtime-recovery-integration-design
+      - feat/aios-agent-harness-h010d3e1-runtime-bridge
 
 jobs:
   test:
