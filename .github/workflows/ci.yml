@@ -129,6 +129,7 @@ on:
       - feat/kee-m052-f7e-d-retention-reliability-v1
       - feat/kee-m052-f7e-d-retention-maintenance-v1
       - feat/kee-m052-f7e-d-replay-pending-retention-v1
+      - feat/aios-agent-harness-architecture-v1
 
 jobs:
   test:
