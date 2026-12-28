@@ -3176,3 +3176,65 @@ def test_atomic_migration_sequence_rolls_back_all_steps_on_late_failure(
         assert not connection.in_transaction
     finally:
         connection.close()
+
+
+def test_prepared_migration_sequence_rejects_manifest_tampering(tmp_path):
+    protector = HMACSHA256RecordProtector(_KEY)
+    connection = _schema_v2_migration_fixture(
+        tmp_path / "atomic-sequence-manifest-tamper.db", protector,
+    )
+    try:
+        sequence = _prepare_v2_to_v4_sequence(
+            connection, protector, "recovery-db:atomic-sequence-manifest-tamper",
+        )
+        altered = replace(
+            sequence,
+            manifest_payload=sequence.manifest_payload + b"-tampered",
+        )
+        with pytest.raises(ValueError, match="sequence manifest authentication failed"):
+            verify_prepared_recovery_migration_sequence(
+                altered,
+                verifiers=((protector.key_id, protector),),
+                legacy_record_verifiers=((protector.key_id, protector),),
+            )
+    finally:
+        connection.close()
+
+
+def test_prepared_migration_sequence_rejects_reordered_steps(tmp_path):
+    protector = HMACSHA256RecordProtector(_KEY)
+    connection = _schema_v2_migration_fixture(
+        tmp_path / "atomic-sequence-reorder.db", protector,
+    )
+    try:
+        sequence = _prepare_v2_to_v4_sequence(
+            connection, protector, "recovery-db:atomic-sequence-reorder",
+        )
+        with pytest.raises(ValueError, match="schema chain is discontinuous"):
+            replace(sequence, steps=tuple(reversed(sequence.steps)))
+    finally:
+        connection.close()
+
+
+def test_prepared_migration_sequence_binds_each_stage_artifact(tmp_path):
+    protector = HMACSHA256RecordProtector(_KEY)
+    connection = _schema_v2_migration_fixture(
+        tmp_path / "atomic-sequence-stage-tamper.db", protector,
+    )
+    try:
+        sequence = _prepare_v2_to_v4_sequence(
+            connection, protector, "recovery-db:atomic-sequence-stage-tamper",
+        )
+        altered_stage = replace(
+            sequence.steps[0],
+            manifest_authenticator=sequence.steps[0].manifest_authenticator + b"-tampered",
+        )
+        altered = replace(sequence, steps=(altered_stage, *sequence.steps[1:]))
+        with pytest.raises(ValueError, match="sequence manifest authentication failed"):
+            verify_prepared_recovery_migration_sequence(
+                altered,
+                verifiers=((protector.key_id, protector),),
+                legacy_record_verifiers=((protector.key_id, protector),),
+            )
+    finally:
+        connection.close()
