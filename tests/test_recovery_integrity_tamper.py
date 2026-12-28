@@ -2135,7 +2135,7 @@ def test_atomic_v6_to_v7_verification_failure_rolls_back_without_schema_change(t
             def verify(self, canonical_payload, authenticator):
                 return False
 
-        with pytest.raises(Exception, match="signature|authentic|verification"):
+        with pytest.raises(ValueError, match="manifest verification failed"):
             apply_recovery_migration_v6_to_v7(
                 connection, prepared, RejectingVerifier(),
             )
