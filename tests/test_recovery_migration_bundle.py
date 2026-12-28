@@ -573,7 +573,7 @@ def test_complete_inventory_rejects_malformed_snapshot_metadata(mutate, message)
     ("source", "target", "expected_steps"),
     [
         (1, 7, [
-            "schema-v2-authentication-metadata",
+            "schema-v2-event-integrity-metadata",
             "schema-v3-legacy-prefix-anchors",
             "schema-v4-authenticated-event-chain",
             "schema-v5-key-identity-and-resolution",
