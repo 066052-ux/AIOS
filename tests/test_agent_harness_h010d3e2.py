@@ -365,3 +365,48 @@ def test_wrong_recovery_authentication_key_fails_closed(tmp_path):
     with pytest.raises(RecoveryIntegrityError):
         wrong_key_store.get(pending.recovery_record_id)
     assert adapter.calls == []
+
+
+
+def test_h004_rejection_is_synchronized_and_checkpoint_cancelled(tmp_path):
+    case = make_case(tmp_path)
+    _, approval, adapter, _, recovery, checkpoints, request, pending, record, reconciler = case
+    approval.reject(pending.approval_ref, approver_ref="approver:1")
+
+    result = reconcile(case)
+
+    assert result.classification is RestartRecoveryClass.REJECTED
+    assert recovery.get(pending.recovery_record_id).state is PreparedCallState.REJECTED
+    assert result.checkpoint_state is RunState.CANCELLED
+    assert checkpoints.load(request.run_id).steps[0].state is StepState.CANCELLED
+    assert adapter.calls == []
+
+
+def test_h004_revocation_is_synchronized_and_checkpoint_cancelled(tmp_path):
+    case = make_case(tmp_path)
+    _, approval, adapter, _, recovery, checkpoints, request, pending, record, reconciler = case
+    approval.revoke(pending.approval_ref, actor_ref="approver:1")
+
+    result = reconcile(case)
+
+    assert result.classification is RestartRecoveryClass.REVOKED
+    assert recovery.get(pending.recovery_record_id).state is PreparedCallState.REVOKED
+    assert result.checkpoint_state is RunState.CANCELLED
+    assert checkpoints.load(request.run_id).steps[0].state is StepState.CANCELLED
+    assert adapter.calls == []
+
+
+def test_d3_approved_with_h004_pending_is_conflict(tmp_path):
+    case = make_case(tmp_path)
+    _, approval, adapter, _, recovery, _, request, pending, record, reconciler = case
+    recovery.transition(
+        pending.recovery_record_id, expected_version=2,
+        new_state=PreparedCallState.APPROVED, reason_code="invalid_unsynced_approval",
+    )
+
+    result = reconcile(case)
+
+    assert result.classification is RestartRecoveryClass.CONFLICT
+    assert result.reason_code == "recovery_approved_but_h004_not_approved"
+    assert result.approval_status is ApprovalStatus.PENDING
+    assert adapter.calls == []
