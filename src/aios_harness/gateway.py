@@ -400,6 +400,7 @@ class ToolGateway:
         *,
         approval_verifier: ApprovalVerifier | None = None,
         max_prepared_calls: int = 256,
+        prepared_ttl_seconds: float = 300.0,
     ) -> None:
         if not isinstance(registry, ToolRegistry):
             raise ValueError("registry must be a ToolRegistry")
@@ -409,10 +410,13 @@ class ToolGateway:
             raise ValueError("approval_verifier must implement verify")
         if isinstance(max_prepared_calls, bool) or not isinstance(max_prepared_calls, int) or max_prepared_calls < 1:
             raise ValueError("max_prepared_calls must be a positive integer")
+        if isinstance(prepared_ttl_seconds, bool) or not isinstance(prepared_ttl_seconds, (int, float)) or not isfinite(prepared_ttl_seconds) or prepared_ttl_seconds <= 0:
+            raise ValueError("prepared_ttl_seconds must be finite and positive")
         self._registry = registry
         self._permission_evaluator = permission_evaluator
         self._approval_verifier = approval_verifier
         self._max_prepared_calls = max_prepared_calls
+        self._prepared_ttl_seconds = float(prepared_ttl_seconds)
         self._prepared_calls: dict[str, tuple[PreparedToolCall, ToolSpec, ToolAdapter]] = {}
         self._lock = RLock()
 
@@ -501,6 +505,10 @@ class ToolGateway:
             if stored is None or stored[0] is not prepared:
                 raise PermissionDecisionInvalid("prepared call is unknown, already consumed, or issued by another gateway")
             _, spec, adapter = stored
+            age_seconds = (datetime.now(timezone.utc) - prepared.prepared_at).total_seconds()
+            if age_seconds < 0 or age_seconds > self._prepared_ttl_seconds:
+                del self._prepared_calls[prepared.prepared_ref]
+                raise PermissionDecisionInvalid("prepared permission decision expired; prepare a new request")
             request = prepared.request
             _validate_arguments(request.arguments, spec.argument_schema)
             if _json_digest(request.arguments) != prepared.permission_request.arguments_digest:
