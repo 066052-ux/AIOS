@@ -856,14 +856,8 @@ class SQLitePreparedCallRecoveryStore:
             "SELECT prefix_last_event_id, prefix_record_version, prefix_digest, key_id "
             "FROM prepared_call_recovery_legacy_anchors WHERE record_id = ?", (record_id,),
         ).fetchone()
-        record_row = self._db.execute(
-            "SELECT record_version FROM prepared_call_recovery WHERE record_id = ?",
-            (record_id,),
-        ).fetchone()
         if head is None or anchor is None:
             raise RecoveryIntegrityError("recovery event-chain head or legacy anchor is missing")
-        if record_row is None:
-            raise RecoveryRecordNotFound(record_id)
         if head["key_id"] != self._protector.key_id or head["key_id"] != anchor["key_id"]:
             raise RecoveryIntegrityError("recovery event-chain-head key identity is unavailable")
         if head["protocol_version"] != 1:
@@ -942,7 +936,6 @@ class SQLitePreparedCallRecoveryStore:
             head["last_event_id"] != previous_event_id
             or head["last_record_version"] != previous_version
             or head["chain_digest"] != previous_digest
-            or record_row["record_version"] != head["last_record_version"]
         ):
             raise RecoveryIntegrityError("recovery event-chain head does not match authenticated event history")
 
