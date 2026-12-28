@@ -877,6 +877,14 @@ class SQLitePreparedCallRecoveryStore:
         ).fetchone()
         if head is None or anchor is None:
             raise RecoveryIntegrityError("recovery event-chain head or legacy anchor is missing")
+        record_index = self._db.execute(
+            "SELECT record_version FROM prepared_call_recovery WHERE record_id = ?",
+            (record_id,),
+        ).fetchone()
+        if record_index is None:
+            raise RecoveryRecordNotFound(record_id)
+        if head["last_record_version"] != record_index["record_version"]:
+            raise RecoveryIntegrityError("recovery record index version does not match authenticated event-chain head")
         if head["key_id"] != self._protector.key_id or head["key_id"] != anchor["key_id"]:
             raise RecoveryIntegrityError("recovery event-chain-head key identity is unavailable")
         if head["protocol_version"] != 1:
@@ -1336,9 +1344,8 @@ class SQLitePreparedCallRecoveryStore:
                 "SELECT * FROM prepared_call_recovery WHERE record_id = ?", (record_id,)
             ).fetchone()
             if parent_row is not None:
-                # Keep the historical missing-record behavior (empty event tuple),
-                # but authenticate the parent record whenever an event stream exists.
-                self._load_row(parent_row)
+                # Event listing authenticates its own chain and the indexed version,
+                # without making unrelated record-payload authentication a prerequisite.
                 self._verify_legacy_anchor(record_id)
                 self._verify_event_chain_head(record_id)
             rows = self._db.execute(
