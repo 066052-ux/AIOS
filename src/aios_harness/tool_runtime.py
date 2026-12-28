@@ -74,6 +74,7 @@ class ToolRunResult:
     evaluation: EvaluationReport | None = None
     recovery: RecoveryPlan | None = None
     completed: bool = False
+    recovery_record_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -221,6 +222,7 @@ class ApprovalGatedToolRuntime:
         return ToolRunResult(
             run_id=request.run_id, checkpoint=checkpoint, pending_approval=True,
             approval_ref=approval.approval_ref,
+            recovery_record_id=recovery_record.record_id if recovery_record is not None else None,
         )
 
     def approve(self, run_id: str, approval_ref: str, *, approver_ref: str) -> ToolRunResult:
