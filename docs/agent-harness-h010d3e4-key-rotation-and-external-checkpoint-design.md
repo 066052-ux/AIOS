@@ -171,3 +171,36 @@ The policy for service outage must be explicit per operation class. A read-only 
 ## 8. Implementation gate
 
 Do not implement schema changes until the host key-resolver contract, key-retention policy, checkpoint service trust model, deployment identity, outage policy, and per-record versus batch checkpoint choice are approved. The implementation should be split into independent PR slices: (1) resolver and mixed-key verification, (2) rotation lifecycle tests, (3) external checkpoint protocol and outbox, and (4) rollback-detection acceptance tests.
+
+
+## 9. Existing KEE trust infrastructure: reuse before adding components
+
+A repository audit at PR head `aab830cd05c558b7f0e40312545409ce25dca2d3` found existing M052/F7E trust components that overlap materially with the external-checkpoint requirements. The implementation must integrate with these components where their contracts fit; it must not create a second competing checkpoint, Merkle, receipt, or root-rotation protocol.
+
+| Existing component | Existing capability | Integration relevance / boundary |
+|---|---|---|
+| `kee.anchor_protocol` | Canonical checkpoint envelope, domain-separated digest, Ed25519 producer signatures, signed receipt validation | Candidate wire format for publishing a recovery chain-head checkpoint. Confirm its tenant/stream identity and sequence semantics can represent H010 recovery scope without weakening exact-field validation. |
+| `kee.anchor_outbox.SQLiteAnchorOutbox` | Local-transaction enqueue, durable pending state, idempotent retry, receipt signature verification, conflict state | Candidate publication mechanism. Its enqueue operation must share the exact SQLite transaction that advances the H010 record/event/chain head; do not use its convenience transaction as a substitute for atomic integration. |
+| `kee.anchor_store.SQLiteAnchorService` | Reference anchor service and monotonic stream sequence / receipt behavior | Test/reference adapter only unless deployment proves independent administration and durability. A SQLite service is not automatically an external trust domain. |
+| `kee.anti_rollback` | Signed epoch manifest, deterministic sorted entries, Merkle root and inclusion proofs, verifier high-water contract, rollback/equivocation/uncheckpointed-progress classifications | Candidate batch-level anti-rollback layer. Its `SQLiteVerifierHighWater` and `SQLitePublicationStore` are local reference adapters; the publication test explicitly reports `durable=False`. Production authority and high-water storage must be independently administered. |
+| `kee.snapshot_witness_ledger` and witness modules | Quorum-attested snapshots, monotonic generations, predecessor binding, persisted certificate verification, witness synchronization | Candidate independent witness evidence for deployment-level snapshots. Scope and snapshot contents must explicitly include H010 chain heads. |
+| `kee.root_of_roots_rotation` | Dual-threshold old/new Root-of-Roots transition verification, sequence/predecessor checks, threshold floor | Existing trust-root transition primitive for verifier/authority key governance; it does not itself resolve HMAC record-protector keys. |
+
+### Required integration decisions
+
+1. Decide whether H010 publishes one checkpoint per recovery record/stream or contributes its chain heads to an existing complete deployment snapshot. Prefer the existing anti-rollback manifest and snapshot-witness flow if the required scope and freshness semantics can be satisfied.
+2. Define a stable mapping from H010 deployment/database identity and `record_id` to the anchor protocol's `tenant_id` / `stream_id`. Do not overload identifiers or leak sensitive record metadata into public checkpoint payloads.
+3. Bind the H010 authenticated chain-head digest, last event ID, last record version, and event count into the checkpoint's `local_head_sha256`, `sequence`, and `event_count` semantics through a versioned, documented canonical adapter. The mapping must be collision-resistant and deterministic.
+4. Reuse `SQLiteAnchorOutbox.enqueue_in_transaction()` only after proving it can be called on the same connection and transaction owned by `SQLitePreparedCallRecoveryStore`. If the current store's private connection model prevents safe composition, introduce a narrow transaction callback/port rather than opening a second connection.
+5. Keep `UNANCHORED` / pending state explicit. The outbox's `local_committed_unanchored`, `anchor_pending`, `anchored`, and `anchor_conflict` states are a useful existing state vocabulary; define exact H010 operation policy for each state.
+6. Use the anti-rollback verifier high-water and/or snapshot-witness quorum to detect a restored older database. A local anchor service or high-water SQLite file on the same restore domain is not independent evidence.
+7. Treat root-of-roots rotation as authority-governance support only. Design the HMAC `PreparedCallRecordKeyResolver` separately, or define an explicit bridge to existing `anchor_keys` abstractions after reviewing their exact contracts.
+
+### Evidence found during the audit
+
+- `tests/test_anchor_outbox.py` covers atomic enqueue rollback with a caller's local event transaction, exact retry idempotency, sequence-fork rejection, verified receipt transition, accept-then-timeout retry, invalid receipt rejection, transport outage, unknown anchor key, and no resubmission after anchoring.
+- `tests/test_anti_rollback.py` covers deterministic Merkle behavior, signed manifest validation, verifier high-water monotonicity/fork detection, publication idempotency with explicit non-durability, and rollback/equivocation/uncheckpointed-progress classification.
+- `tests/test_snapshot_witness_ledger.py` covers monotonic quorum-attested generations, exact retry, equivocation, predecessor/gap rejection, and persisted certificate/signature tampering.
+- `tests/test_root_of_roots_rotation.py` covers dual-threshold root rotation and transition-chain validation.
+
+These are existing component-level tests, not evidence that H010 recovery events are already anchored or rollback-protected. Integration remains unimplemented and must have dedicated end-to-end tests.
