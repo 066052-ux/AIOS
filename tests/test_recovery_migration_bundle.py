@@ -16,6 +16,8 @@ from aios_harness.migration import (
     assert_recovery_migration_snapshot_unchanged,
     RecoveryMigrationSnapshotConflict,
     verify_prepared_recovery_migration_bundle_for_snapshot,
+    prepare_complete_recovery_migration_bundle_from_snapshot,
+    verify_complete_recovery_migration_bundle_for_snapshot,
 )
 
 
@@ -441,4 +443,51 @@ def test_snapshot_bound_bundle_verification_rejects_other_database_state():
     with pytest.raises(RecoveryMigrationSnapshotConflict, match="not bound"):
         verify_prepared_recovery_migration_bundle_for_snapshot(
             bundle, changed, signer.protector,
+        )
+
+
+
+def test_complete_migration_bundle_derives_every_table_schema_and_row():
+    connection = _snapshot_connection()
+    snapshot = capture_recovery_migration_snapshot(connection, database_id="db:complete")
+    signer = _HMACSignerAdapter(HMACSHA256RecordProtector(
+        b"migration-key-material-32-bytes!!", key_id="kms:migration:v1",
+    ))
+
+    bundle = prepare_complete_recovery_migration_bundle_from_snapshot(
+        snapshot, target_schema_version=7, key_id=signer.key_id, signer=signer,
+    )
+
+    # One database metadata artifact, six table-schema artifacts, six row artifacts.
+    assert len(bundle.artifacts) == 13
+    purposes = [artifact.purpose for artifact in bundle.artifacts]
+    assert "snapshot:database:metadata" in purposes
+    assert sum(purpose.endswith(":schema") for purpose in purposes) == 6
+    assert sum(":row:" in purpose for purpose in purposes) == 6
+    verify_complete_recovery_migration_bundle_for_snapshot(
+        bundle, snapshot, signer.protector,
+    )
+
+
+def test_complete_migration_bundle_rejects_validly_signed_but_incomplete_inventory():
+    connection = _snapshot_connection()
+    snapshot = capture_recovery_migration_snapshot(connection, database_id="db:complete")
+    signer = _HMACSignerAdapter(HMACSHA256RecordProtector(
+        b"migration-key-material-32-bytes!!", key_id="kms:migration:v1",
+    ))
+    incomplete = prepare_recovery_migration_bundle_from_snapshot(
+        snapshot,
+        target_schema_version=7,
+        key_id=signer.key_id,
+        signer=signer,
+        payloads=(("r1", "snapshot:table:prepared_call_recovery:row:[]", b"omitted-rest"),),
+    )
+
+    # The bundle is cryptographically valid, but it does not represent the snapshot inventory.
+    verify_prepared_recovery_migration_bundle_for_snapshot(
+        incomplete, snapshot, signer.protector,
+    )
+    with pytest.raises(ValueError, match="incomplete or differs"):
+        verify_complete_recovery_migration_bundle_for_snapshot(
+            incomplete, snapshot, signer.protector,
         )
