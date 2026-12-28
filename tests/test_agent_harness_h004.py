@@ -327,8 +327,9 @@ def test_sqlite_store_serializes_concurrent_single_use_verification(tmp_path):
 
 def test_sqlite_audit_events_are_append_only_at_database_layer(tmp_path):
     database = tmp_path / "approval-audit.sqlite3"
-    store, _, _, record = create_pending(make_service(store=SQLiteApprovalStore(database)))
-    store.close()
+    approval_store = SQLiteApprovalStore(database)
+    _, _, _, record = create_pending(make_service(store=approval_store))
+    approval_store.close()
     connection = sqlite3.connect(database)
     with pytest.raises(sqlite3.IntegrityError, match="append-only"):
         connection.execute(
