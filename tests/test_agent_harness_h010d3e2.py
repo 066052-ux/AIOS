@@ -260,6 +260,48 @@ def test_h003_discard_and_invoke_race_consumes_capability_at_most_once(tmp_path)
     assert runtime.tool_gateway.discard_prepared(prepared_ref) is False
 
 
+def test_recovery_begin_immediate_lock_timeout_rolls_back_and_store_recovers(tmp_path):
+    case = make_case(tmp_path)
+    recovery = case[4]
+    record_id = case[7].recovery_record_id
+    before = recovery.get(record_id)
+    db_path = str(tmp_path / "recovery.db")
+    recovery.close()
+
+    short_timeout_store = SQLitePreparedCallRecoveryStore(
+        db_path, protector=HMACSHA256RecordProtector(b"e" * 32),
+        timeout_seconds=0.05,
+    )
+    lock_holder = sqlite3.connect(db_path, timeout=1, isolation_level=None)
+    try:
+        lock_holder.execute("BEGIN IMMEDIATE")
+        with pytest.raises(RecoveryStoreError, match="transactional recovery transition failed"):
+            short_timeout_store.transition(
+                record_id, expected_version=before.version,
+                new_state=PreparedCallState.ABORTED,
+                reason_code="lock_timeout_attempt",
+            )
+        lock_holder.execute("ROLLBACK")
+
+        unchanged = short_timeout_store.get(record_id)
+        assert unchanged == before
+        updated = short_timeout_store.transition(
+            record_id, expected_version=before.version,
+            new_state=PreparedCallState.ABORTED,
+            reason_code="retry_after_lock_release",
+        )
+        assert updated.state is PreparedCallState.ABORTED
+        assert updated.version == before.version + 1
+        events = short_timeout_store.list_events(record_id)
+        assert len(events) == 2
+        assert events[-1]["payload"]["reason_code"] == "retry_after_lock_release"
+    finally:
+        if lock_holder.in_transaction:
+            lock_holder.execute("ROLLBACK")
+        lock_holder.close()
+        short_timeout_store.close()
+
+
 def test_recovery_audit_append_failure_rolls_back_state_transition(tmp_path):
     case = make_case(tmp_path)
     _, approval, _, _, recovery, _, _, pending, _, _ = case
