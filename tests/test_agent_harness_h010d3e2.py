@@ -2245,6 +2245,47 @@ def test_recovery_store_verifies_mixed_historical_and_active_key_versions(tmp_pa
     recovery_b.close()
 
 
+def test_recovery_v4_migration_preserves_old_key_when_active_key_rotates(tmp_path):
+    case = make_case(tmp_path)
+    recovery_a = case[4]
+    record = case[8]
+    recovery_a.close()
+
+    db_path = tmp_path / "recovery.db"
+    with sqlite3.connect(db_path) as raw:
+        raw.execute("ALTER TABLE prepared_call_recovery DROP COLUMN key_id")
+        raw.execute("PRAGMA user_version = 4")
+        raw.commit()
+
+    key_a = HMACSHA256RecordProtector(b"e" * 32)
+    key_b = HMACSHA256RecordProtector(b"b" * 32, key_id="recovery:key-b")
+    resolver = StaticPreparedCallRecordKeyResolver({
+        key_a.key_id: key_a,
+        key_b.key_id: key_b,
+    })
+    rotated = SQLitePreparedCallRecoveryStore(
+        str(db_path), protector=key_b, key_resolver=resolver,
+    )
+    try:
+        assert rotated.get(record.record_id) == record
+        with sqlite3.connect(db_path) as raw:
+            assert raw.execute("PRAGMA user_version").fetchone()[0] == 5
+            assert raw.execute(
+                "SELECT key_id FROM prepared_call_recovery WHERE record_id = ?",
+                (record.record_id,),
+            ).fetchone()[0] == key_a.key_id
+        updated = rotated.transition(
+            record.record_id, expected_version=1,
+            new_state=PreparedCallState.AWAITING_APPROVAL,
+            reason_code="v4_migration_rotation",
+            approval_ref="approval:v4-migration",
+        )
+        assert rotated.get(record.record_id) == updated
+        assert [e["record_version"] for e in rotated.list_events(record.record_id)] == [1, 2]
+    finally:
+        rotated.close()
+
+
 def test_recovery_store_unknown_historical_key_fails_closed(tmp_path):
     case = make_case(tmp_path)
     recovery_a = case[4]
