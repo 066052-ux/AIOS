@@ -192,6 +192,30 @@ class ApprovalGatedToolRuntime:
                 )
         except Exception:
             self.tool_gateway.discard_prepared(prepared.prepared_call_ref)
+            # Approval creation and durable binding span H004 and D3 stores.
+            # If binding fails, compensate the still-pre-execution D3 record
+            # to ABORTED so a partially prepared call cannot remain restorable.
+            if recovery_record is not None:
+                try:
+                    current = self.recovery_coordinator.recovery_store.get(
+                        recovery_record.record_id,
+                    )
+                    if current.state in {
+                        PreparedCallState.PREPARED,
+                        PreparedCallState.AWAITING_APPROVAL,
+                        PreparedCallState.APPROVED,
+                    }:
+                        self.recovery_coordinator.recovery_store.transition(
+                            recovery_record.record_id,
+                            expected_version=current.version,
+                            new_state=PreparedCallState.ABORTED,
+                            reason_code="prepare_approval_binding_failed",
+                        )
+                except Exception:
+                    # Preserve the original preparation error. If compensation
+                    # itself fails, reconciliation must treat the record as
+                    # unresolved; never attempt execution from this path.
+                    pass
             raise
         now = datetime.now(timezone.utc)
         run = RunRecord(request.run_id, task.task_id, state=RunState.PLANNING, updated_at=now)
