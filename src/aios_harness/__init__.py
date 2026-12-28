@@ -118,9 +118,27 @@ __all__ = [
     "ToolOutcome", "ToolResult", "RunRecord", "RunState",
     "StateTransitionError", "StateVersionConflict", "StepRecord",
     "StepState", "transition_run", "transition_step",
+    "HMACSHA256RecordProtector", "PreparedCallRecordProtector",
+    "PreparedCallRecoveryRecord", "PreparedCallState", "RecoveryIntegrityError",
+    "RecoveryProtectionError", "RecoveryRecordNotFound", "RecoveryStoreError",
+    "RecoveryTransitionError", "RecoveryVersionConflict", "SQLitePreparedCallRecoveryStore",
 ]
 
 from .tool_runtime import (
     ApprovalGatedToolRuntime, ToolRunRequest, ToolRunResult,
     ToolRuntimeError, ToolRuntimeIdentityError, ToolRuntimePolicyError,
+)
+
+from .recovery import (
+    HMACSHA256RecordProtector,
+    PreparedCallRecordProtector,
+    PreparedCallRecoveryRecord,
+    PreparedCallState,
+    RecoveryIntegrityError,
+    RecoveryProtectionError,
+    RecoveryRecordNotFound,
+    RecoveryStoreError,
+    RecoveryTransitionError,
+    RecoveryVersionConflict,
+    SQLitePreparedCallRecoveryStore,
 )
