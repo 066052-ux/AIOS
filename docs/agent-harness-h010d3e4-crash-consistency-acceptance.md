@@ -131,3 +131,17 @@ Exact-head CI evidence:
 The following acceptance areas remain UNVERIFIED until dedicated deterministic tests and exact-head evidence are added: each applicable pre-claim failure boundary (D3 create, H004 pending creation, approval-reference binding, H002 awaiting-approval write, H004 approval commit and D3 approval synchronization); H003 restore authorization/restore failure injection; H004 revoke/expiry races before claim under repeated independent workers; D3 claim write failure and losing-worker cleanup; unrelated-record contention; the full matrix of HMAC/request digest/ToolSpec/policy/approval/checkpoint tampering; process restart after every applicable durable write boundary; and audit sink failures at every lifecycle stage. Existing tests for request binding, ToolSpec/policy mismatch, authentication-key mismatch, CAS, and selected checkpoint failures are useful partial coverage but do not replace the full matrix.
 
 Do not infer cross-process concurrency from the independent-Runtime in-process test. Do not infer exactly-once external effects from the at-most-once durable claim boundary.
+
+
+## Latest exact-head evidence (2026-12-28)
+
+- PR #170 head: `8acd37bd9c9b6115a03469b43be21728e5e61585`.
+- Pull-request CI run: [#1508](https://github.com/066052-ux/AIOS/actions/runs/52283690836).
+- Result: **1094 passed in 50.16s**.
+- The exact-head suite includes `test_e4_approval_creation_failure_aborts_durable_record_and_discards_h003` and `test_e4_approval_binding_failure_aborts_durable_record_and_discards_h003`.
+- Approval request creation failure is injected after durable D3 PREPARED creation; the test asserts D3 ABORTED with `prepare_approval_setup_failed`, no H004 approval event, H003 discard, unchanged pre-existing Runtime pending entries, and zero adapter calls.
+- Approval-reference binding failure is injected after H004 pending request creation; the test asserts D3 ABORTED with `prepare_approval_binding_failed`, the H004 request remains PENDING (orphan is non-executable), H003 discard, unchanged pre-existing Runtime pending entries, and zero adapter calls.
+- Both tests compare policy-call counts to the fixture baseline rather than assuming the fixture has made no prior policy calls.
+- This CI result is exact for the PR code head above. This documentation update is a separate docs-only commit and must not be represented as having its own exact-head CI until a new run completes.
+
+The approval-creation and approval-binding failure rows now have targeted executable evidence. The rest of the failure matrix remains partial; all items listed as UNVERIFIED above remain UNVERIFIED unless independently covered by a named test and exact-head CI.
