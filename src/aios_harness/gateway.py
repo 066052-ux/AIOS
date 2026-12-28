@@ -1,0 +1,472 @@
+"""Fail-closed tool registry, permission gateway, and result normalization (H003)."""
+from __future__ import annotations
+
+import hashlib
+import json
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from enum import Enum
+from math import isfinite
+from threading import RLock
+from typing import Any, Mapping, Protocol
+
+from .contracts import SideEffectClass, ToolCall, ToolOutcome, ToolResult
+
+
+class GatewayError(RuntimeError):
+    """Base class for tool gateway failures."""
+
+
+class ToolNotFound(GatewayError):
+    pass
+
+
+class ToolSchemaError(GatewayError):
+    pass
+
+
+class PermissionDenied(GatewayError):
+    pass
+
+
+class ApprovalRequired(GatewayError):
+    pass
+
+
+class PermissionUnavailable(GatewayError):
+    pass
+
+
+class PermissionDecisionInvalid(GatewayError):
+    pass
+
+
+class AdapterTimeout(GatewayError):
+    """Adapter reports that its invocation timed out."""
+
+
+class AdapterFailure(GatewayError):
+    """Sanitized adapter failure metadata; never pass raw secret-bearing messages."""
+
+    def __init__(self, error_code: str = "ADAPTER_FAILURE", *, retryable: bool = False):
+        super().__init__(error_code)
+        self.error_code = error_code
+        self.retryable = bool(retryable)
+
+
+class PermissionEffect(str, Enum):
+    ALLOW = "allow"
+    DENY = "deny"
+    REQUIRE_APPROVAL = "require_approval"
+
+
+@dataclass(frozen=True)
+class ToolSpec:
+    tool_name: str
+    tool_version: str
+    action: str
+    argument_schema: Mapping[str, Any]
+    side_effect_class: SideEffectClass = SideEffectClass.NONE
+    timeout_seconds: float = 30.0
+    idempotency_supported: bool = False
+
+    def __post_init__(self) -> None:
+        for name in ("tool_name", "tool_version", "action"):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{name} must be a non-empty string")
+        if not isinstance(self.argument_schema, Mapping):
+            raise ValueError("argument_schema must be a JSON Schema object")
+        if self.argument_schema.get("type") != "object":
+            raise ValueError("tool argument_schema root type must be object")
+        if not isinstance(self.argument_schema.get("properties", {}), Mapping):
+            raise ValueError("argument_schema properties must be an object")
+        required = self.argument_schema.get("required", [])
+        if not isinstance(required, (tuple, list)) or any(not isinstance(x, str) for x in required):
+            raise ValueError("argument_schema required must be a list of strings")
+        unknown_required = set(required) - set(self.argument_schema.get("properties", {}))
+        if unknown_required:
+            raise ValueError(f"required fields missing from properties: {sorted(unknown_required)}")
+        if isinstance(self.timeout_seconds, bool) or not isinstance(
+            self.timeout_seconds, (int, float)
+        ) or not isfinite(self.timeout_seconds) or self.timeout_seconds <= 0:
+            raise ValueError("timeout_seconds must be finite and positive")
+        if not isinstance(self.side_effect_class, SideEffectClass):
+            raise ValueError("side_effect_class must be a SideEffectClass")
+        if not isinstance(self.idempotency_supported, bool):
+            raise ValueError("idempotency_supported must be a boolean")
+        object.__setattr__(self, "argument_schema", dict(self.argument_schema))
+
+
+@dataclass(frozen=True)
+class ToolRequest:
+    task_id: str
+    step_id: str
+    actor_ref: str
+    scope: str
+    tool_name: str
+    tool_version: str
+    action: str
+    arguments: Mapping[str, Any]
+    resource_ref: str = "scope"
+    idempotency_key: str | None = None
+    approval_ref: str | None = None
+
+    def __post_init__(self) -> None:
+        for name in (
+            "task_id", "step_id", "actor_ref", "scope", "tool_name",
+            "tool_version", "action", "resource_ref",
+        ):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{name} must be a non-empty string")
+        if not isinstance(self.arguments, Mapping):
+            raise ValueError("arguments must be an object")
+        object.__setattr__(self, "arguments", dict(self.arguments))
+        for name in ("idempotency_key", "approval_ref"):
+            value = getattr(self, name)
+            if value is not None and (not isinstance(value, str) or not value.strip()):
+                raise ValueError(f"{name} must be a non-empty string when supplied")
+
+
+@dataclass(frozen=True)
+class PermissionRequest:
+    task_id: str
+    step_id: str
+    actor_ref: str
+    scope: str
+    tool_name: str
+    tool_version: str
+    action: str
+    resource_ref: str
+    side_effect_class: SideEffectClass
+    arguments_digest: str
+
+
+@dataclass(frozen=True)
+class PermissionDecision:
+    decision_ref: str
+    effect: PermissionEffect
+    reason_code: str
+    request_digest: str
+    actor_ref: str
+    scope: str
+    tool_name: str
+    action: str
+    resource_ref: str
+
+    def __post_init__(self) -> None:
+        for name in (
+            "decision_ref", "reason_code", "request_digest", "actor_ref",
+            "scope", "tool_name", "action", "resource_ref",
+        ):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{name} must be a non-empty string")
+        if not isinstance(self.effect, PermissionEffect):
+            raise ValueError("effect must be a PermissionEffect")
+
+
+@dataclass(frozen=True)
+class AdapterResult:
+    outcome: ToolOutcome
+    normalized_output_ref: str | None = None
+    provider_operation_ref: str | None = None
+    error_code: str | None = None
+    retryable: bool = False
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.outcome, ToolOutcome):
+            raise ValueError("outcome must be a ToolOutcome")
+        if not isinstance(self.retryable, bool):
+            raise ValueError("retryable must be a boolean")
+        for name in ("normalized_output_ref", "provider_operation_ref", "error_code"):
+            value = getattr(self, name)
+            if value is not None and (not isinstance(value, str) or not value.strip()):
+                raise ValueError(f"{name} must be a non-empty string when supplied")
+
+
+@dataclass(frozen=True)
+class GatewayResult:
+    call: ToolCall
+    result: ToolResult
+
+
+class ToolAdapter(Protocol):
+    def invoke(self, call: ToolCall, *, timeout_seconds: float) -> AdapterResult: ...
+
+
+class PermissionEvaluator(Protocol):
+    def evaluate(self, request: PermissionRequest) -> PermissionDecision: ...
+
+
+class ApprovalVerifier(Protocol):
+    def verify(
+        self, approval_ref: str, request: PermissionRequest,
+        decision: PermissionDecision,
+    ) -> bool: ...
+
+
+class ToolRegistry:
+    """Versioned adapter registry. A tool/action/version tuple is unique."""
+
+    def __init__(self) -> None:
+        self._items: dict[tuple[str, str, str], tuple[ToolSpec, ToolAdapter]] = {}
+        self._lock = RLock()
+
+    def register(self, spec: ToolSpec, adapter: ToolAdapter) -> None:
+        if not isinstance(spec, ToolSpec):
+            raise ValueError("spec must be a ToolSpec")
+        if not callable(getattr(adapter, "invoke", None)):
+            raise ValueError("adapter must implement invoke")
+        key = (spec.tool_name, spec.tool_version, spec.action)
+        with self._lock:
+            if key in self._items:
+                raise ValueError(f"tool adapter already registered: {key}")
+            self._items[key] = (spec, adapter)
+
+    def resolve(self, tool_name: str, tool_version: str, action: str) -> tuple[ToolSpec, ToolAdapter]:
+        key = (tool_name, tool_version, action)
+        with self._lock:
+            item = self._items.get(key)
+        if item is None:
+            raise ToolNotFound(f"tool adapter not registered: {tool_name}@{tool_version}:{action}")
+        return item
+
+
+def _json_digest(arguments: Mapping[str, Any]) -> str:
+    try:
+        encoded = json.dumps(
+            arguments, sort_keys=True, separators=(",", ":"),
+            ensure_ascii=False, allow_nan=False,
+        ).encode("utf-8")
+    except (TypeError, ValueError) as exc:
+        raise ToolSchemaError("tool arguments must be JSON-compatible values") from exc
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _matches_type(value: Any, expected: str) -> bool:
+    if expected == "object":
+        return isinstance(value, Mapping)
+    if expected == "array":
+        return isinstance(value, (list, tuple))
+    if expected == "string":
+        return isinstance(value, str)
+    if expected == "integer":
+        return isinstance(value, int) and not isinstance(value, bool)
+    if expected == "number":
+        return isinstance(value, (int, float)) and not isinstance(value, bool) and isfinite(value)
+    if expected == "boolean":
+        return isinstance(value, bool)
+    if expected == "null":
+        return value is None
+    raise ToolSchemaError(f"unsupported schema type: {expected}")
+
+
+def _validate_value(value: Any, schema: Mapping[str, Any], path: str) -> None:
+    expected = schema.get("type")
+    if expected is not None:
+        if isinstance(expected, list):
+            if not any(_matches_type(value, item) for item in expected):
+                raise ToolSchemaError(f"{path} has an invalid type")
+        elif not _matches_type(value, expected):
+            raise ToolSchemaError(f"{path} must be {expected}")
+
+    if "enum" in schema and value not in schema["enum"]:
+        raise ToolSchemaError(f"{path} is not an allowed value")
+
+    if isinstance(value, str):
+        if len(value) < schema.get("minLength", 0):
+            raise ToolSchemaError(f"{path} is shorter than minLength")
+        if "maxLength" in schema and len(value) > schema["maxLength"]:
+            raise ToolSchemaError(f"{path} exceeds maxLength")
+
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if "minimum" in schema and value < schema["minimum"]:
+            raise ToolSchemaError(f"{path} is below minimum")
+        if "maximum" in schema and value > schema["maximum"]:
+            raise ToolSchemaError(f"{path} exceeds maximum")
+
+    if isinstance(value, Mapping):
+        properties = schema.get("properties", {})
+        required = schema.get("required", [])
+        missing = set(required) - set(value)
+        if missing:
+            raise ToolSchemaError(f"{path} is missing required fields: {sorted(missing)}")
+        additional = schema.get("additionalProperties", False)
+        for key, item in value.items():
+            if key in properties:
+                _validate_value(item, properties[key], f"{path}.{key}")
+            elif additional is False:
+                raise ToolSchemaError(f"{path} contains undeclared field: {key}")
+            elif isinstance(additional, Mapping):
+                _validate_value(item, additional, f"{path}.{key}")
+
+    if isinstance(value, (list, tuple)):
+        if len(value) < schema.get("minItems", 0):
+            raise ToolSchemaError(f"{path} has fewer than minItems")
+        if "maxItems" in schema and len(value) > schema["maxItems"]:
+            raise ToolSchemaError(f"{path} exceeds maxItems")
+        item_schema = schema.get("items")
+        if item_schema is not None:
+            for index, item in enumerate(value):
+                _validate_value(item, item_schema, f"{path}[{index}]")
+        if schema.get("uniqueItems", False):
+            try:
+                if len({json.dumps(item, sort_keys=True, allow_nan=False) for item in value}) != len(value):
+                    raise ToolSchemaError(f"{path} contains duplicate items")
+            except (TypeError, ValueError) as exc:
+                raise ToolSchemaError(f"{path} contains non-JSON items") from exc
+
+
+def _validate_arguments(arguments: Mapping[str, Any], schema: Mapping[str, Any]) -> None:
+    _validate_value(arguments, schema, "$")
+
+
+class ToolGateway:
+    """The only H003 path from a planned ToolRequest to a registered adapter."""
+
+    def __init__(
+        self,
+        registry: ToolRegistry,
+        permission_evaluator: PermissionEvaluator,
+        *,
+        approval_verifier: ApprovalVerifier | None = None,
+    ) -> None:
+        if not isinstance(registry, ToolRegistry):
+            raise ValueError("registry must be a ToolRegistry")
+        if not callable(getattr(permission_evaluator, "evaluate", None)):
+            raise ValueError("permission_evaluator must implement evaluate")
+        if approval_verifier is not None and not callable(getattr(approval_verifier, "verify", None)):
+            raise ValueError("approval_verifier must implement verify")
+        self._registry = registry
+        self._permission_evaluator = permission_evaluator
+        self._approval_verifier = approval_verifier
+
+    def invoke(self, request: ToolRequest) -> GatewayResult:
+        if not isinstance(request, ToolRequest):
+            raise ValueError("request must be a ToolRequest")
+        spec, adapter = self._registry.resolve(
+            request.tool_name, request.tool_version, request.action
+        )
+        _validate_arguments(request.arguments, spec.argument_schema)
+        if (
+            spec.side_effect_class is not SideEffectClass.NONE
+            and spec.idempotency_supported
+            and request.idempotency_key is None
+        ):
+            raise ToolSchemaError("this adapter supports idempotency and requires an idempotency_key")
+
+        permission_request = PermissionRequest(
+            task_id=request.task_id,
+            step_id=request.step_id,
+            actor_ref=request.actor_ref,
+            scope=request.scope,
+            tool_name=request.tool_name,
+            tool_version=request.tool_version,
+            action=request.action,
+            resource_ref=request.resource_ref,
+            side_effect_class=spec.side_effect_class,
+            arguments_digest=_json_digest(request.arguments),
+        )
+        try:
+            decision = self._permission_evaluator.evaluate(permission_request)
+        except Exception as exc:
+            raise PermissionUnavailable("permission evaluation unavailable; tool call blocked") from exc
+        self._validate_decision(decision, permission_request)
+
+        if decision.effect is PermissionEffect.DENY:
+            raise PermissionDenied(decision.reason_code)
+        if decision.effect is PermissionEffect.REQUIRE_APPROVAL:
+            if request.approval_ref is None or self._approval_verifier is None:
+                raise ApprovalRequired("an action-scoped approval is required")
+            try:
+                approved = self._approval_verifier.verify(
+                    request.approval_ref, permission_request, decision
+                )
+            except Exception as exc:
+                raise ApprovalRequired("approval verification unavailable; tool call blocked") from exc
+            if approved is not True:
+                raise ApprovalRequired("approval is missing, expired, or does not match this action")
+
+        call = ToolCall(
+            call_id=uuid.uuid4().hex,
+            task_id=request.task_id,
+            step_id=request.step_id,
+            tool_name=request.tool_name,
+            tool_version=request.tool_version,
+            action=request.action,
+            arguments=dict(request.arguments),
+            permission_decision_ref=decision.decision_ref,
+            idempotency_key=request.idempotency_key,
+            approval_ref=request.approval_ref if decision.effect is PermissionEffect.REQUIRE_APPROVAL else None,
+        )
+        started = datetime.now(timezone.utc)
+        try:
+            adapter_result = adapter.invoke(call, timeout_seconds=spec.timeout_seconds)
+            completed = datetime.now(timezone.utc)
+            if not isinstance(adapter_result, AdapterResult):
+                raise GatewayError("adapter returned an invalid result contract")
+            retryable = (
+                adapter_result.retryable
+                and spec.side_effect_class is SideEffectClass.NONE
+                and adapter_result.outcome not in {ToolOutcome.UNKNOWN, ToolOutcome.PARTIAL}
+            )
+            normalized = ToolResult(
+                call_id=call.call_id,
+                outcome=adapter_result.outcome,
+                started_at=started,
+                completed_at=completed,
+                retryable=retryable,
+                error_code=adapter_result.error_code,
+                normalized_output_ref=adapter_result.normalized_output_ref,
+                provider_operation_ref=adapter_result.provider_operation_ref,
+            )
+            return GatewayResult(call, normalized)
+        except AdapterTimeout:
+            completed = datetime.now(timezone.utc)
+            outcome = (
+                ToolOutcome.UNKNOWN
+                if spec.side_effect_class is not SideEffectClass.NONE
+                else ToolOutcome.FAILED
+            )
+            normalized = ToolResult(
+                call_id=call.call_id, outcome=outcome, started_at=started,
+                completed_at=completed, retryable=False, error_code="TOOL_TIMEOUT",
+            )
+            return GatewayResult(call, normalized)
+        except Exception as exc:
+            completed = datetime.now(timezone.utc)
+            if spec.side_effect_class is not SideEffectClass.NONE:
+                outcome = ToolOutcome.UNKNOWN
+            else:
+                outcome = ToolOutcome.FAILED
+            retryable = (
+                isinstance(exc, AdapterFailure)
+                and exc.retryable
+                and spec.side_effect_class is SideEffectClass.NONE
+            )
+            error_code = exc.error_code if isinstance(exc, AdapterFailure) else "ADAPTER_ERROR"
+            normalized = ToolResult(
+                call_id=call.call_id, outcome=outcome, started_at=started,
+                completed_at=completed, retryable=retryable, error_code=error_code,
+            )
+            return GatewayResult(call, normalized)
+
+    @staticmethod
+    def _validate_decision(
+        decision: PermissionDecision, request: PermissionRequest
+    ) -> None:
+        if not isinstance(decision, PermissionDecision):
+            raise PermissionDecisionInvalid("permission evaluator returned an invalid decision")
+        expected = (
+            request.actor_ref, request.scope, request.tool_name, request.action,
+            request.resource_ref, request.arguments_digest,
+        )
+        actual = (
+            decision.actor_ref, decision.scope, decision.tool_name, decision.action,
+            decision.resource_ref, decision.request_digest,
+        )
+        if actual != expected:
+            raise PermissionDecisionInvalid("permission decision does not bind to this exact request")
