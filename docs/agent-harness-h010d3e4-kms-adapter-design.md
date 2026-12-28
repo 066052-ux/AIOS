@@ -536,3 +536,17 @@ The current PR CI run `52344821854` passed on exact HEAD `b4f4648d8d78fe1304a720
 `_apply_recovery_schema_v5(connection, prepared_key_ids)` is now extracted as a transaction-neutral apply primitive. It only applies deterministic schema/data writes derived from the previously verified legacy-anchor identities, sets `PRAGMA user_version=5`, and never begins, commits, or rolls back a transaction. The existing `_migrate_v5()` remains the transaction owner and invokes the primitive after its pre-transaction verifier resolution, read-snapshot validation, and write-transaction source-fingerprint CAS.
 
 Tests verify that the primitive preserves a caller-owned transaction, that rollback removes both the additive key-identity column/data and schema-version update, and that an already-present key identity is preserved only when it matches the authenticated historical anchor identity. This is the second isolated apply primitive; v3, v4, v6, and v7 still need equivalent transaction-neutral apply extraction before a unified coordinator can execute the full range atomically.
+
+
+#### 18.26 Transaction-neutral apply primitives v3→v7 extracted
+
+The remaining per-version DDL/data apply operations are now extracted from their transaction-owning migration wrappers:
+- `_apply_recovery_schema_v3(connection, prepared_anchors)`: creates the legacy-anchor table and inserts pre-signed anchor artifacts.
+- `_apply_recovery_schema_v4(connection, prepared_heads)`: creates the authenticated event-chain-head table and inserts pre-signed chain heads.
+- `_apply_recovery_schema_v5(connection, prepared_key_ids)`: adds/preserves record key identities after validating their expected historical anchor identity.
+- `_apply_recovery_schema_v6(connection, prepared_heads, preserve_existing=...)`: creates pre-signed event-ID heads or preserves an already verified existing head table during schema-marker repair.
+- `_apply_recovery_schema_v7(connection, high_water)`: creates the monotonic event-ID allocator from a pre-validated high-water value.
+
+Together with the existing v1→v2 primitive, all adjacent schema-version apply operations now have transaction-neutral entry points. Their contract is that they do not begin, commit, or roll back SQLite transactions; the caller owns the transaction. Tests explicitly start a caller-owned transaction, invoke each primitive, verify the uncommitted schema/data state, then roll back and assert both DDL and `user_version` are reverted.
+
+This is an important prerequisite, not the unified migration coordinator. The existing `_migrate_v2()`…`_migrate_v7()` wrappers still own separate transactions and perform per-version source checks. Next work is to define one coordinator preparation artifact set spanning the full requested version range, validate all historical data and prepare every signature outside the write transaction, then call these primitives under one coordinator-owned `BEGIN IMMEDIATE` after a full-source snapshot CAS. Do not invoke the existing transaction-owning wrappers from that coordinator.
