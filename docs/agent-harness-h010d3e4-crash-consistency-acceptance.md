@@ -217,3 +217,13 @@ This closes the tested expiry-at-reconciliation boundary. Expiry occurring stric
 - Added APPROVED → EXPIRED to the D3 transition allowlist.
 - Fixed exact-head run [#1525](https://github.com/066052-ux/AIOS/actions/runs/52286916164), code head `45e474c780ba5bd17d0d27b7b2d2890eb8065064`: **1100 passed in 38.21s**.
 - This validates the tested post-restore/pre-claim expiry interleaving. It does not establish exactly-once external side effects; D3 remains a no-replay claim boundary, and H004 consumption remains the final authorization gate.
+
+
+## Independent D3 recovery-record concurrent transitions (2026-12-28)
+
+- Added `test_recovery_store_independent_records_transition_concurrently_without_cross_conflict`.
+- Two separate SQLite store connections synchronize at a barrier and transition two distinct PREPARED records concurrently.
+- Both transitions must commit, each record version increments from its own baseline, and each record receives exactly one additional audit event. No cross-record CAS conflict is accepted.
+- Test evidence: exact PR head `c12594241026bbe5aa30c552fb8a3257e384e0e2`, CI [#1531](https://github.com/066052-ux/AIOS/actions/runs/52288183027): **1101 passed in 47.32s**.
+- The test demonstrates safe concurrent transitions across distinct records using two connections in one process. It does not establish parallel write execution inside SQLite (SQLite serializes writers), nor does it establish cross-process behavior for this distinct-record scenario.
+- Two earlier iterations exposed fixture issues (request-binding digest, then incorrect initial version/state expectations); those were corrected. The final exact-head run passed.
