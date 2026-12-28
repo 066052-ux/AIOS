@@ -135,8 +135,8 @@ class ModelRequest:
         if any(not isinstance(ref, str) or not ref.strip() for ref in refs) or len(set(refs)) != len(refs):
             raise ValueError("context_refs must be unique non-empty strings")
         message_refs = tuple(item.source_ref for item in messages if item.role is MessageRole.CONTEXT)
-        if set(message_refs) != set(refs):
-            raise ValueError("context_refs must exactly match context message source references")
+        if len(message_refs) != len(set(message_refs)) or set(message_refs) != set(refs):
+            raise ValueError("context_refs must exactly match unique context message source references")
         if refs and (not isinstance(self.context_digest, str) or not self.context_digest.strip()):
             raise ValueError("context_digest is required when context messages are present")
         if self.output_schema_ref is not None:
