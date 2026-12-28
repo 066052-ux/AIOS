@@ -1276,11 +1276,6 @@ def _snapshot_v2_v3_anchor_expectations(
         raise ValueError("legacy anchor preparation requires a schema v2 snapshot")
     if getattr(legacy_record_verifier, "key_id", None) != legacy_record_key_id:
         raise ValueError("legacy record verifier key identity does not match legacy_record_key_id")
-    if signing_key_id != legacy_record_key_id:
-        raise ValueError(
-            "schema v3 stores one key_id for both legacy record verification and anchor authentication; "
-            "signing_key_id must equal legacy_record_key_id until the schema carries separate identities"
-        )
     try:
         envelope = json.loads(snapshot.canonical_payload)
     except (TypeError, ValueError) as exc:
@@ -1428,6 +1423,11 @@ def prepare_recovery_migration_v2_to_v3(
     """Prepare the complete v2→v3 anchor set and signatures outside SQLite."""
     if snapshot.schema_version != 2:
         raise ValueError("v2→v3 preparation requires a schema v2 snapshot")
+    if signing_key_id != legacy_record_key_id:
+        raise ValueError(
+            "schema v3 stores one key_id for both legacy record verification and anchor authentication; "
+            "signing_key_id must equal legacy_record_key_id until the schema carries separate identities"
+        )
     expectations = _snapshot_v2_v3_anchor_expectations(
         snapshot, legacy_record_verifier, legacy_record_key_id,
     )
