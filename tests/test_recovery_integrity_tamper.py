@@ -1031,3 +1031,72 @@ def test_recovery_transition_rejects_tampered_event_chain_without_writes(tmp_pat
             "FROM prepared_call_recovery_event_chain_heads WHERE record_id = ?",
             (record.record_id,),
         ).fetchone() == before_head
+
+
+def _race_authenticated_transition(db_path, start, results, reason_code):
+    store = _store(db_path)
+    try:
+        if not start.wait(15):
+            results.put("start-timeout")
+            return
+        try:
+            updated = store.transition(
+                "recovery:integrity",
+                expected_version=1,
+                new_state=PreparedCallState.ABORTED,
+                reason_code=reason_code,
+            )
+            results.put(("committed", updated.version))
+        except Exception as exc:
+            results.put(("rejected", type(exc).__name__))
+    finally:
+        store.close()
+
+
+def test_recovery_authenticated_event_chain_same_record_cross_process_race(tmp_path):
+    db_path = tmp_path / "authenticated-event-chain-race.db"
+    store = _store(db_path)
+    record = _record()
+    store.create(record)
+    store.close()
+
+    context = multiprocessing.get_context("spawn")
+    start = context.Event()
+    results = context.Queue()
+    processes = [
+        context.Process(
+            target=_race_authenticated_transition,
+            args=(str(db_path), start, results, f"race-{index}"),
+        )
+        for index in range(2)
+    ]
+    for process in processes:
+        process.start()
+    try:
+        start.set()
+        outcomes = [results.get(timeout=20) for _ in processes]
+        for process in processes:
+            process.join(20)
+            assert not process.is_alive(), "transition race worker did not exit"
+            assert process.exitcode == 0
+    finally:
+        for process in processes:
+            if process.is_alive():
+                process.kill()
+                process.join(10)
+
+    assert sum(1 for outcome in outcomes if outcome[0] == "committed") == 1
+    assert sum(1 for outcome in outcomes if outcome[0] == "rejected") == 1
+
+    reopened = _store(db_path)
+    try:
+        final_record = reopened.get(record.record_id)
+        events = reopened.list_events(record.record_id)
+        assert final_record.version == 2
+        assert final_record.state is PreparedCallState.ABORTED
+        assert [event["record_version"] for event in events] == [1, 2]
+        assert [event["event_type"] for event in events] == [
+            "record.created", "record.transitioned",
+        ]
+    finally:
+        reopened.close()
