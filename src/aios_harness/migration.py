@@ -1094,7 +1094,26 @@ def _snapshot_event_id_high_water(snapshot: RecoveryMigrationSnapshot) -> int:
         event_ids.append(event_id)
     if len(event_ids) != len(set(event_ids)):
         raise ValueError("recovery event snapshot contains duplicate event IDs")
-    return max(event_ids, default=0)
+    maximum = max(event_ids, default=0)
+    sequence = envelope.get("event_autoincrement_sequence")
+    if not isinstance(sequence, list) or len(sequence) > 1:
+        raise ValueError("recovery event AUTOINCREMENT sequence inventory is malformed")
+    sequence_value = 0
+    if sequence:
+        entry = sequence[0]
+        if (
+            not isinstance(entry, list) or len(entry) != 2
+            or entry[0] != "prepared_call_recovery_events"
+            or isinstance(entry[1], bool) or not isinstance(entry[1], int)
+            or entry[1] < 0
+        ):
+            raise ValueError("recovery event AUTOINCREMENT sequence is malformed")
+        sequence_value = entry[1]
+    if sequence_value != maximum:
+        raise ValueError(
+            "recovery event AUTOINCREMENT sequence does not match visible event history"
+        )
+    return maximum
 
 
 def apply_recovery_migration_v6_to_v7(
