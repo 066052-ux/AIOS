@@ -2300,9 +2300,9 @@ def test_atomic_v1_to_v2_rolls_back_ddl_and_version_on_injected_failure(tmp_path
         prepared = _prepare_v1_to_v2_fixture(
             connection, protector, "recovery-db:atomic-v1-v2-failure",
         )
+        from aios_harness.recovery import _apply_recovery_schema_v2 as original
 
         def fail_after_apply(target):
-            from aios_harness.recovery import _apply_recovery_schema_v2 as original
             original(target)
             raise RuntimeError("injected v2 apply failure")
 
