@@ -100,7 +100,7 @@ def test_preflight_accepts_matching_context_request():
 
 def test_preflight_validates_persisted_checkpoint_identity_and_budget():
     task = make_task()
-    plan = make_plan(PlanStep("s1", "local"))
+    plan = make_plan(PlanStep("s1", "local"), PlanStep("s2", "local"))
     control = ExecutionControl()
     def pause_after_step(step, outputs):
         control.request_pause()
