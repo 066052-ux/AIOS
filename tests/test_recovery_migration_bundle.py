@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import FrozenInstanceError, replace
+import hashlib
 
 import json
 import sqlite3
@@ -490,4 +491,32 @@ def test_complete_migration_bundle_rejects_validly_signed_but_incomplete_invento
     with pytest.raises(ValueError, match="incomplete or differs"):
         verify_complete_recovery_migration_bundle_for_snapshot(
             incomplete, snapshot, signer.protector,
+        )
+
+
+
+def test_complete_migration_bundle_rejects_snapshot_missing_allowlisted_table():
+    connection = _snapshot_connection()
+    snapshot = capture_recovery_migration_snapshot(connection, database_id="db:allowlist")
+    envelope = json.loads(snapshot.canonical_payload)
+    envelope["tables"] = [
+        table for table in envelope["tables"]
+        if table["name"] != "prepared_call_recovery_events"
+    ]
+    canonical = json.dumps(
+        envelope, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+        allow_nan=False,
+    ).encode("utf-8")
+    forged_snapshot = replace(
+        snapshot, canonical_payload=canonical,
+        digest=hashlib.sha256(canonical).digest(),
+    )
+    signer = _HMACSignerAdapter(HMACSHA256RecordProtector(
+        b"migration-key-material-32-bytes!!", key_id="kms:migration:v1",
+    ))
+
+    with pytest.raises(ValueError, match="table inventory"):
+        prepare_complete_recovery_migration_bundle_from_snapshot(
+            forged_snapshot, target_schema_version=7,
+            key_id=signer.key_id, signer=signer,
         )
