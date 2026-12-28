@@ -1335,16 +1335,28 @@ class SQLitePreparedCallRecoveryStore:
                     raise RecoveryIntegrityError(
                         "legacy anchor unavailable for chain-head migration"
                     )
+                anchor_event = self._db.execute(
+                    "SELECT integrity_status, event_digest FROM prepared_call_recovery_events "
+                    "WHERE record_id = ? AND event_id = ?",
+                    (record_id, anchor["prefix_last_event_id"]),
+                ).fetchone()
+                chain_digest = (
+                    bytes(anchor_event["event_digest"]).hex()
+                    if anchor_event is not None
+                    and anchor_event["integrity_status"] == "authenticated"
+                    and isinstance(anchor_event["event_digest"], (bytes, bytearray, memoryview))
+                    else anchor["prefix_digest"]
+                )
                 canonical = _canonical_event_chain_head(
                     record_id=record_id,
                     last_event_id=anchor["prefix_last_event_id"],
                     last_record_version=anchor["prefix_record_version"],
-                    chain_digest=anchor["prefix_digest"],
+                    chain_digest=chain_digest,
                     key_id=self._protector.key_id,
                 )
                 unsigned_heads.append((
                     record_id, anchor["prefix_last_event_id"],
-                    anchor["prefix_record_version"], anchor["prefix_digest"],
+                    anchor["prefix_record_version"], chain_digest,
                     self._protector.key_id, canonical,
                 ))
             self._db.execute("COMMIT")
