@@ -64,6 +64,8 @@ class PreparedRecoveryMigrationBundle:
     snapshot_digest: bytes
     key_id: str
     artifacts: tuple[PreparedRecoveryMigrationArtifact, ...]
+    manifest_payload: bytes
+    manifest_authenticator: bytes
 
     def __post_init__(self) -> None:
         if not isinstance(self.database_id, str) or not self.database_id.strip():
@@ -93,6 +95,10 @@ class PreparedRecoveryMigrationBundle:
             raise ValueError("migration key_id must be non-empty")
         if not isinstance(self.artifacts, tuple) or not self.artifacts:
             raise ValueError("migration artifacts must be a non-empty tuple")
+        if not isinstance(self.manifest_payload, bytes) or not self.manifest_payload:
+            raise ValueError("migration manifest_payload must be non-empty bytes")
+        if not isinstance(self.manifest_authenticator, bytes) or not self.manifest_authenticator:
+            raise ValueError("migration manifest_authenticator must be non-empty bytes")
         identities: set[tuple[str, str]] = set()
         for artifact in self.artifacts:
             if not isinstance(artifact, PreparedRecoveryMigrationArtifact):
@@ -134,6 +140,47 @@ def _canonical_migration_artifact(
         separators=(",", ":"), allow_nan=False,
     ).encode("utf-8")
     return _MIGRATION_ARTIFACT_DOMAIN + encoded
+
+
+
+def _canonical_migration_manifest(
+    *,
+    database_id: str,
+    migration_id: str,
+    source_schema_version: int,
+    target_schema_version: int,
+    snapshot_digest: bytes,
+    key_id: str,
+    artifacts: tuple[PreparedRecoveryMigrationArtifact, ...],
+) -> bytes:
+    """Bind the complete artifact inventory, including each signed artifact."""
+    inventory = sorted(
+        (
+            {
+                "authenticator_sha256": hashlib.sha256(item.authenticator).hexdigest(),
+                "canonical_payload_sha256": hashlib.sha256(item.canonical_payload).hexdigest(),
+                "key_id": item.key_id,
+                "purpose": item.purpose,
+                "record_id": item.record_id,
+            }
+            for item in artifacts
+        ),
+        key=lambda item: (item["record_id"], item["purpose"]),
+    )
+    envelope = {
+        "artifacts": inventory,
+        "database_id": database_id,
+        "key_id": key_id,
+        "migration_id": migration_id,
+        "protocol_version": 1,
+        "snapshot_digest": snapshot_digest.hex(),
+        "source_schema_version": source_schema_version,
+        "target_schema_version": target_schema_version,
+    }
+    return b"AIOS-H010-D3-MIGRATION-MANIFEST-v1\\\\0" + json.dumps(
+        envelope, ensure_ascii=False, sort_keys=True,
+        separators=(",", ":"), allow_nan=False,
+    ).encode("utf-8")
 
 
 def prepare_recovery_migration_bundle(
@@ -210,6 +257,18 @@ def prepare_recovery_migration_bundle(
             canonical_payload=canonical, authenticator=authenticator,
         ))
 
+    artifact_tuple = tuple(artifacts)
+    manifest_payload = _canonical_migration_manifest(
+        database_id=database_id, migration_id=migration_id,
+        source_schema_version=source_schema_version,
+        target_schema_version=target_schema_version,
+        snapshot_digest=snapshot_digest, key_id=key_id,
+        artifacts=artifact_tuple,
+    )
+    manifest_authenticator = signer.sign(key_id, manifest_payload)
+    if not isinstance(manifest_authenticator, bytes) or not manifest_authenticator:
+        raise ValueError("migration signer returned an invalid manifest authenticator")
+
     return PreparedRecoveryMigrationBundle(
         database_id=database_id,
         migration_id=migration_id,
@@ -217,7 +276,9 @@ def prepare_recovery_migration_bundle(
         target_schema_version=target_schema_version,
         snapshot_digest=snapshot_digest,
         key_id=key_id,
-        artifacts=tuple(artifacts),
+        artifacts=artifact_tuple,
+        manifest_payload=manifest_payload,
+        manifest_authenticator=manifest_authenticator,
     )
 
 
@@ -233,6 +294,18 @@ def verify_prepared_recovery_migration_bundle(
         or not callable(getattr(verifier, "verify", None))
     ):
         raise ValueError("local verifier key identity does not match migration bundle")
+    expected_manifest = _canonical_migration_manifest(
+        database_id=bundle.database_id, migration_id=bundle.migration_id,
+        source_schema_version=bundle.source_schema_version,
+        target_schema_version=bundle.target_schema_version,
+        snapshot_digest=bundle.snapshot_digest, key_id=bundle.key_id,
+        artifacts=bundle.artifacts,
+    )
+    if bundle.manifest_payload != expected_manifest:
+        raise ValueError("prepared migration artifact inventory does not match its signed manifest")
+    if not verifier.verify(bundle.manifest_payload, bundle.manifest_authenticator):
+        raise ValueError("prepared migration manifest verification failed")
+
     for artifact in bundle.artifacts:
         if not artifact.canonical_payload.startswith(_MIGRATION_ARTIFACT_DOMAIN):
             raise ValueError("prepared migration artifact has an unsupported canonical domain")
