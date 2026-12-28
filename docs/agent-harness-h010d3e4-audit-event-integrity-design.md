@@ -47,7 +47,7 @@ Before returning a record, returning any page of its events, or applying a trans
 
 Paginated `list_events()` requests verify the complete chain before returning the requested page. A missing parent record preserves the API's empty-event behavior; an existing but unauthenticated parent or invalid chain fails closed. No partial event page is returned after an integrity failure.
 
-## 5. Write-path atomicity
+## 5. Write-path atomicity and concurrency
 
 Both `create()` and `transition()` use a local SQLite transaction.
 
@@ -55,17 +55,19 @@ For `create()`, the record, authenticated creation event, legacy-prefix anchor, 
 
 For `transition()`, the store begins with `BEGIN IMMEDIATE`, verifies the current record and complete chain, checks the expected version and allowed state transition, updates the authenticated record, appends the signed event, advances the signed chain head, and commits once.
 
-A protector error, integrity error, compare-and-swap conflict, or SQLite write failure rolls back the transaction. This is local SQLite atomicity only; it does not create a distributed transaction across H002, H004, D3, or external adapters.
+A protector error, integrity error, compare-and-swap conflict, or SQLite write failure rolls back the transaction. The cross-process same-record race test starts two independent spawned processes against one SQLite database with the same expected record version; it asserts exactly one transition commits, the loser receives `RecoveryVersionConflict`, and the reopened store verifies the resulting two-event chain.
+
+This is local SQLite atomicity and concurrency control only; it does not create a distributed transaction across H002, H004, D3, or external adapters.
 
 ## 6. Current validation evidence
 
-Current PR head: `5ec85becd9da220b7d4c3c35415528491a7f97fc`  
-GitHub Actions run: [52311596216](https://github.com/066052-ux/AIOS/actions/runs/52311596216)  
-Result: **1159 passed in 56.88s**.
+Current PR head: `e32820929692d1351ae477dcb394d9fda6f822da`  
+GitHub Actions run: [52315921023](https://github.com/066052-ux/AIOS/actions/runs/52315921023)  
+Result: **1161 passed in 53.37s**.
 
-The run's recorded `head_sha` matches the PR head above. The GitHub Actions job checked out the PR merge ref `fb4cabf8295bbe13a46132352e76c8d53725ea85`; this distinction is retained rather than describing the runner checkout as a direct checkout of the branch head.
+The run's recorded `head_sha` matches the PR head above. The GitHub Actions job checked out the PR merge ref `bca4540fa48017447c4830615090e9a4f5557e29`; this distinction is retained rather than describing the runner checkout as a direct checkout of the branch head.
 
-Relevant tests cover authenticated creation and transition events, event payload/digest/authenticator/predecessor/key-ID tampering, internal event deletion/reordering, chain-head tampering, recovery-record/index tampering, migration-prefix validation, and rollback when chain-head persistence fails. The broader suite also exercises recovery-store concurrency and process-interruption behavior; those tests do not by themselves establish multi-process concurrent event-chain append semantics.
+Relevant tests cover authenticated creation and transition events, event payload/digest/authenticator/predecessor/key-ID tampering, internal event deletion/reordering, chain-head tampering, recovery-record/index tampering, migration-prefix validation, rollback when chain-head persistence fails, and a same-record cross-process event-chain compare-and-swap race. The broader suite also exercises recovery-store concurrency and process-interruption behavior.
 
 ## 7. Explicit limitations and non-goals
 
