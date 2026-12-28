@@ -165,3 +165,12 @@ If the v5-to-v6 migration anchor is signed by key B while historical events use 
 - No production-readiness or compliance claim.
 
 Acceptance claim: from the v6 migration boundary onward, each newly written authenticated event binds its exact event ID into its canonical authenticated envelope. Pre-v6 IDs are protected only from the authenticated migration boundary forward.
+
+
+## 11. Implementation refinement: authenticated identity head
+
+The first implementation slice uses a signed per-record event-identity head rather than changing the v1 event envelope in place. The head authenticates a deterministic digest over the complete ordered event identity mapping: event ID, record version, event type, payload JSON, timestamp, and event digest. Reads and pagination recompute the mapping and compare it with the authenticated head; successful appends advance the head in the same SQLite transaction as the event and recovery-record transition.
+
+This provides tamper detection for every observed event ID, including middle IDs, without rewriting historical v1 event authenticators. The v6 migration anchors the exact mapping observed at migration time; it does not establish authenticity before that boundary. New records initialize the head at creation, and every subsequent append refreshes it atomically.
+
+This is an implementation refinement to the earlier per-event protocol-v2 proposal, not a claim that the v2 envelope or external allocator has shipped. The current local HMAC protector still performs signing inside SQLite transactions. A remote KMS adapter remains blocked until the separately documented prepare/sign-outside-transaction and local-verify/CAS-commit refactor is complete. Do not connect a network-backed signer or verifier to these call sites.
