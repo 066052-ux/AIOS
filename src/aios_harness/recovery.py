@@ -323,6 +323,79 @@ def _verify_audit_event_authenticator(
         return False
 
 
+
+_EVENT_CHAIN_HEAD_DOMAIN = b"AIOS-H010-D3-EVENT-CHAIN-HEAD-v1\\0"
+_EVENT_CHAIN_HEAD_AUTH_DOMAIN = b"AIOS-H010-D3-EVENT-CHAIN-HEAD-AUTH-v1\\0"
+
+
+def _canonical_event_chain_head(
+    *,
+    record_id: str,
+    last_event_id: int,
+    last_record_version: int,
+    chain_digest: str,
+    key_id: str,
+    protocol_version: int = 1,
+) -> bytes:
+    """Serialize the authenticated per-record event-chain head."""
+    _required(record_id, "record_id")
+    _required(key_id, "key_id")
+    if (
+        isinstance(last_event_id, bool) or not isinstance(last_event_id, int)
+        or last_event_id < 1
+        or isinstance(last_record_version, bool) or not isinstance(last_record_version, int)
+        or last_record_version < 1
+    ):
+        raise ValueError("event chain-head position must use positive integers")
+    if (
+        not isinstance(chain_digest, str) or len(chain_digest) != 64
+        or any(character not in "0123456789abcdef" for character in chain_digest)
+    ):
+        raise ValueError("chain_digest must be a lowercase SHA-256 hex digest")
+    if protocol_version != 1:
+        raise ValueError("unsupported event chain-head protocol_version")
+    envelope = {
+        "chain_digest": chain_digest,
+        "key_id": key_id,
+        "last_event_id": last_event_id,
+        "last_record_version": last_record_version,
+        "protocol_version": protocol_version,
+        "record_id": record_id,
+    }
+    return _EVENT_CHAIN_HEAD_DOMAIN + json.dumps(
+        envelope, ensure_ascii=False, sort_keys=True,
+        separators=(",", ":"), allow_nan=False,
+    ).encode("utf-8")
+
+
+def _event_chain_head_authenticator(
+    protector: PreparedCallRecordProtector, canonical_head: bytes,
+) -> bytes:
+    if (
+        not isinstance(canonical_head, bytes)
+        or not canonical_head.startswith(_EVENT_CHAIN_HEAD_DOMAIN)
+    ):
+        raise ValueError("canonical_head must use the event chain-head domain")
+    authenticator = protector.protect(
+        _EVENT_CHAIN_HEAD_AUTH_DOMAIN + canonical_head
+    )
+    if not isinstance(authenticator, bytes) or not authenticator:
+        raise RecoveryProtectionError("event chain-head protector must return non-empty bytes")
+    return authenticator
+
+
+def _verify_event_chain_head_authenticator(
+    protector: PreparedCallRecordProtector,
+    canonical_head: bytes,
+    authenticator: bytes,
+) -> bool:
+    try:
+        expected = _event_chain_head_authenticator(protector, canonical_head)
+        return isinstance(authenticator, bytes) and hmac.compare_digest(expected, authenticator)
+    except (TypeError, ValueError, RecoveryProtectionError):
+        return False
+
+
 _LEGACY_PREFIX_DOMAIN = b"AIOS-H010-D3-LEGACY-PREFIX-v1\0"
 _LEGACY_ANCHOR_DOMAIN = b"AIOS-H010-D3-LEGACY-ANCHOR-AUTH-v1\0"
 
