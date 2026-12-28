@@ -835,6 +835,8 @@ class SQLitePreparedCallRecoveryStore:
                 high_water = row["high_water"]
                 if isinstance(high_water, bool) or not isinstance(high_water, int) or high_water < 0:
                     raise RecoveryIntegrityError("recovery event-ID allocator high-water mark is invalid")
+                if high_water >= 2**63 - 1:
+                    raise RecoveryStoreError("recovery event-ID allocator is exhausted")
                 reserved = high_water + 1
                 self._db.execute(
                     "UPDATE prepared_call_recovery_event_id_allocator "
