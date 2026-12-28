@@ -187,6 +187,30 @@ def test_e2_state_only_reconciliation_never_touches_h003_capabilities(tmp_path):
     assert policy.calls == 1
 
 
+def test_recovery_audit_append_failure_rolls_back_state_transition(tmp_path):
+    case = make_case(tmp_path)
+    _, approval, _, _, recovery, _, _, pending, _, _ = case
+    approval.approve(pending.approval_ref, approver_ref="approver:1")
+    before = recovery.get(pending.recovery_record_id)
+    events_before = recovery.list_events(pending.recovery_record_id)
+    recovery._db.execute(
+        "CREATE TRIGGER fail_recovery_audit_append "
+        "BEFORE INSERT ON prepared_call_recovery_events "
+        "WHEN NEW.event_type = 'record.transitioned' "
+        "BEGIN SELECT RAISE(ABORT, 'injected recovery audit append failure'); END"
+    )
+
+    with pytest.raises(Exception, match="transactional recovery transition failed"):
+        recovery.transition(
+            pending.recovery_record_id, expected_version=before.version,
+            new_state=PreparedCallState.APPROVED, reason_code="approved",
+        )
+
+    after = recovery.get(pending.recovery_record_id)
+    assert after == before
+    assert recovery.list_events(pending.recovery_record_id) == events_before
+
+
 def test_interrupted_claim_becomes_unknown_and_is_not_replayed(tmp_path):
     case = make_case(tmp_path)
     _, approval, adapter, _, recovery, _, request, pending, record, reconciler = case
