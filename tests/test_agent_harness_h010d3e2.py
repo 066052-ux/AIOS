@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 
 import pytest
@@ -16,6 +17,7 @@ from aios_harness.kernel import ExecutionBudget
 from aios_harness.persistence import SQLiteCheckpointStore
 from aios_harness.recovery import (
     HMACSHA256RecordProtector, PreparedCallState, RecoveryIntegrityError,
+    RecoveryVersionConflict,
     SQLitePreparedCallRecoveryStore,
 )
 from aios_harness.recovery_runtime import (
@@ -584,5 +586,86 @@ def test_reconciled_record_is_never_reopened_or_executed(tmp_path):
     assert result.classification is RestartRecoveryClass.RECONCILED
     assert result.reason_code == "reconciled_record_is_terminal_checkpoint_outcome_not_persisted"
     assert recovery.get(pending.recovery_record_id).state is PreparedCallState.RECONCILED
+    assert adapter.calls == []
+
+
+def test_recovery_store_concurrent_cas_allows_only_one_transition(tmp_path):
+    case = make_case(tmp_path)
+    recovery = case[4]
+    pending = case[7]
+    record = recovery.get(pending.recovery_record_id)
+
+    def abort():
+        try:
+            return recovery.transition(
+                record.record_id, expected_version=record.version,
+                new_state=PreparedCallState.ABORTED, reason_code="concurrent_abort",
+            )
+        except RecoveryVersionConflict:
+            return "version_conflict"
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        outcomes = list(pool.map(lambda _: abort(), range(2)))
+
+    assert sum(outcome == "version_conflict" for outcome in outcomes) == 1
+    assert sum(not isinstance(outcome, str) for outcome in outcomes) == 1
+    final = recovery.get(record.record_id)
+    assert final.state is PreparedCallState.ABORTED
+    assert final.version == record.version + 1
+    assert len(recovery.list_events(record.record_id)) == 3
+
+
+def test_checkpoint_store_failure_does_not_replay_and_can_be_reconciled(tmp_path):
+    case = make_case(tmp_path)
+    _, approval, adapter, _, recovery, checkpoints, request, pending, record, reconciler = case
+    approval.approve(pending.approval_ref, approver_ref="approver:1")
+    recovery.transition(
+        pending.recovery_record_id, expected_version=2,
+        new_state=PreparedCallState.APPROVED, reason_code="approved",
+    )
+    recovery.transition(
+        pending.recovery_record_id, expected_version=3,
+        new_state=PreparedCallState.EXECUTION_CLAIMED, reason_code="claimed",
+    )
+    _consume_approval_for_case(case)
+    recovery.transition(
+        pending.recovery_record_id, expected_version=4,
+        new_state=PreparedCallState.SUCCEEDED, reason_code="adapter_succeeded",
+    )
+    _move_checkpoint_to_running(case)
+
+    class FailOnceCheckpointStore:
+        def __init__(self, delegate):
+            self.delegate = delegate
+            self.fail = True
+
+        def load(self, run_id):
+            return self.delegate.load(run_id)
+
+        def save(self, checkpoint, *, expected_version):
+            if self.fail:
+                self.fail = False
+                raise RuntimeError("injected checkpoint store failure")
+            return self.delegate.save(checkpoint, expected_version=expected_version)
+
+    failing_store = FailOnceCheckpointStore(checkpoints)
+    failing_reconciler = RestartRecoveryReconciler(
+        recovery_store=recovery, approval_service=approval,
+        checkpoint_store=failing_store,
+    )
+    with pytest.raises(RuntimeError, match="injected checkpoint store failure"):
+        failing_reconciler.reconcile(
+            pending.recovery_record_id, request.tool_request,
+            tool_spec_digest=record.tool_spec_digest, policy_version="policy:e2:v1",
+        )
+
+    assert recovery.get(pending.recovery_record_id).state is PreparedCallState.SUCCEEDED
+    assert checkpoints.load(request.run_id).run.state is RunState.RUNNING
+    assert adapter.calls == []
+
+    repaired = reconcile(case)
+    assert repaired.classification is RestartRecoveryClass.SUCCEEDED
+    assert repaired.checkpoint_repaired is True
+    assert checkpoints.load(request.run_id).run.state is RunState.SUCCEEDED
     assert adapter.calls == []
 
