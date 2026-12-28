@@ -687,3 +687,20 @@ def test_complete_migration_bundle_authenticates_canonical_plan_payload():
     verify_complete_recovery_migration_bundle_for_snapshot(
         bundle, snapshot, signer.protector,
     )
+
+
+
+def test_schema_v7_snapshot_supports_zero_step_attestation_plan():
+    connection = _snapshot_connection()
+    connection.execute("PRAGMA user_version = 7")
+    connection.commit()
+    snapshot = capture_recovery_migration_snapshot(
+        connection, database_id="db:plan:v7-attestation",
+    )
+
+    plan = build_recovery_migration_plan(snapshot, target_schema_version=7)
+
+    assert plan.source_schema_version == 7
+    assert plan.target_schema_version == 7
+    assert plan.steps == ()
+    assert plan.snapshot_digest == snapshot.digest
