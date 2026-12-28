@@ -567,7 +567,7 @@ class SQLitePreparedCallRecoveryStore:
         if not required.issubset(columns):
             raise RecoveryIntegrityError("recovery audit-event schema is incomplete")
         version = self._db.execute("PRAGMA user_version").fetchone()[0]
-        if version != self.SCHEMA_VERSION:
+        if version < 2 or version > self.SCHEMA_VERSION:
             raise RecoveryIntegrityError("recovery audit-event schema version is inconsistent")
 
 
