@@ -538,3 +538,59 @@ def test_remote_transition_rotates_active_key_while_verifying_historical_keys(tm
         assert store_b.get(record.record_id) == updated
     finally:
         store_b.close()
+
+
+def test_remote_transition_fails_closed_when_historical_local_verifier_is_missing(tmp_path):
+    database = str(tmp_path / "remote-missing-history-key.db")
+    key_a = HMACSHA256RecordProtector(b"A" * 32, key_id="kms:recovery:A")
+    key_b = HMACSHA256RecordProtector(b"B" * 32, key_id="kms:recovery:B")
+
+    signer_a = _KeyedSigner({key_a.key_id: key_a})
+    resolver_a = _KeyedLocalResolver({key_a.key_id: key_a})
+    store_a = SQLitePreparedCallRecoveryStore(
+        database, protector=key_a, signer=signer_a, signing_key_id=key_a.key_id,
+        local_verifier_resolver=resolver_a,
+    )
+    signer_a.store_ref = store_a
+    resolver_a.store_ref = store_a
+    record = _record("prepared:remote-missing-history-key")
+    store_a.create(record)
+    store_a.close()
+
+    signer_b = _KeyedSigner({key_b.key_id: key_b})
+    resolver_b = _KeyedLocalResolver({key_b.key_id: key_b})
+    store_b = SQLitePreparedCallRecoveryStore(
+        database,
+        protector=key_b,
+        key_resolver=StaticPreparedCallRecordKeyResolver({
+            key_a.key_id: key_a, key_b.key_id: key_b,
+        }),
+        signer=signer_b,
+        signing_key_id=key_b.key_id,
+        local_verifier_resolver=resolver_b,
+    )
+    signer_b.store_ref = store_b
+    resolver_b.store_ref = store_b
+    try:
+        from aios_harness.recovery import RecoveryKeyUnavailable
+        with pytest.raises(RecoveryKeyUnavailable, match="historical"):
+            store_b.transition(
+                record.record_id, expected_version=1,
+                new_state=PreparedCallState.AWAITING_APPROVAL,
+                reason_code="approval_requested", approval_ref="approval:missing-key",
+            )
+        assert signer_b.calls == []
+        row = store_b._db.execute(
+            "SELECT record_version, state FROM prepared_call_recovery WHERE record_id=?",
+            (record.record_id,),
+        ).fetchone()
+        assert tuple(row) == (1, "prepared")
+        assert store_b._db.execute(
+            "SELECT COUNT(*) FROM prepared_call_recovery_events WHERE record_id=?",
+            (record.record_id,),
+        ).fetchone()[0] == 1
+        assert store_b._db.execute(
+            "SELECT high_water FROM prepared_call_recovery_event_id_allocator WHERE singleton=1"
+        ).fetchone()[0] == 2
+    finally:
+        store_b.close()
