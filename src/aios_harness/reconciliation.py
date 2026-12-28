@@ -230,7 +230,7 @@ class RestartRecoveryReconciler:
                 PreparedCallState.ABORTED: RestartRecoveryClass.ABORTED,
             }[record.state]
             return self._result(
-                record, approval.status, fresh, classification,
+                record, None if approval is None else approval.status, fresh, classification,
                 "checkpoint_repaired_from_authenticated_terminal_record" if repaired
                 else "terminal_state_already_consistent", repaired,
             )
