@@ -38,6 +38,8 @@ from aios_harness.recovery import (
     _apply_recovery_schema_v3,
     _apply_recovery_schema_v4,
     _apply_recovery_schema_v5,
+    _apply_recovery_schema_v6,
+    _apply_recovery_schema_v7,
     SQLitePreparedCallRecoveryStore,
 )
 
@@ -1320,6 +1322,60 @@ def test_recovery_v6_migration_signs_outside_write_transaction_and_rejects_stale
             "SELECT 1 FROM sqlite_master WHERE type = 'table' "
             "AND name = 'prepared_call_recovery_event_id_heads'"
         ).fetchone() is None
+
+
+def test_recovery_v6_apply_primitive_preserves_caller_transaction_and_rolls_back():
+    connection = sqlite3.connect(":memory:")
+    connection.row_factory = sqlite3.Row
+    connection.execute(
+        "CREATE TABLE prepared_call_recovery (record_id TEXT PRIMARY KEY)"
+    )
+    connection.commit()
+
+    connection.execute("BEGIN IMMEDIATE")
+    _apply_recovery_schema_v6(
+        connection,
+        (("record:v6-primitive", 1, 7, "identity-digest", "key:history", b"sig"),),
+        preserve_existing=False,
+    )
+    assert connection.in_transaction
+    assert connection.execute("PRAGMA user_version").fetchone()[0] == 6
+    assert connection.execute(
+        "SELECT last_event_id, key_id FROM prepared_call_recovery_event_id_heads "
+        "WHERE record_id = ?",
+        ("record:v6-primitive",),
+    ).fetchone()["last_event_id"] == 7
+
+    connection.execute("ROLLBACK")
+    assert connection.execute("PRAGMA user_version").fetchone()[0] == 0
+    assert connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+        "AND name = 'prepared_call_recovery_event_id_heads'"
+    ).fetchone() is None
+    connection.close()
+
+
+def test_recovery_v7_apply_primitive_preserves_caller_transaction_and_rolls_back():
+    connection = sqlite3.connect(":memory:")
+    connection.row_factory = sqlite3.Row
+    connection.commit()
+
+    connection.execute("BEGIN IMMEDIATE")
+    _apply_recovery_schema_v7(connection, 42)
+    assert connection.in_transaction
+    assert connection.execute("PRAGMA user_version").fetchone()[0] == 7
+    assert connection.execute(
+        "SELECT high_water FROM prepared_call_recovery_event_id_allocator "
+        "WHERE singleton = 1"
+    ).fetchone()["high_water"] == 42
+
+    connection.execute("ROLLBACK")
+    assert connection.execute("PRAGMA user_version").fetchone()[0] == 0
+    assert connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+        "AND name = 'prepared_call_recovery_event_id_allocator'"
+    ).fetchone() is None
+    connection.close()
 
 
 def test_recovery_v4_apply_primitive_preserves_caller_transaction_and_rolls_back():
