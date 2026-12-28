@@ -3541,3 +3541,86 @@ def test_full_migration_preparation_rejects_empty_explicit_legacy_key_id(tmp_pat
         assert not connection.in_transaction
     finally:
         connection.close()
+
+
+def test_full_prepared_migration_sequence_v1_to_v7_preserves_legacy_unverified_history(
+    tmp_path,
+):
+    protector = HMACSHA256RecordProtector(_KEY)
+    connection = _schema_v1_migration_fixture(
+        tmp_path / "full-sequence-v1-v7-populated.db",
+    )
+    connection.execute("DROP TABLE prepared_call_recovery")
+    connection.execute(
+        "CREATE TABLE prepared_call_recovery ("
+        "record_id TEXT PRIMARY KEY, record_version INTEGER NOT NULL, "
+        "state TEXT NOT NULL, payload_json TEXT NOT NULL, authenticator BLOB NOT NULL)"
+    )
+    record = _record()
+    raw = _canonical(record).decode("utf-8")
+    connection.execute(
+        "INSERT INTO prepared_call_recovery "
+        "(record_id, record_version, state, payload_json, authenticator) "
+        "VALUES (?, ?, ?, ?, ?)",
+        (
+            record.record_id, record.version, record.state.value,
+            raw, protector.protect(raw.encode("utf-8")),
+        ),
+    )
+    legacy_event_payload = json.dumps({
+        "reason_code": record.reason_code,
+        "state": record.state.value,
+    }, sort_keys=True, separators=(",", ":"))
+    connection.execute(
+        "INSERT INTO prepared_call_recovery_events "
+        "(event_id, record_id, record_version, event_type, payload_json, created_at) "
+        "VALUES (7, ?, 1, 'record.created', ?, ?)",
+        (record.record_id, legacy_event_payload, record.updated_at),
+    )
+    connection.commit()
+
+    class Signer:
+        def sign(self, key_id, canonical_payload):
+            assert key_id == protector.key_id
+            assert not connection.in_transaction
+            return protector.protect(canonical_payload)
+
+    try:
+        prepared = prepare_full_recovery_migration_sequence(
+            connection,
+            database_id="recovery-db:full-sequence-v1-v7-populated",
+            signing_key_id=protector.key_id,
+            signer=Signer(),
+            verifiers=((protector.key_id, protector),),
+        )
+        target = apply_recovery_migration_sequence(
+            connection, prepared,
+            verifiers=((protector.key_id, protector),),
+            legacy_record_verifiers=((protector.key_id, protector),),
+        )
+        assert target == 7
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 7
+        legacy_event = connection.execute(
+            "SELECT integrity_status, event_id FROM prepared_call_recovery_events "
+            "WHERE record_id = ?",
+            (record.record_id,),
+        ).fetchone()
+        assert tuple(legacy_event) == ("legacy_unverified", 7)
+        assert connection.execute(
+            "SELECT prefix_last_event_id FROM prepared_call_recovery_legacy_anchors "
+            "WHERE record_id = ?",
+            (record.record_id,),
+        ).fetchone()[0] == 7
+        assert connection.execute(
+            "SELECT last_event_id FROM prepared_call_recovery_event_chain_heads "
+            "WHERE record_id = ?",
+            (record.record_id,),
+        ).fetchone()[0] == 7
+        assert connection.execute(
+            "SELECT last_event_id FROM prepared_call_recovery_event_id_heads "
+            "WHERE record_id = ?",
+            (record.record_id,),
+        ).fetchone()[0] == 7
+        assert not connection.in_transaction
+    finally:
+        connection.close()
