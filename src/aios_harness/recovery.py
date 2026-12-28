@@ -210,6 +210,94 @@ class HMACSHA256RecordProtector:
         return hmac.compare_digest(self.protect(canonical_payload), authenticator)
 
 
+_EVENT_CANONICAL_DOMAIN = b"AIOS-H010-D3-AUDIT-EVENT-CANONICAL-v1\\0"
+_EVENT_AUTH_DOMAIN = b"AIOS-H010-D3-AUDIT-EVENT-AUTH-v1\\0"
+
+
+def _canonical_event_envelope(
+    *,
+    record_id: str,
+    record_version: int,
+    event_type: str,
+    payload: dict[str, Any],
+    created_at: str,
+    previous_digest: str,
+    key_id: str,
+    protocol_version: int = 1,
+) -> bytes:
+    """Serialize the fixed, versioned audit-event authentication envelope."""
+    _required(record_id, "record_id")
+    _required(event_type, "event_type")
+    _required(created_at, "created_at")
+    _required(key_id, "key_id")
+    _aware_iso(created_at, "created_at")
+    if isinstance(record_version, bool) or not isinstance(record_version, int) or record_version < 1:
+        raise ValueError("record_version must be a positive integer")
+    if protocol_version != 1:
+        raise ValueError("unsupported audit event protocol_version")
+    if not isinstance(payload, dict):
+        raise ValueError("audit event payload must be an object")
+    if not isinstance(previous_digest, str) or (
+        len(previous_digest) != 64
+        or any(character not in "0123456789abcdef" for character in previous_digest)
+    ):
+        raise ValueError("previous_digest must be a lowercase SHA-256 hex digest")
+    envelope = {
+        "created_at": created_at,
+        "event_type": event_type,
+        "key_id": key_id,
+        "payload": payload,
+        "previous_digest": previous_digest,
+        "protocol_version": protocol_version,
+        "record_id": record_id,
+        "record_version": record_version,
+    }
+    try:
+        return _EVENT_CANONICAL_DOMAIN + json.dumps(
+            envelope, ensure_ascii=False, sort_keys=True,
+            separators=(",", ":"), allow_nan=False,
+        ).encode("utf-8")
+    except (TypeError, ValueError) as exc:
+        raise ValueError("audit event payload is not canonical-JSON compatible") from exc
+
+
+def _audit_event_digest(canonical_envelope: bytes) -> bytes:
+    if not isinstance(canonical_envelope, bytes) or not canonical_envelope.startswith(_EVENT_CANONICAL_DOMAIN):
+        raise ValueError("canonical_envelope must use the audit event domain")
+    return hashlib.sha256(canonical_envelope).digest()
+
+
+def _audit_event_authenticator(
+    protector: PreparedCallRecordProtector, canonical_envelope: bytes, event_digest: bytes,
+) -> bytes:
+    if not isinstance(event_digest, bytes) or len(event_digest) != hashlib.sha256().digest_size:
+        raise ValueError("event_digest must be a SHA-256 digest")
+    if not canonical_envelope.startswith(_EVENT_CANONICAL_DOMAIN):
+        raise ValueError("canonical_envelope must use the audit event domain")
+    authenticator = protector.protect(_EVENT_AUTH_DOMAIN + canonical_envelope + event_digest)
+    if not isinstance(authenticator, bytes) or not authenticator:
+        raise RecoveryProtectionError("event protector must return non-empty bytes")
+    return authenticator
+
+
+def _verify_audit_event_authenticator(
+    protector: PreparedCallRecordProtector,
+    canonical_envelope: bytes,
+    event_digest: bytes,
+    authenticator: bytes,
+) -> bool:
+    try:
+        expected_digest = _audit_event_digest(canonical_envelope)
+        if not hmac.compare_digest(expected_digest, event_digest):
+            return False
+        expected_authenticator = _audit_event_authenticator(
+            protector, canonical_envelope, event_digest,
+        )
+        return hmac.compare_digest(expected_authenticator, authenticator)
+    except (TypeError, ValueError, RecoveryProtectionError):
+        return False
+
+
 def _canonical(record: PreparedCallRecoveryRecord) -> bytes:
     data = asdict(record)
     data["state"] = record.state.value
