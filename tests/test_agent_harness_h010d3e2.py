@@ -1250,3 +1250,80 @@ def test_e4_h004_consumption_storage_failure_after_claim_never_invokes_adapter(t
     final_checkpoint = checkpoints.load(request.run_id)
     assert final_checkpoint.run.state is RunState.FAILED
     assert final_checkpoint.steps[0].state is StepState.UNKNOWN
+
+
+def test_e4_terminal_checkpoint_persist_failure_is_repaired_from_d3_without_replay(tmp_path):
+    case = make_case(tmp_path)
+    runtime, approval, adapter, _, recovery, checkpoints, request, pending, record, reconciler = case
+    approval.approve(pending.approval_ref, approver_ref="approver:1")
+
+    class FailSucceededCheckpointStore:
+        def load(self, run_id):
+            return checkpoints.load(run_id)
+
+        def save(self, checkpoint, *, expected_version):
+            if checkpoint.run.state is RunState.SUCCEEDED:
+                raise RuntimeError("injected H002 terminal checkpoint persistence failure")
+            return checkpoints.save(checkpoint, expected_version=expected_version)
+
+    runtime.checkpoint_store = FailSucceededCheckpointStore()
+    with pytest.raises(RuntimeError, match="terminal checkpoint persistence failure"):
+        runtime.resume_approved(
+            request, recovery_record_id=pending.recovery_record_id,
+            tool_spec_digest=record.tool_spec_digest, policy_version="policy:e2:v1",
+            authorize_restart=lambda submitted: True,
+        )
+
+    assert len(adapter.calls) == 1
+    assert recovery.get(pending.recovery_record_id).state is PreparedCallState.SUCCEEDED
+    assert approval.get(pending.approval_ref).status is ApprovalStatus.CONSUMED
+    assert checkpoints.load(request.run_id).run.state is RunState.RUNNING
+
+    repaired = reconciler.reconcile(
+        pending.recovery_record_id, request.tool_request,
+        tool_spec_digest=record.tool_spec_digest, policy_version="policy:e2:v1",
+    )
+    assert repaired.classification is RestartRecoveryClass.SUCCEEDED
+    assert repaired.checkpoint_repaired is True
+    assert checkpoints.load(request.run_id).run.state is RunState.SUCCEEDED
+    assert checkpoints.load(request.run_id).steps[0].state is StepState.SUCCEEDED
+
+    runtime.checkpoint_store = checkpoints
+    with pytest.raises(ToolRuntimePolicyError, match="not an eligible unclaimed restart candidate"):
+        runtime.resume_approved(
+            request, recovery_record_id=pending.recovery_record_id,
+            tool_spec_digest=record.tool_spec_digest, policy_version="policy:e2:v1",
+            authorize_restart=lambda submitted: True,
+        )
+    assert len(adapter.calls) == 1
+
+
+def test_e4_h006_evaluation_failure_after_terminal_checkpoint_does_not_replay(tmp_path, monkeypatch):
+    case = make_case(tmp_path)
+    runtime, approval, adapter, _, recovery, checkpoints, request, pending, record, _ = case
+    approval.approve(pending.approval_ref, approver_ref="approver:1")
+
+    class FailingEvaluator:
+        def evaluate(self, *args, **kwargs):
+            raise RuntimeError("injected H006 evaluation failure")
+
+    monkeypatch.setattr(runtime, "evaluator", FailingEvaluator())
+    with pytest.raises(RuntimeError, match="H006 evaluation failure"):
+        runtime.resume_approved(
+            request, recovery_record_id=pending.recovery_record_id,
+            tool_spec_digest=record.tool_spec_digest, policy_version="policy:e2:v1",
+            authorize_restart=lambda submitted: True,
+        )
+
+    assert len(adapter.calls) == 1
+    assert recovery.get(pending.recovery_record_id).state is PreparedCallState.SUCCEEDED
+    assert approval.get(pending.approval_ref).status is ApprovalStatus.CONSUMED
+    assert checkpoints.load(request.run_id).run.state is RunState.SUCCEEDED
+    assert checkpoints.load(request.run_id).steps[0].state is StepState.SUCCEEDED
+    with pytest.raises(ToolRuntimePolicyError, match="not an eligible unclaimed restart candidate"):
+        runtime.resume_approved(
+            request, recovery_record_id=pending.recovery_record_id,
+            tool_spec_digest=record.tool_spec_digest, policy_version="policy:e2:v1",
+            authorize_restart=lambda submitted: True,
+        )
+    assert len(adapter.calls) == 1
