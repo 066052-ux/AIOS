@@ -41,6 +41,7 @@ class RestartRecoveryClass(str, Enum):
     SUCCEEDED = "succeeded"
     FAILED = "failed"
     UNKNOWN_RECONCILE = "unknown_reconcile"
+    RECONCILED = "reconciled"
     CONFLICT = "conflict"
 
 
@@ -150,6 +151,18 @@ class RestartRecoveryReconciler:
             return self._result(
                 record, None if approval is None else approval.status, checkpoint,
                 RestartRecoveryClass.UNKNOWN_RECONCILE, "explicit_reconciliation_required", False,
+            )
+
+        if record.state is PreparedCallState.RECONCILED:
+            if approval is None or approval.status is not ApprovalStatus.CONSUMED:
+                return self._result(
+                    record, None if approval is None else approval.status, checkpoint,
+                    RestartRecoveryClass.CONFLICT,
+                    "reconciled_record_requires_matching_consumed_approval", False,
+                )
+            return self._result(
+                record, approval.status, checkpoint, RestartRecoveryClass.RECONCILED,
+                "reconciled_record_is_terminal_checkpoint_outcome_not_persisted", False,
             )
 
         if record.state is PreparedCallState.ABORTED and approval is None:
