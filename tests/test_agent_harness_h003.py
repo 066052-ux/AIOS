@@ -247,7 +247,7 @@ def test_side_effecting_timeout_becomes_unknown_and_is_not_retryable():
 def test_side_effecting_unclassified_exception_becomes_unknown():
     spec = ToolSpec(
         "crm", "v1", "update_customer", SCHEMA,
-        side_effect_class=SideEffectClass.CONSEQUENTIAL,
+        side_effect_class=SideEffectClass.REVERSIBLE,
     )
     gateway, _ = make_gateway(spec=spec, adapter=FakeAdapter(error=RuntimeError("private detail")))
     result = gateway.invoke(make_request(action="update_customer"))
@@ -285,3 +285,24 @@ def test_permission_request_binds_arguments_and_resource():
     request = seen["request"]
     assert request.resource_ref == "customer:c-1"
     assert len(request.arguments_digest) == 64
+
+def test_consequential_effect_cannot_bypass_approval_with_allow_decision():
+    spec = ToolSpec(
+        "crm", "v1", "update_customer", SCHEMA,
+        side_effect_class=SideEffectClass.CONSEQUENTIAL,
+    )
+    gateway, adapter = make_gateway(policy=AllowPolicy(), spec=spec)
+    with pytest.raises(PermissionDecisionInvalid, match="must require explicit approval"):
+        gateway.invoke(make_request(action="update_customer"))
+    assert adapter.calls == []
+
+
+def test_successful_adapter_result_is_never_marked_retryable():
+    gateway, _ = make_gateway(
+        adapter=FakeAdapter(result=AdapterResult(
+            ToolOutcome.SUCCEEDED, normalized_output_ref="artifact:ok", retryable=True
+        ))
+    )
+    result = gateway.invoke(make_request())
+    assert result.result.outcome is ToolOutcome.SUCCEEDED
+    assert result.result.retryable is False
