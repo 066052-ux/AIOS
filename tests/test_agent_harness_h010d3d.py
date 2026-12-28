@@ -1,6 +1,3 @@
-from datetime import datetime, timezone
-import hashlib
-
 import pytest
 
 from aios_harness.approval import (
@@ -8,7 +5,7 @@ from aios_harness.approval import (
 )
 from aios_harness.contracts import SideEffectClass, ToolOutcome
 from aios_harness.gateway import (
-    AdapterResult, PermissionDecision, PermissionEffect, ToolGateway,
+    AdapterResult, PermissionDecision, PermissionDecisionInvalid, PermissionEffect, ToolGateway,
     ToolRegistry, ToolRequest, ToolSpec,
 )
 from aios_harness.recovery import (
@@ -159,7 +156,7 @@ def test_pending_approval_can_be_restored_but_not_executed(tmp_path):
     recovery.close()
 
 
-def test_changed_arguments_and_changed_tool_schema_fail_closed(tmp_path):
+def test_changed_arguments_fail_closed(tmp_path):
     recovery, approval_store, approval, registry, adapter, policy, gateway, coordinator = make_stack(tmp_path)
     tool = request()
     prepared = gateway.prepare(tool)
@@ -169,7 +166,7 @@ def test_changed_arguments_and_changed_tool_schema_fail_closed(tmp_path):
     )
     coordinator.bind_approval(record.record_id, approval_record.approval_ref)
     approval.approve(approval_record.approval_ref, approver_ref="approver:1")
-    with pytest.raises(Exception):
+    with pytest.raises(PermissionDecisionInvalid):
         coordinator.restore(record.record_id, request(arguments={"customer_id": "other"}))
     assert adapter.calls == []
     approval_store._connection.close()
