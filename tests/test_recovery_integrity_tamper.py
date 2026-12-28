@@ -14,6 +14,10 @@ from aios_harness.recovery import (
     PreparedCallRecoveryRecord,
     PreparedCallState,
     RecoveryIntegrityError,
+    _audit_event_authenticator,
+    _audit_event_digest,
+    _canonical_event_envelope,
+    _verify_audit_event_authenticator,
     SQLitePreparedCallRecoveryStore,
 )
 
@@ -218,3 +222,60 @@ def test_recovery_get_rejects_database_index_tampering(tmp_path, column, tampere
             reopened.get(record.record_id)
     finally:
         reopened.close()
+
+
+
+def _event_envelope(**overrides):
+    values = {
+        "record_id": "recovery:event-integrity",
+        "record_version": 2,
+        "event_type": "record.transitioned",
+        "payload": {"from_state": "prepared", "to_state": "aborted", "reason_code": "test"},
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "previous_digest": hashlib.sha256(b"previous").hexdigest(),
+        "key_id": "test-key-v1",
+    }
+    values.update(overrides)
+    return _canonical_event_envelope(**values)
+
+
+def test_audit_event_envelope_is_canonical_and_domain_separated():
+    first = _event_envelope(payload={"z": 1, "a": {"y": 2, "x": 3}})
+    second = _event_envelope(payload={"a": {"x": 3, "y": 2}, "z": 1})
+    assert first == second
+    assert first.startswith(b"AIOS-H010-D3-AUDIT-EVENT-CANONICAL-v1\\0")
+    assert first != _canonical(_record())
+
+
+def test_audit_event_authenticator_detects_envelope_and_digest_tampering():
+    protector = HMACSHA256RecordProtector(_KEY)
+    envelope = _event_envelope()
+    digest = _audit_event_digest(envelope)
+    authenticator = _audit_event_authenticator(protector, envelope, digest)
+
+    assert _verify_audit_event_authenticator(protector, envelope, digest, authenticator)
+    assert not _verify_audit_event_authenticator(
+        protector, envelope + b" ", digest, authenticator,
+    )
+    changed_digest = hashlib.sha256(b"tampered").digest()
+    assert not _verify_audit_event_authenticator(
+        protector, envelope, changed_digest, authenticator,
+    )
+    assert not _verify_audit_event_authenticator(
+        protector, envelope, digest, b"tampered-authenticator",
+    )
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"record_version": 0},
+        {"protocol_version": 2},
+        {"previous_digest": "not-a-digest"},
+        {"payload": ["not", "an", "object"]},
+        {"payload": {"not_finite": float("nan")}},
+    ],
+)
+def test_audit_event_envelope_rejects_invalid_or_noncanonical_fields(overrides):
+    with pytest.raises(ValueError):
+        _event_envelope(**overrides)
