@@ -575,6 +575,34 @@ def _decode(raw: str) -> PreparedCallRecoveryRecord:
         raise RecoveryIntegrityError("stored recovery record is malformed or incompatible") from exc
 
 
+_RECOVERY_SCHEMA_V2_EVENT_COLUMNS = (
+    ("integrity_status", "TEXT NOT NULL DEFAULT 'legacy_unverified' "
+     "CHECK(integrity_status IN ('legacy_unverified', 'authenticated'))"),
+    ("protocol_version", "INTEGER"),
+    ("key_id", "TEXT"),
+    ("previous_digest", "TEXT"),
+    ("event_digest", "BLOB"),
+    ("authenticator", "BLOB"),
+)
+
+
+def _apply_recovery_schema_v2(connection: sqlite3.Connection) -> None:
+    """Apply v1→v2 DDL inside the caller-owned transaction; never begin or commit."""
+    columns = {
+        row[1]
+        for row in connection.execute(
+            "PRAGMA table_info(prepared_call_recovery_events)"
+        ).fetchall()
+    }
+    for name, declaration in _RECOVERY_SCHEMA_V2_EVENT_COLUMNS:
+        if name not in columns:
+            connection.execute(
+                f"ALTER TABLE prepared_call_recovery_events "
+                f"ADD COLUMN {name} {declaration}"
+            )
+    connection.execute("PRAGMA user_version = 2")
+
+
 class SQLitePreparedCallRecoveryStore:
     """SQLite CAS store with authenticated records and append-only audit events.
 
@@ -1025,31 +1053,10 @@ class SQLitePreparedCallRecoveryStore:
         return _resolve_recovery_verifier(self._key_resolver, key_id)
 
     def _migrate_v2(self) -> None:
-        """Add explicit audit-event integrity metadata without trusting legacy rows."""
-        additions = (
-            ("integrity_status", "TEXT NOT NULL DEFAULT 'legacy_unverified' "
-             "CHECK(integrity_status IN ('legacy_unverified', 'authenticated'))"),
-            ("protocol_version", "INTEGER"),
-            ("key_id", "TEXT"),
-            ("previous_digest", "TEXT"),
-            ("event_digest", "BLOB"),
-            ("authenticator", "BLOB"),
-        )
+        """Own the transaction around the transaction-neutral v1→v2 primitive."""
         try:
             self._db.execute("BEGIN IMMEDIATE")
-            columns = {
-                row["name"]
-                for row in self._db.execute(
-                    "PRAGMA table_info(prepared_call_recovery_events)"
-                ).fetchall()
-            }
-            for name, declaration in additions:
-                if name not in columns:
-                    self._db.execute(
-                        f"ALTER TABLE prepared_call_recovery_events "
-                        f"ADD COLUMN {name} {declaration}"
-                    )
-            self._db.execute("PRAGMA user_version = 2")
+            _apply_recovery_schema_v2(self._db)
             self._db.execute("COMMIT")
         except sqlite3.Error as exc:
             if self._db.in_transaction:
