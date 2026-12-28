@@ -472,6 +472,11 @@ class SQLitePreparedCallRecoveryStore:
             if db is not None:
                 db.close()
             raise RecoveryStoreError("unable to initialize prepared-call recovery store") from exc
+        except Exception:
+            db = getattr(self, "_db", None)
+            if db is not None:
+                db.close()
+            raise
 
     def _initialize(self) -> None:
         version = self._db.execute("PRAGMA user_version").fetchone()[0]
