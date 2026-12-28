@@ -17,7 +17,6 @@ from .model_gateway import (
     context_messages,
 )
 from .persistence import PersistenceError, SQLiteCheckpointStore, UnsupportedCheckpointPayload
-from .persistence import PersistenceError, SQLiteCheckpointStore, UnsupportedCheckpointPayload
 from .ops import (
     AcceptanceCase, AcceptanceReport, AcceptanceResult, AcceptanceStatus,
     AuditFinding, AuditReviewer, AuditReviewReport, AuditSeverity, AuditVerdict,
@@ -83,7 +82,14 @@ from .state import (
     transition_step,
 )
 
+from .runtime import (
+    AgentHarnessRuntime, RunRequest, RuntimeIdentityError, RuntimePolicy,
+    RuntimePolicyError, RuntimePreflight,
+)
+
 __all__ = [
+    "AgentHarnessRuntime", "RunRequest", "RuntimeIdentityError", "RuntimePolicy",
+    "RuntimePolicyError", "RuntimePreflight",
     "FinishReason", "MessageRole", "ModelBudgetExceeded", "ModelGateway",
     "ModelGatewayError", "ModelGatewayResult", "ModelMessage", "ModelNotRegistered",
     "ModelOutcome", "ModelProvider", "ModelRegistry", "ModelRequest", "ModelResponse",
