@@ -1670,7 +1670,18 @@ class SQLitePreparedCallRecoveryStore:
         payload = raw.encode("utf-8")
         key_id = row["key_id"] if "key_id" in row.keys() and row["key_id"] else None
         if key_id is None:
-            anchor = self._db.execute("SELECT key_id FROM prepared_call_recovery_legacy_anchors WHERE record_id = ?", (row["record_id"],)).fetchone()
+            # v1/v2 databases are authenticated before the v3 anchor table exists.
+            # Do not query a table that the migration being executed has not created.
+            has_anchors = self._db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+                "AND name = 'prepared_call_recovery_legacy_anchors'"
+            ).fetchone()
+            anchor = None
+            if has_anchors is not None:
+                anchor = self._db.execute(
+                    "SELECT key_id FROM prepared_call_recovery_legacy_anchors WHERE record_id = ?",
+                    (row["record_id"],),
+                ).fetchone()
             key_id = anchor["key_id"] if anchor is not None else self._protector.key_id
         if not self._verifier(key_id).verify(payload, row["authenticator"]):
             raise RecoveryIntegrityError("prepared-call recovery record authentication failed")
