@@ -153,3 +153,8 @@ from .recovery_runtime import (
     RecoveryExecutionUncertain, RestoredPreparedCall,
     SQLitePreparedCallRestoreAuthorizer,
 )
+
+from .reconciliation import (
+    RestartBindingError, RestartReconciliationError, RestartRecoveryClass,
+    RestartRecoveryReconciler, RestartRecoveryResult,
+)
