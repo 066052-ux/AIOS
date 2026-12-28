@@ -10,7 +10,7 @@ import time
 
 import pytest
 
-from aios_harness.migration import capture_recovery_migration_snapshot
+from aios_harness.migration import (\n    capture_recovery_migration_snapshot,\n    prepare_complete_recovery_migration_bundle_from_snapshot,\n    verify_complete_recovery_migration_bundle_for_snapshot,\n)
 from aios_harness.recovery import (
     HMACSHA256RecordProtector,
     PreparedCallRecoveryRecord,
@@ -1457,6 +1457,36 @@ def test_migration_snapshot_captures_real_v7_recovery_store_schema_and_rows(tmp_
             item[0] == "index"
             and item[1] == "idx_prepared_call_recovery_events"
             for item in schema_objects
+        )
+    finally:
+        store.close()
+
+
+
+def test_complete_migration_inventory_is_derived_from_real_v7_store(tmp_path):
+    db_path = tmp_path / "real-v7-complete-migration.db"
+    store = _store(db_path)
+    record = _record()
+    class Signer:
+        key_id = store.protector.key_id
+
+        def sign(self, key_id, canonical_payload):
+            assert key_id == self.key_id
+            return store.protector.protect(canonical_payload)
+
+    try:
+        store.create(record)
+        with sqlite3.connect(db_path) as raw:
+            snapshot = capture_recovery_migration_snapshot(
+                raw, database_id="recovery-db:real-v7-complete",
+            )
+        bundle = prepare_complete_recovery_migration_bundle_from_snapshot(
+            snapshot, target_schema_version=8,
+            key_id=Signer.key_id, signer=Signer(),
+        )
+        assert len(bundle.artifacts) == 13
+        verify_complete_recovery_migration_bundle_for_snapshot(
+            bundle, snapshot, store.protector,
         )
     finally:
         store.close()
