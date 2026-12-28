@@ -145,3 +145,15 @@ Do not infer cross-process concurrency from the independent-Runtime in-process t
 - This CI result is exact for the PR code head above. This documentation update is a separate docs-only commit and must not be represented as having its own exact-head CI until a new run completes.
 
 The approval-creation and approval-binding failure rows now have targeted executable evidence. The rest of the failure matrix remains partial; all items listed as UNVERIFIED above remain UNVERIFIED unless independently covered by a named test and exact-head CI.
+
+
+## H002 approval-wait checkpoint failure evidence (2026-12-28)
+
+- Tested code head: `5d9e016ed611ff5de5aa65b799899ad123aebaec`.
+- Pull-request CI run: [#1510](https://github.com/066052-ux/AIOS/actions/runs/52284343277).
+- Result: **1095 passed in 50.19s**.
+- Test: `test_e4_h002_awaiting_approval_checkpoint_failure_keeps_d3_non_executable_and_discards_h003`.
+- Injected H002 checkpoint save failure after H004 pending request creation and durable D3 approval-reference binding.
+- Assertions: D3 remains AWAITING_APPROVAL (not APPROVED/claimable); H004 remains PENDING; H003 prepared capability is discarded; pre-existing Runtime pending entries remain unchanged; adapter calls remain zero.
+- The test is an exception-injection test in one process; it does not establish crash/reopen behavior at this boundary.
+- The docs-only update that records this evidence is not itself covered by this code-head CI. The PR's latest HEAD must be checked separately before treating the documentation revision as validated.
