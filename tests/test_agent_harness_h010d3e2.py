@@ -736,6 +736,9 @@ def test_recovery_store_independent_records_transition_concurrently_without_cros
     independent = replace(
         original,
         record_id="recovery:independent",
+        state=PreparedCallState.PREPARED,
+        version=1,
+        reason_code="created",
         approval_ref=None,
     )
     recovery_a.create(independent)
