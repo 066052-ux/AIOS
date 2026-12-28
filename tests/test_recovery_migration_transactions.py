@@ -1,6 +1,9 @@
 import sqlite3
 
-from aios_harness.recovery import (\n    _apply_recovery_schema_v2,\n    _create_recovery_base_schema,\n)
+from aios_harness.recovery import (
+    _apply_recovery_schema_v2,
+    _create_recovery_base_schema,
+)
 
 
 def _v1_connection() -> sqlite3.Connection:
