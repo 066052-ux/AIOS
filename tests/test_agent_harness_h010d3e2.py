@@ -1031,10 +1031,13 @@ def test_e4_two_independent_runtime_instances_race_claim_once(tmp_path):
     assert len(successful) == 1
     assert len(failures) == 1
     assert successful[0].completed is True
-    assert len(restored_refs) == 2
-    assert len(discarded_refs) == 1
-    assert discarded_refs[0][0] in restored_refs
-    assert discarded_refs[0][1] is True
+    # Depending on scheduling, the losing runtime may observe the durable
+    # EXECUTION_CLAIMED state before restoring H003, or it may restore first
+    # and then lose the D3 compare-and-swap claim. Only the latter owns a
+    # restored capability that must be discarded.
+    assert len(restored_refs) in {1, 2}
+    assert len(discarded_refs) == len(restored_refs) - 1
+    assert all(ref in restored_refs and discarded is True for ref, discarded in discarded_refs)
     assert len(adapter_a.calls) + len(adapter_b.calls) == 1
     assert recovery_a.get(pending.recovery_record_id).state is PreparedCallState.SUCCEEDED
     assert approval_b.get(pending.approval_ref).status is ApprovalStatus.CONSUMED
