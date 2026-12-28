@@ -322,7 +322,7 @@ class SQLitePreparedCallRecoveryStore:
     transition and its audit event are committed in one local transaction.
     """
 
-    SCHEMA_VERSION = 1
+    SCHEMA_VERSION = 2
 
     def __init__(
         self, database: str, *, protector: PreparedCallRecordProtector,
@@ -391,7 +391,62 @@ class SQLitePreparedCallRecoveryStore:
                 BEFORE DELETE ON prepared_call_recovery_events
                 BEGIN SELECT RAISE(ABORT, 'recovery audit events are append-only'); END;
         """)
-        self._db.execute(f"PRAGMA user_version = {self.SCHEMA_VERSION}")
+        if version == 0:
+            self._db.execute("PRAGMA user_version = 1")
+        if version < 2:
+            self._migrate_v2()
+        self._validate_schema_v2()
+
+    def _migrate_v2(self) -> None:
+        """Add explicit audit-event integrity metadata without trusting legacy rows."""
+        columns = {
+            row["name"]
+            for row in self._db.execute(
+                "PRAGMA table_info(prepared_call_recovery_events)"
+            ).fetchall()
+        }
+        additions = (
+            ("integrity_status", "TEXT NOT NULL DEFAULT 'legacy_unverified' "
+             "CHECK(integrity_status IN ('legacy_unverified', 'authenticated'))"),
+            ("protocol_version", "INTEGER"),
+            ("key_id", "TEXT"),
+            ("previous_digest", "TEXT"),
+            ("event_digest", "BLOB"),
+            ("authenticator", "BLOB"),
+        )
+        try:
+            self._db.execute("BEGIN IMMEDIATE")
+            for name, declaration in additions:
+                if name not in columns:
+                    self._db.execute(
+                        f"ALTER TABLE prepared_call_recovery_events "
+                        f"ADD COLUMN {name} {declaration}"
+                    )
+            self._db.execute("PRAGMA user_version = 2")
+            self._db.execute("COMMIT")
+        except sqlite3.Error as exc:
+            if self._db.in_transaction:
+                self._db.execute("ROLLBACK")
+            raise RecoveryStoreError("unable to migrate recovery audit-event schema") from exc
+
+    def _validate_schema_v2(self) -> None:
+        columns = {
+            row["name"]
+            for row in self._db.execute(
+                "PRAGMA table_info(prepared_call_recovery_events)"
+            ).fetchall()
+        }
+        required = {
+            "event_id", "record_id", "record_version", "event_type",
+            "payload_json", "created_at", "integrity_status",
+            "protocol_version", "key_id", "previous_digest",
+            "event_digest", "authenticator",
+        }
+        if not required.issubset(columns):
+            raise RecoveryIntegrityError("recovery audit-event schema is incomplete")
+        version = self._db.execute("PRAGMA user_version").fetchone()[0]
+        if version != self.SCHEMA_VERSION:
+            raise RecoveryIntegrityError("recovery audit-event schema version is inconsistent")
 
     def _load_row(self, row: sqlite3.Row) -> PreparedCallRecoveryRecord:
         raw = row["payload_json"]
