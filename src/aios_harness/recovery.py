@@ -571,10 +571,11 @@ class SQLitePreparedCallRecoveryStore:
     transition and its audit event are committed in one local transaction.
     """
 
-    SCHEMA_VERSION = 4
+    SCHEMA_VERSION = 5
 
     def __init__(
         self, database: str, *, protector: PreparedCallRecordProtector,
+        key_resolver: PreparedCallRecordKeyResolver | None = None,
         timeout_seconds: float = 10.0,
     ) -> None:
         if not isinstance(database, str) or not database.strip():
@@ -598,6 +599,7 @@ class SQLitePreparedCallRecoveryStore:
             raise ValueError("timeout_seconds must be finite and positive")
         self.database = database
         self._protector = protector
+        self._key_resolver = key_resolver or StaticPreparedCallRecordKeyResolver({protector.key_id: protector})
         self._lock = RLock()
         if database != ":memory:":
             Path(database).parent.mkdir(parents=True, exist_ok=True)
@@ -664,6 +666,37 @@ class SQLitePreparedCallRecoveryStore:
         if version < 4:
             self._migrate_v4()
         self._validate_schema_v4()
+        if version < 5:
+            self._migrate_v5()
+        self._validate_schema_v5()
+
+    def _migrate_v5(self) -> None:
+        """Persist the exact key identity used to authenticate each recovery record."""
+        try:
+            self._db.execute("BEGIN IMMEDIATE")
+            columns = {row["name"] for row in self._db.execute("PRAGMA table_info(prepared_call_recovery)").fetchall()}
+            if "key_id" not in columns:
+                self._db.execute("ALTER TABLE prepared_call_recovery ADD COLUMN key_id TEXT")
+            rows = self._db.execute("SELECT r.record_id, a.key_id FROM prepared_call_recovery r JOIN prepared_call_recovery_legacy_anchors a ON a.record_id = r.record_id").fetchall()
+            for row in rows:
+                self._db.execute("UPDATE prepared_call_recovery SET key_id = ? WHERE record_id = ?", (row["key_id"], row["record_id"]))
+            missing = self._db.execute("SELECT 1 FROM prepared_call_recovery WHERE key_id IS NULL OR key_id = '' LIMIT 1").fetchone()
+            if missing is not None:
+                raise RecoveryIntegrityError("recovery record key identity is missing during schema v5 migration")
+            self._db.execute("PRAGMA user_version = 5")
+            self._db.execute("COMMIT")
+        except Exception:
+            if self._db.in_transaction:
+                self._db.execute("ROLLBACK")
+            raise
+
+    def _validate_schema_v5(self) -> None:
+        columns = {row["name"] for row in self._db.execute("PRAGMA table_info(prepared_call_recovery)").fetchall()}
+        if "key_id" not in columns or self._db.execute("PRAGMA user_version").fetchone()[0] != 5:
+            raise RecoveryIntegrityError("recovery record key identity schema is inconsistent")
+
+    def _verifier(self, key_id: str) -> PreparedCallRecordVerifier:
+        return _resolve_recovery_verifier(self._key_resolver, key_id)
 
     def _migrate_v2(self) -> None:
         """Add explicit audit-event integrity metadata without trusting legacy rows."""
@@ -895,8 +928,9 @@ class SQLitePreparedCallRecoveryStore:
             "FROM prepared_call_recovery_legacy_anchors WHERE record_id = ?",
             (record_id,),
         ).fetchone()
-        if anchor is None or anchor["key_id"] != self._protector.key_id:
-            raise RecoveryIntegrityError("cannot initialize chain head from unavailable legacy anchor")
+        if anchor is None:
+            raise RecoveryIntegrityError("cannot initialize chain head without legacy anchor")
+        anchor_verifier = self._verifier(anchor["key_id"])
         last_event = self._db.execute(
             "SELECT integrity_status, event_digest FROM prepared_call_recovery_events "
             "WHERE record_id = ? AND event_id = ?",
@@ -917,7 +951,7 @@ class SQLitePreparedCallRecoveryStore:
             chain_digest=chain_digest,
             key_id=anchor["key_id"],
         )
-        authenticator = _event_chain_head_authenticator(self._protector, canonical)
+        authenticator = _event_chain_head_authenticator(anchor_verifier, canonical)
         self._db.execute(
             "INSERT INTO prepared_call_recovery_event_chain_heads "
             "(record_id, last_event_id, last_record_version, chain_digest, key_id, "
@@ -949,8 +983,8 @@ class SQLitePreparedCallRecoveryStore:
             raise RecoveryRecordNotFound(record_id)
         if head["last_record_version"] != record_index["record_version"]:
             raise RecoveryIntegrityError("recovery record does not match its database index")
-        if head["key_id"] != self._protector.key_id or head["key_id"] != anchor["key_id"]:
-            raise RecoveryIntegrityError("recovery event-chain-head key identity is unavailable")
+        if not isinstance(head["key_id"], str) or not head["key_id"].strip():
+            raise RecoveryIntegrityError("recovery event-chain-head key identity is invalid")
         if head["protocol_version"] != 1:
             raise RecoveryIntegrityError("recovery event-chain-head protocol is unsupported")
         canonical = _canonical_event_chain_head(
@@ -962,7 +996,7 @@ class SQLitePreparedCallRecoveryStore:
             protocol_version=head["protocol_version"],
         )
         if not _verify_event_chain_head_authenticator(
-            self._protector, canonical, head["authenticator"],
+            self._verifier(head["key_id"]), canonical, head["authenticator"],
         ):
             raise RecoveryIntegrityError("recovery event-chain-head authentication failed")
         anchor_event = self._db.execute(
@@ -1004,7 +1038,7 @@ class SQLitePreparedCallRecoveryStore:
                 or event["record_version"] != previous_version + 1
                 or event["integrity_status"] != "authenticated"
                 or event["protocol_version"] != 1
-                or event["key_id"] != self._protector.key_id
+                or not isinstance(event["key_id"], str)
                 or event["previous_digest"] != previous_digest
             ):
                 raise RecoveryIntegrityError("recovery authenticated event chain linkage is invalid")
@@ -1026,7 +1060,7 @@ class SQLitePreparedCallRecoveryStore:
             )
             digest = _audit_event_digest(envelope)
             if not _verify_audit_event_authenticator(
-                self._protector, envelope, digest, event["authenticator"],
+                self._verifier(event["key_id"]), envelope, digest, event["authenticator"],
             ) or not isinstance(event["event_digest"], bytes) or not hmac.compare_digest(
                 digest, event["event_digest"],
             ):
@@ -1052,7 +1086,7 @@ class SQLitePreparedCallRecoveryStore:
             "FROM prepared_call_recovery_event_chain_heads WHERE record_id = ?",
             (record_id,),
         ).fetchone()
-        if head is None or head["key_id"] != self._protector.key_id:
+        if head is None or not isinstance(head["key_id"], str):
             raise RecoveryIntegrityError("recovery event-chain head is unavailable for append")
         if record_version != head["last_record_version"] + 1:
             raise RecoveryIntegrityError("recovery event version is not the next chain position")
@@ -1113,8 +1147,7 @@ class SQLitePreparedCallRecoveryStore:
         if anchor is None:
             raise RecoveryIntegrityError("recovery legacy-prefix anchor is missing")
         last_event_id, prefix_version, expected_digest, key_id, protocol_version, anchored_at, authenticator = anchor
-        if key_id != self._protector.key_id:
-            raise RecoveryIntegrityError("recovery legacy-prefix anchor key identity is unavailable")
+        anchor_verifier = self._verifier(key_id)
         if protocol_version != 1:
             raise RecoveryIntegrityError("recovery legacy-prefix anchor protocol is unsupported")
         payload = _legacy_anchor_payload(
@@ -1126,7 +1159,7 @@ class SQLitePreparedCallRecoveryStore:
             anchored_at=anchored_at,
             protocol_version=protocol_version,
         )
-        if not self._protector.verify(payload, authenticator):
+        if not anchor_verifier.verify(payload, authenticator):
             raise RecoveryIntegrityError("recovery legacy-prefix anchor authentication failed")
         rows = self._db.execute(
             "SELECT event_id, record_id, record_version, event_type, payload_json, created_at, "
@@ -1155,7 +1188,7 @@ class SQLitePreparedCallRecoveryStore:
             for event in event_data:
                 if (
                     event["protocol_version"] != 1
-                    or event["key_id"] != key_id
+                    or not isinstance(event["key_id"], str)
                     or event["previous_digest"] != previous_digest
                     or not isinstance(event["event_digest"], bytes)
                 ):
@@ -1178,7 +1211,7 @@ class SQLitePreparedCallRecoveryStore:
                 if (
                     not hmac.compare_digest(digest, event["event_digest"])
                     or not _verify_audit_event_authenticator(
-                        self._protector, envelope, digest, event["authenticator"],
+                        self._verifier(event["key_id"]), envelope, digest, event["authenticator"],
                     )
                 ):
                     raise RecoveryIntegrityError("recovery authenticated creation event integrity verification failed")
@@ -1230,7 +1263,11 @@ class SQLitePreparedCallRecoveryStore:
     def _load_row(self, row: sqlite3.Row) -> PreparedCallRecoveryRecord:
         raw = row["payload_json"]
         payload = raw.encode("utf-8")
-        if not self._protector.verify(payload, row["authenticator"]):
+        key_id = row["key_id"] if "key_id" in row.keys() and row["key_id"] else None
+        if key_id is None:
+            anchor = self._db.execute("SELECT key_id FROM prepared_call_recovery_legacy_anchors WHERE record_id = ?", (row["record_id"],)).fetchone()
+            key_id = anchor["key_id"] if anchor is not None else self._protector.key_id
+        if not self._verifier(key_id).verify(payload, row["authenticator"]):
             raise RecoveryIntegrityError("prepared-call recovery record authentication failed")
         record = _decode(raw)
         if record.record_id != row["record_id"] or record.version != row["record_version"] or record.state.value != row["state"]:
@@ -1253,8 +1290,8 @@ class SQLitePreparedCallRecoveryStore:
             try:
                 self._db.execute("BEGIN IMMEDIATE")
                 self._db.execute(
-                    "INSERT INTO prepared_call_recovery(record_id, record_version, state, payload_json, authenticator, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
-                    (record.record_id, record.version, record.state.value, raw, mac, record.updated_at),
+                    "INSERT INTO prepared_call_recovery(record_id, record_version, state, payload_json, authenticator, updated_at, key_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (record.record_id, record.version, record.state.value, raw, mac, record.updated_at, self._protector.key_id),
                 )
                 event_payload = {
                     "state": record.state.value,
@@ -1365,8 +1402,8 @@ class SQLitePreparedCallRecoveryStore:
                     "reason_code": reason_code, "approval_ref": updated.approval_ref,
                 }, sort_keys=True, separators=(",", ":"))
                 self._db.execute(
-                    "UPDATE prepared_call_recovery SET record_version=?, state=?, payload_json=?, authenticator=?, updated_at=? WHERE record_id=? AND record_version=?",
-                    (updated.version, updated.state.value, raw, mac, now, record_id, expected_version),
+                    "UPDATE prepared_call_recovery SET record_version=?, state=?, payload_json=?, authenticator=?, updated_at=?, key_id=? WHERE record_id=? AND record_version=?",
+                    (updated.version, updated.state.value, raw, mac, now, self._protector.key_id, record_id, expected_version),
                 )
                 if self._db.execute("SELECT changes()").fetchone()[0] != 1:
                     raise RecoveryVersionConflict("recovery record changed concurrently")
