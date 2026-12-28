@@ -16,6 +16,8 @@ from .workflow import run_knowledge_evolution_workflow
 from .task_lifecycle import TaskLifecycleStore
 from .feedback import validate_task_outcome, record_task_feedback
 from .scheduler import KnowledgeEvolutionScheduler
+from .api import API_VERSION, KEEAPIError, execute_request
+from .agent_runtime import (AgentRuntime, Capability, RuntimeDenied, SQLiteRuntimeAuditStore, TaskLifecycleApprovalStore, ToolDefinition, ToolRegistry)
 
 __all__ = [
     "KEEEngine", "KEERequest", "KEEError", "TaskType",
@@ -27,4 +29,7 @@ __all__ = [
     "run_knowledge_evolution_workflow", "TaskLifecycleStore",
     "validate_task_outcome", "record_task_feedback",
     "KnowledgeEvolutionScheduler",
+    "API_VERSION", "KEEAPIError", "execute_request",
+    "AgentRuntime", "Capability", "RuntimeDenied", "SQLiteRuntimeAuditStore", "TaskLifecycleApprovalStore",
+    "ToolDefinition", "ToolRegistry",
 ]

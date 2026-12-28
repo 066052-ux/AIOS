@@ -1,0 +1,150 @@
+"""Optional MCP adapter for the KEE public API (M042).
+
+The adapter exposes bounded, offline operations only. It never executes plans,
+runs shell/Python, performs network access, or grants host permissions.
+"""
+from __future__ import annotations
+
+from dataclasses import asdict
+import json
+from typing import Any
+
+from .api import API_VERSION, execute_request
+from .registry import KnowledgeRegistry
+from .workflow import run_knowledge_evolution_workflow
+
+MAX_REQUEST_BYTES = 64 * 1024
+MAX_QUERY_CHARS = 8_000
+MAX_DOMAINS = 20
+MAX_RECORDS = 100
+
+
+class MCPInputError(ValueError):
+    """Raised when an MCP request exceeds the adapter's bounded contract."""
+
+
+def _check_size(value: Any) -> None:
+    try:
+        encoded = json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    except (TypeError, ValueError) as exc:
+        raise MCPInputError("input must be JSON-compatible") from exc
+    if len(encoded) > MAX_REQUEST_BYTES:
+        raise MCPInputError(f"request exceeds {MAX_REQUEST_BYTES} bytes")
+
+
+def _validate_query(query: str) -> str:
+    if not isinstance(query, str) or not query.strip():
+        raise MCPInputError("query must be a non-empty string")
+    if len(query) > MAX_QUERY_CHARS:
+        raise MCPInputError(f"query exceeds {MAX_QUERY_CHARS} characters")
+    return query.strip()
+
+
+def _validate_domains(domains: list[str] | None) -> list[str]:
+    if domains is None:
+        return []
+    if not isinstance(domains, list) or len(domains) > MAX_DOMAINS:
+        raise MCPInputError(f"domains must be a list of at most {MAX_DOMAINS} strings")
+    if any(not isinstance(item, str) or not item.strip() for item in domains):
+        raise MCPInputError("domains must contain non-empty strings")
+    return [item.strip() for item in domains]
+
+
+def create_mcp_server(
+    *,
+    registry: KnowledgeRegistry | None = None,
+    task_store: Any | None = None,
+):
+    """Create an MCPServer; the official SDK is an optional dependency.
+
+    task_store is dependency-injected by the trusted host. No database path is
+    accepted from an MCP caller.
+    """
+    try:
+        from mcp.server import MCPServer
+    except ImportError as exc:
+        raise RuntimeError(
+            'MCP support is optional; install it with: pip install "kee-engine[mcp]"'
+        ) from exc
+
+    catalog = registry or KnowledgeRegistry.default()
+    server = MCPServer("KEE Knowledge Evolution Engine")
+
+    @server.tool()
+    def kee_run(query: str, domains: list[str] | None = None, retrieval: bool = True) -> dict[str, Any]:
+        """Run a bounded local KEE pipeline; no network or external side effects."""
+        clean_query = _validate_query(query)
+        clean_domains = _validate_domains(domains)
+        if not isinstance(retrieval, bool):
+            raise MCPInputError("retrieval must be a boolean")
+        payload = {
+            "query": clean_query,
+            "domains": clean_domains,
+            "retrieval": {"enabled": bool(retrieval), "limit": 5},
+        }
+        _check_size(payload)
+        return execute_request({
+            "api_version": API_VERSION,
+            "request_id": "mcp-local",
+            "payload": payload,
+        }, registry=catalog)
+
+    @server.tool()
+    def kee_search_knowledge(
+        query: str, domains: list[str] | None = None, limit: int = 5
+    ) -> dict[str, Any]:
+        """Search the local formula/model catalog and return provenance metadata."""
+        clean_query = _validate_query(query)
+        clean_domains = _validate_domains(domains)
+        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 20:
+            raise MCPInputError("limit must be an integer from 1 to 20")
+        report = catalog.search_report(clean_query, domains=clean_domains, limit=limit)
+        return asdict(report)
+
+    @server.tool()
+    def kee_plan_tasks(
+        query: str,
+        records: list[dict[str, Any]],
+        domains: list[str] | None = None,
+        limit: int = 10,
+        max_tasks: int = 20,
+    ) -> dict[str, Any]:
+        """Create a non-executable plan from supplied records; never executes it."""
+        clean_query = _validate_query(query)
+        clean_domains = _validate_domains(domains)
+        if not isinstance(records, list) or len(records) > MAX_RECORDS:
+            raise MCPInputError(f"records must be a list of at most {MAX_RECORDS} objects")
+        if any(not isinstance(item, dict) for item in records):
+            raise MCPInputError("each record must be an object")
+        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 20:
+            raise MCPInputError("limit must be an integer from 1 to 20")
+        if not isinstance(max_tasks, int) or isinstance(max_tasks, bool) or not 0 <= max_tasks <= 50:
+            raise MCPInputError("max_tasks must be an integer from 0 to 50")
+        _check_size({"query": clean_query, "records": records, "domains": clean_domains})
+        return run_knowledge_evolution_workflow(
+            clean_query, records, domains=clean_domains, limit=limit, max_tasks=max_tasks
+        )
+
+    if task_store is not None:
+        @server.tool()
+        def kee_get_task(task_id: str) -> dict[str, Any]:
+            """Read a task and its audit events from the host-injected task store."""
+            if not isinstance(task_id, str) or not task_id.strip() or len(task_id) > 200:
+                raise MCPInputError("task_id must be a non-empty string of at most 200 characters")
+            item = task_store.get_task(task_id.strip())
+            if item is None:
+                return {"status": "not_found", "task_id": task_id.strip()}
+            return item
+
+    return server
+
+
+def main() -> None:
+    """Run the local stdio MCP server."""
+    create_mcp_server().run()
+
+
+__all__ = [
+    "MCPInputError", "MAX_REQUEST_BYTES", "MAX_QUERY_CHARS",
+    "create_mcp_server", "main",
+]
