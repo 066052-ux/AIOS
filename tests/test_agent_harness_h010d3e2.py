@@ -2275,13 +2275,16 @@ def test_recovery_v4_migration_preserves_old_key_when_active_key_rotates(tmp_pat
                 (record.record_id,),
             ).fetchone()[0] == key_a.key_id
         updated = rotated.transition(
-            record.record_id, expected_version=1,
+            record.record_id, expected_version=record.version,
             new_state=PreparedCallState.AWAITING_APPROVAL,
             reason_code="v4_migration_rotation",
             approval_ref="approval:v4-migration",
         )
+        assert updated.version == record.version + 1
         assert rotated.get(record.record_id) == updated
-        assert [e["record_version"] for e in rotated.list_events(record.record_id)] == [1, 2]
+        assert [e["record_version"] for e in rotated.list_events(record.record_id)] == list(
+            range(1, updated.version + 1)
+        )
     finally:
         rotated.close()
 
