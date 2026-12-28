@@ -295,6 +295,37 @@ def test_recovery_begin_immediate_lock_failure_preserves_original_store_error(tm
     assert recovery.list_events(pending.recovery_record_id) == events_before
 
 
+def test_recovery_create_begin_lock_failure_preserves_original_store_error(tmp_path):
+    case = make_case(tmp_path)
+    recovery = case[4]
+    original = recovery.get(case[7].recovery_record_id)
+    candidate = replace(
+        original,
+        record_id="recovery:create-lock-test",
+        state=PreparedCallState.PREPARED,
+        version=1,
+        reason_code="created",
+        approval_ref=None,
+    )
+    blocker = sqlite3.connect(str(tmp_path / "recovery.db"), timeout=0.025)
+    recovery._db.execute("PRAGMA busy_timeout = 25")
+    blocker.execute("BEGIN IMMEDIATE")
+    try:
+        with pytest.raises(RecoveryStoreError, match="unable to create recovery record") as caught:
+            recovery.create(candidate)
+        assert isinstance(caught.value.__cause__, sqlite3.OperationalError)
+        assert "locked" in str(caught.value.__cause__).lower()
+    finally:
+        blocker.execute("ROLLBACK")
+        blocker.close()
+
+    assert recovery._db.execute(
+        "SELECT COUNT(*) FROM prepared_call_recovery WHERE record_id = ?",
+        (candidate.record_id,),
+    ).fetchone()[0] == 0
+    assert recovery.list_events(candidate.record_id) == ()
+
+
 def test_interrupted_claim_becomes_unknown_and_is_not_replayed(tmp_path):
     case = make_case(tmp_path)
     _, approval, adapter, _, recovery, _, request, pending, record, reconciler = case
