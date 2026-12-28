@@ -237,3 +237,6 @@ This closes the tested expiry-at-reconciliation boundary. Expiry occurring stric
 - Added `test_recovery_begin_immediate_lock_failure_preserves_original_store_error`: a second SQLite connection holds a write lock; the transition surfaces `RecoveryStoreError` with the original `sqlite3.OperationalError: database is locked` as its cause, and the record plus audit events remain unchanged.
 - Exact code HEAD `e1b6b566e3f08af3cd7d37aa8e03a2098aa41632`, CI [#1536](https://github.com/066052-ux/AIOS/actions/runs/52288998478): **1103 passed in 47.63s**.
 - Scope: verifies transaction-start lock handling and in-process SQLite connection contention. It does not claim cross-process lock behavior or concurrent parallel SQLite writes.
+
+
+- Added `test_recovery_create_begin_lock_failure_preserves_original_store_error` to cover the corresponding record-creation transaction boundary. With a second connection holding `BEGIN IMMEDIATE`, create surfaces `RecoveryStoreError` with the original SQLite lock error as its cause; no recovery row or audit event is inserted. Exact code HEAD `885117a19854ff3662888fe475e1a85b9d296da1`, CI [#1538](https://github.com/066052-ux/AIOS/actions/runs/52289462077): **1104 passed in 36.54s**.
