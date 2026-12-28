@@ -1254,12 +1254,89 @@ class SQLitePreparedCallRecoveryStore:
         if version < 3 or version > self.SCHEMA_VERSION:
             raise RecoveryIntegrityError("recovery legacy-anchor schema version is inconsistent")
 
+    def _legacy_v4_source_fingerprint(self) -> str:
+        """Fingerprint v3 records, events, and anchors before chain-head signing."""
+        def normalize(value: Any) -> Any:
+            if isinstance(value, bytes):
+                return {"$blob_hex": value.hex()}
+            if value is None or isinstance(value, (str, int, float, bool)):
+                return value
+            raise RecoveryIntegrityError("unsupported v4 migration source value")
+
+        material = {}
+        for table, order in (
+            ("prepared_call_recovery", "record_id"),
+            ("prepared_call_recovery_events", "event_id"),
+            ("prepared_call_recovery_legacy_anchors", "record_id"),
+        ):
+            material[table] = [
+                [normalize(value) for value in tuple(row)]
+                for row in self._db.execute(
+                    f"SELECT * FROM {table} ORDER BY {order}"
+                ).fetchall()
+            ]
+        encoded = json.dumps(
+            material, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+        ).encode("utf-8")
+        return hashlib.sha256(encoded).hexdigest()
+
+    def _prepare_v4_chain_heads(self) -> tuple[str, tuple[tuple[Any, ...], ...]]:
+        """Verify v3 anchors and sign v4 heads before acquiring the write lock."""
+        source_fingerprint = self._legacy_v4_source_fingerprint()
+        active_key = self._protector.key_id
+        prepared = []
+        records = self._db.execute(
+            "SELECT record_id FROM prepared_call_recovery ORDER BY record_id"
+        ).fetchall()
+        for row in records:
+            record_id = row["record_id"]
+            # Historical verification may resolve a local verifier; it must happen
+            # before BEGIN IMMEDIATE. A verifier is deliberately never used to sign.
+            self._verify_legacy_anchor(record_id)
+            anchor = self._db.execute(
+                "SELECT prefix_last_event_id, prefix_record_version, prefix_digest "
+                "FROM prepared_call_recovery_legacy_anchors WHERE record_id = ?",
+                (record_id,),
+            ).fetchone()
+            if anchor is None:
+                raise RecoveryIntegrityError(
+                    "legacy anchor unavailable for chain-head migration"
+                )
+            canonical = _canonical_event_chain_head(
+                record_id=record_id,
+                last_event_id=anchor["prefix_last_event_id"],
+                last_record_version=anchor["prefix_record_version"],
+                chain_digest=anchor["prefix_digest"],
+                key_id=active_key,
+            )
+            authenticator = _event_chain_head_authenticator(self._protector, canonical)
+            prepared.append((
+                record_id, anchor["prefix_last_event_id"],
+                anchor["prefix_record_version"], anchor["prefix_digest"],
+                active_key, authenticator,
+            ))
+        return source_fingerprint, tuple(prepared)
+
     def _migrate_v4(self) -> None:
-        """Create authenticated chain-head baselines at verified v3 anchors."""
+        """Create authenticated chain-head baselines using pre-signed CAS artifacts."""
+        source_fingerprint, prepared_heads = self._prepare_v4_chain_heads()
         try:
             self._db.execute("BEGIN IMMEDIATE")
+            current_fingerprint = self._legacy_v4_source_fingerprint()
+            if current_fingerprint != source_fingerprint:
+                raise RecoveryVersionConflict(
+                    "recovery v3 source changed while v4 chain heads were being signed"
+                )
+            existing = self._db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+                "AND name = 'prepared_call_recovery_event_chain_heads'"
+            ).fetchone()
+            if existing is not None:
+                raise RecoveryIntegrityError(
+                    "event-chain-head table exists before schema v4 migration"
+                )
             self._db.execute("""
-                CREATE TABLE IF NOT EXISTS prepared_call_recovery_event_chain_heads (
+                CREATE TABLE prepared_call_recovery_event_chain_heads (
                     record_id TEXT PRIMARY KEY,
                     last_event_id INTEGER NOT NULL CHECK(last_event_id > 0),
                     last_record_version INTEGER NOT NULL CHECK(last_record_version > 0),
@@ -1270,36 +1347,17 @@ class SQLitePreparedCallRecoveryStore:
                     FOREIGN KEY(record_id) REFERENCES prepared_call_recovery(record_id) ON DELETE RESTRICT
                 )
             """)
-            records = self._db.execute(
-                "SELECT record_id FROM prepared_call_recovery ORDER BY record_id"
-            ).fetchall()
-            for row in records:
-                record_id = row["record_id"]
-                self._verify_legacy_anchor(record_id)
-                anchor = self._db.execute(
-                    "SELECT prefix_last_event_id, prefix_record_version, prefix_digest, key_id "
-                    "FROM prepared_call_recovery_legacy_anchors WHERE record_id = ?",
-                    (record_id,),
-                ).fetchone()
-                if anchor is None:
-                    raise RecoveryIntegrityError("legacy anchor unavailable for chain-head migration")
-                anchor_verifier = self._verifier(anchor["key_id"])
-                canonical = _canonical_event_chain_head(
-                    record_id=record_id,
-                    last_event_id=anchor["prefix_last_event_id"],
-                    last_record_version=anchor["prefix_record_version"],
-                    chain_digest=anchor["prefix_digest"],
-                    key_id=anchor["key_id"],
-                )
-                authenticator = _event_chain_head_authenticator(anchor_verifier, canonical)
+            for (
+                record_id, last_event_id, record_version, chain_digest,
+                key_id, authenticator,
+            ) in prepared_heads:
                 self._db.execute(
                     "INSERT INTO prepared_call_recovery_event_chain_heads "
                     "(record_id, last_event_id, last_record_version, chain_digest, key_id, "
                     "protocol_version, authenticator) VALUES (?, ?, ?, ?, ?, 1, ?)",
                     (
-                        record_id, anchor["prefix_last_event_id"],
-                        anchor["prefix_record_version"], anchor["prefix_digest"],
-                        anchor["key_id"], authenticator,
+                        record_id, last_event_id, record_version,
+                        chain_digest, key_id, authenticator,
                     ),
                 )
             self._db.execute("PRAGMA user_version = 4")
