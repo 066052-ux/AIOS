@@ -417,3 +417,21 @@ Verification reconstructs the expected manifest from the received artifact tuple
 Regression coverage includes truncating a two-artifact bundle and tampering with the manifest authenticator.
 
 **Scope boundary:** this closes artifact-inventory omission within the prepared bundle. It does not establish that the caller supplied a complete migration snapshot or complete set of migration artifacts. Only a future Store-integrated coordinator that derives the expected inventory from a validated database snapshot and compares it during the final transaction can establish that completeness. The migration primitive remains non-Store-integrated; no remote-KMS schema migration is claimed.
+
+
+### 18.12 Deterministic recovery migration snapshot
+
+`src/aios_harness/migration.py` now provides `RecoveryMigrationSnapshot` and `capture_recovery_migration_snapshot()`.
+
+The snapshot captures, under one consistent SQLite read transaction when the caller has not already opened a transaction:
+
+- `PRAGMA user_version` and the logical database identity;
+- SQL definitions for recovery tables, indexes, and triggers;
+- column metadata and all rows from the known recovery record, event, legacy-anchor, event-chain-head, event-ID-head, and event-ID allocator tables;
+- the event table's `sqlite_sequence` AUTOINCREMENT high-water value when present.
+
+Rows are normalized deterministically, BLOB values are represented as hex, and the canonical JSON envelope is SHA-256 hashed. The returned immutable snapshot carries both canonical bytes and the digest; construction rejects a digest that does not match the payload. If a caller already owns a transaction, capture preserves it and reads from that transaction rather than committing or rolling it back.
+
+Regression tests cover repeatability, database identity binding, record/allocator/schema mutations, schema-object changes, read-only behavior, and caller-owned transaction preservation.
+
+**Scope boundary:** this is a logical snapshot of the enumerated recovery schema, not a byte-for-byte database image. It does not include unrelated application tables, SQLite page layout, WAL bytes, filesystem metadata, or protection against whole-database rollback. The future coordinator must ensure the allowlist is complete for every migration input and must compare a freshly captured snapshot inside its final write transaction before applying prepared artifacts.
