@@ -20,7 +20,7 @@
 
 1. Tool adapters are invoked only through ToolGateway; do not expose adapters directly to planners or model output.
 2. Permission evaluation is rechecked for every invocation immediately before adapter dispatch. Policy exceptions fail closed.
-3. A PermissionDecision must bind to the exact actor, scope, tool/action, resource, and canonical argument digest.
+3. A PermissionDecision must bind to the exact task and plan ID/version, actor, scope, tool/action, resource, and canonical argument digest. A plan version change invalidates the decision and any approval.
 4. REQUIRE_APPROVAL is blocked unless an injected ApprovalVerifier validates the approval against the exact PermissionRequest and decision. H003 defines the interface; H004 implements durable approval records and invalidation.
 6. Adapter invocation is performed once. H003 does not retry calls.
 7. A timeout or unclassified exception for any side-effecting adapter is UNKNOWN because the external effect may have happened. It is not retried.
