@@ -2787,3 +2787,179 @@ def apply_recovery_migration_sequence(
         if connection.in_transaction:
             connection.execute("ROLLBACK")
         raise
+
+
+def prepare_full_recovery_migration_sequence(
+    connection: sqlite3.Connection,
+    *,
+    database_id: str,
+    signing_key_id: str,
+    signer: RemotePreparedCallSigner,
+    verifiers: tuple[tuple[str, LocalPreparedCallVerifier], ...],
+    legacy_record_key_id: str | None = None,
+) -> PreparedRecoveryMigrationSequence:
+    """Prepare every adjacent migration from the live schema through v7.
+
+    The source connection is read-only for this operation. A private in-memory
+    SQLite backup is advanced one transaction-neutral schema primitive at a
+    time; each intermediate snapshot is captured and its next stage is signed
+    only after the prior shadow transaction commits. All remote signing occurs
+    with no SQLite transaction open. The returned sequence is later applied
+    atomically to the original connection by apply_recovery_migration_sequence.
+    """
+    if not isinstance(connection, sqlite3.Connection):
+        raise TypeError("connection must be a sqlite3.Connection")
+    if connection.in_transaction:
+        raise RuntimeError("full migration preparation requires an idle source connection")
+    if not isinstance(database_id, str) or not database_id:
+        raise ValueError("database_id must be non-empty")
+    if not isinstance(signing_key_id, str) or not signing_key_id:
+        raise ValueError("signing_key_id must be non-empty")
+    if not isinstance(verifiers, tuple):
+        raise TypeError("verifiers must be a tuple")
+    verifier_ids = [item[0] for item in verifiers]
+    if verifier_ids != sorted(verifier_ids) or len(verifier_ids) != len(set(verifier_ids)):
+        raise ValueError("verifiers must be unique and sorted by key_id")
+    verifier_map = dict(verifiers)
+    if signing_key_id not in verifier_map:
+        raise ValueError("the migration signing key must have a local verifier")
+    for key_id, verifier in verifiers:
+        if (
+            not isinstance(key_id, str) or not key_id
+            or getattr(verifier, "key_id", None) != key_id
+            or not callable(getattr(verifier, "verify", None))
+        ):
+            raise ValueError("each verifier must match its exact key_id")
+    legacy_key_id = legacy_record_key_id or signing_key_id
+    if legacy_key_id != signing_key_id:
+        raise ValueError(
+            "schema v3 stores one key_id for legacy records and anchors; "
+            "legacy_record_key_id must equal signing_key_id"
+        )
+    legacy_verifier = verifier_map.get(legacy_key_id)
+    if legacy_verifier is None:
+        raise ValueError("the exact legacy record verifier is unavailable")
+
+    shadow = sqlite3.connect(":memory:")
+    steps: list[object] = []
+
+    def apply_shadow(operation) -> None:
+        try:
+            shadow.execute("BEGIN IMMEDIATE")
+            operation()
+            shadow.execute("COMMIT")
+        except Exception:
+            if shadow.in_transaction:
+                shadow.execute("ROLLBACK")
+            raise
+
+    try:
+        connection.backup(shadow)
+        version = shadow.execute("PRAGMA user_version").fetchone()[0]
+        if isinstance(version, bool) or not isinstance(version, int) or version < 1 or version >= 7:
+            raise ValueError("full migration preparation requires a source schema version from 1 through 6")
+
+        from .recovery import (
+            _apply_recovery_schema_v2, _apply_recovery_schema_v3,
+            _apply_recovery_schema_v4, _apply_recovery_schema_v5,
+            _apply_recovery_schema_v6, _apply_recovery_schema_v7,
+        )
+
+        while version < 7:
+            snapshot = capture_recovery_migration_snapshot(
+                shadow, database_id=database_id,
+            )
+            if snapshot.schema_version != version:
+                raise RecoveryVersionConflict(
+                    "shadow snapshot schema version changed unexpectedly"
+                )
+
+            if version == 1:
+                prepared = prepare_recovery_migration(
+                    snapshot, target_schema_version=2,
+                    key_id=signing_key_id, signer=signer,
+                )
+                steps.append(prepared)
+                apply_shadow(lambda: _apply_recovery_schema_v2(shadow))
+
+            elif version == 2:
+                prepared = prepare_recovery_migration_v2_to_v3(
+                    snapshot,
+                    legacy_record_verifier=legacy_verifier,
+                    legacy_record_key_id=legacy_key_id,
+                    signing_key_id=signing_key_id,
+                    signer=signer,
+                )
+                steps.append(prepared)
+                anchors = tuple(
+                    (
+                        item.record_id, item.prefix_last_event_id,
+                        item.prefix_record_version, item.prefix_digest,
+                        item.key_id, item.anchored_at, item.authenticator,
+                    )
+                    for item in prepared.anchors
+                )
+                apply_shadow(lambda: _apply_recovery_schema_v3(shadow, anchors))
+
+            elif version == 3:
+                prepared = prepare_recovery_migration_v3_to_v4(
+                    snapshot, anchor_verifiers=verifiers,
+                    signing_key_id=signing_key_id, signer=signer,
+                )
+                steps.append(prepared)
+                heads = tuple(
+                    (
+                        item.record_id, item.last_event_id,
+                        item.last_record_version, item.chain_digest,
+                        item.key_id, item.authenticator,
+                    )
+                    for item in prepared.heads
+                )
+                apply_shadow(lambda: _apply_recovery_schema_v4(shadow, heads))
+
+            elif version == 4:
+                prepared = prepare_recovery_migration_v4_to_v5(
+                    snapshot, verifiers=verifiers,
+                    signing_key_id=signing_key_id, signer=signer,
+                )
+                steps.append(prepared)
+                apply_shadow(lambda: _apply_recovery_schema_v5(
+                    shadow, prepared.record_key_ids,
+                ))
+
+            elif version == 5:
+                prepared = prepare_recovery_migration_v5_to_v6(
+                    snapshot, verifiers=verifiers,
+                    signing_key_id=signing_key_id, signer=signer,
+                )
+                steps.append(prepared)
+                heads = tuple(
+                    (
+                        item.record_id, item.event_count,
+                        item.last_event_id, item.identity_digest,
+                        item.key_id, item.authenticator,
+                    )
+                    for item in prepared.heads
+                )
+                apply_shadow(lambda: _apply_recovery_schema_v6(
+                    shadow, heads, preserve_existing=False,
+                ))
+
+            elif version == 6:
+                prepared = prepare_recovery_migration(
+                    snapshot, target_schema_version=7,
+                    key_id=signing_key_id, signer=signer,
+                )
+                steps.append(prepared)
+                high_water = _snapshot_event_id_high_water(snapshot)
+                apply_shadow(lambda: _apply_recovery_schema_v7(
+                    shadow, high_water,
+                ))
+
+            version = shadow.execute("PRAGMA user_version").fetchone()[0]
+
+        return prepare_recovery_migration_sequence(
+            tuple(steps), sequence_key_id=signing_key_id, signer=signer,
+        )
+    finally:
+        shadow.close()
