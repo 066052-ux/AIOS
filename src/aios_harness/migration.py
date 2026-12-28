@@ -2227,3 +2227,290 @@ def apply_recovery_migration_v4_to_v5(
         if connection.in_transaction:
             connection.execute("ROLLBACK")
         raise
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedRecoveryEventIdentityHead:
+    """Pre-signed complete event-ID identity head for one recovery record."""
+
+    record_id: str
+    event_count: int
+    last_event_id: int
+    identity_digest: str
+    key_id: str
+    authenticator: bytes
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.record_id, str) or not self.record_id:
+            raise ValueError("event identity head record_id must be non-empty")
+        for name, value in (
+            ("event_count", self.event_count), ("last_event_id", self.last_event_id),
+        ):
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise ValueError(f"event identity head {name} must be a positive integer")
+        if (
+            not isinstance(self.identity_digest, str) or len(self.identity_digest) != 64
+            or any(char not in "0123456789abcdef" for char in self.identity_digest)
+        ):
+            raise ValueError("event identity head digest must be lowercase SHA-256 hex")
+        if not isinstance(self.key_id, str) or not self.key_id:
+            raise ValueError("event identity head key_id must be non-empty")
+        if not isinstance(self.authenticator, bytes) or not self.authenticator:
+            raise ValueError("event identity head authenticator must be non-empty bytes")
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedRecoveryV5ToV6:
+    """Snapshot-bound v5→v6 migration with complete signed event identity heads."""
+
+    migration: PreparedRecoveryMigration
+    verifiers: tuple[tuple[str, LocalPreparedCallVerifier], ...]
+    heads: tuple[PreparedRecoveryEventIdentityHead, ...]
+    manifest_payload: bytes
+    manifest_authenticator: bytes
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.migration, PreparedRecoveryMigration):
+            raise TypeError("migration must be a PreparedRecoveryMigration")
+        if not isinstance(self.verifiers, tuple):
+            raise ValueError("verifiers must be a tuple")
+        verifier_ids = [item[0] for item in self.verifiers]
+        if verifier_ids != sorted(verifier_ids) or len(verifier_ids) != len(set(verifier_ids)):
+            raise ValueError("verifiers must be unique and sorted by key_id")
+        if not isinstance(self.heads, tuple) or any(
+            not isinstance(item, PreparedRecoveryEventIdentityHead) for item in self.heads
+        ):
+            raise ValueError("heads must be a tuple of PreparedRecoveryEventIdentityHead")
+        record_ids = [item.record_id for item in self.heads]
+        if record_ids != sorted(record_ids) or len(record_ids) != len(set(record_ids)):
+            raise ValueError("event identity heads must be unique and sorted by record_id")
+        if not isinstance(self.manifest_payload, bytes) or not self.manifest_payload:
+            raise ValueError("event identity manifest payload must be non-empty bytes")
+        if not isinstance(self.manifest_authenticator, bytes) or not self.manifest_authenticator:
+            raise ValueError("event identity manifest authenticator must be non-empty bytes")
+
+
+_V5_V6_EVENT_ID_HEAD_AUTH_DOMAIN = b"AIOS-H010-D3-EVENT-ID-HEAD-AUTH-v1\\0"
+_V5_V6_EVENT_ID_MAP_DOMAIN = b"AIOS-H010-D3-EVENT-ID-MAP-v1\\0"
+_V5_V6_EVENT_ID_MANIFEST_DOMAIN = b"AIOS-H010-D3-V5-V6-EVENT-ID-MANIFEST-v1\\0"
+
+
+def _snapshot_v5_v6_event_identity_material(
+    snapshot: RecoveryMigrationSnapshot,
+) -> tuple[tuple[str, int, int, str], ...]:
+    """Derive event identity digests from the exact v5 snapshot rows."""
+    _, records = _snapshot_table_dicts(snapshot, "prepared_call_recovery")
+    _, events = _snapshot_table_dicts(snapshot, "prepared_call_recovery_events")
+    record_ids = [row.get("record_id") for row in records]
+    if (
+        any(not isinstance(value, str) or not value for value in record_ids)
+        or len(record_ids) != len(set(record_ids))
+    ):
+        raise ValueError("v5 recovery record identities are invalid or duplicated")
+    grouped: dict[str, list[dict[str, object]]] = {record_id: [] for record_id in record_ids}
+    seen_ids: set[int] = set()
+    for event in events:
+        event_id, record_id = event.get("event_id"), event.get("record_id")
+        if (
+            isinstance(event_id, bool) or not isinstance(event_id, int) or event_id < 1
+            or event_id in seen_ids or record_id not in grouped
+        ):
+            raise ValueError("v5 event identity is invalid, duplicated, or orphaned")
+        seen_ids.add(event_id)
+        grouped[record_id].append(event)
+    result = []
+    for record_id in sorted(grouped):
+        rows = sorted(grouped[record_id], key=lambda row: row["event_id"])
+        if not rows:
+            raise ValueError(f"v5 recovery event history is empty: {record_id}")
+        normalized = []
+        previous_id = previous_version = 0
+        for row in rows:
+            event_id, version = row.get("event_id"), row.get("record_version")
+            raw_digest = row.get("event_digest")
+            if (
+                isinstance(event_id, bool) or not isinstance(event_id, int)
+                or event_id <= previous_id
+                or isinstance(version, bool) or not isinstance(version, int)
+                or version != previous_version + 1
+                or (raw_digest is not None and not isinstance(raw_digest, bytes))
+            ):
+                raise ValueError("v5 event identity ordering or digest encoding is invalid")
+            normalized.append({
+                "created_at": row.get("created_at"),
+                "event_digest": raw_digest.hex() if isinstance(raw_digest, bytes) else None,
+                "event_id": event_id,
+                "event_type": row.get("event_type"),
+                "payload_json": row.get("payload_json"),
+                "record_version": version,
+            })
+            previous_id, previous_version = event_id, version
+        encoded = json.dumps(
+            normalized, ensure_ascii=False, sort_keys=True,
+            separators=(",", ":"), allow_nan=False,
+        ).encode("utf-8")
+        digest = hashlib.sha256(
+            _V5_V6_EVENT_ID_MAP_DOMAIN + record_id.encode("utf-8") + encoded
+        ).hexdigest()
+        result.append((record_id, len(rows), previous_id, digest))
+    return tuple(result)
+
+
+def _v5_v6_event_id_manifest_payload(
+    migration: PreparedRecoveryMigration,
+    verifiers: tuple[tuple[str, LocalPreparedCallVerifier], ...],
+    heads: tuple[PreparedRecoveryEventIdentityHead, ...],
+) -> bytes:
+    material = {
+        "database_id": migration.snapshot.database_id,
+        "heads": [
+            {
+                "authenticator_sha256": hashlib.sha256(item.authenticator).hexdigest(),
+                "event_count": item.event_count,
+                "identity_digest": item.identity_digest,
+                "key_id": item.key_id,
+                "last_event_id": item.last_event_id,
+                "record_id": item.record_id,
+            }
+            for item in heads
+        ],
+        "migration_id": migration.plan.migration_id,
+        "protocol_version": 1,
+        "snapshot_digest": migration.snapshot.digest.hex(),
+        "source_schema_version": 5,
+        "target_schema_version": 6,
+        "signing_key_id": migration.bundle.key_id,
+        "verifier_key_ids": [key_id for key_id, _ in verifiers],
+    }
+    return _V5_V6_EVENT_ID_MANIFEST_DOMAIN + json.dumps(
+        material, ensure_ascii=False, sort_keys=True,
+        separators=(",", ":"), allow_nan=False,
+    ).encode("utf-8")
+
+
+def prepare_recovery_migration_v5_to_v6(
+    snapshot: RecoveryMigrationSnapshot,
+    *,
+    verifiers: tuple[tuple[str, LocalPreparedCallVerifier], ...],
+    signing_key_id: str,
+    signer: RemotePreparedCallSigner,
+) -> PreparedRecoveryV5ToV6:
+    """Verify complete v5 history and pre-sign every event identity head."""
+    if snapshot.schema_version != 5:
+        raise ValueError("v5→v6 preparation requires a schema v5 snapshot")
+    verifier_ids = [item[0] for item in verifiers]
+    if verifier_ids != sorted(verifier_ids) or len(verifier_ids) != len(set(verifier_ids)):
+        raise ValueError("verifiers must be unique and sorted by key_id")
+    for key_id, historical_verifier in verifiers:
+        if (
+            not isinstance(key_id, str) or not key_id
+            or getattr(historical_verifier, "key_id", None) != key_id
+            or not callable(getattr(historical_verifier, "verify", None))
+        ):
+            raise ValueError("each verifier must match its exact key_id")
+    # Re-verify parent records, anchors, all authenticated events and v4 chain heads.
+    _snapshot_v3_v4_chain_head_expectations(snapshot, verifiers, signing_key_id)
+    identity_material = _snapshot_v5_v6_event_identity_material(snapshot)
+    migration = prepare_recovery_migration(
+        snapshot, target_schema_version=6, key_id=signing_key_id, signer=signer,
+    )
+    heads = []
+    for record_id, count, last_event_id, digest in identity_material:
+        envelope = json.dumps({
+            "event_count": count, "identity_digest": digest, "key_id": signing_key_id,
+            "last_event_id": last_event_id, "record_id": record_id,
+            "protocol_version": 1,
+        }, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+        authenticator = signer.sign(
+            signing_key_id, _V5_V6_EVENT_ID_HEAD_AUTH_DOMAIN + envelope,
+        )
+        heads.append(PreparedRecoveryEventIdentityHead(
+            record_id, count, last_event_id, digest, signing_key_id, authenticator,
+        ))
+    head_tuple = tuple(heads)
+    manifest = _v5_v6_event_id_manifest_payload(migration, verifiers, head_tuple)
+    manifest_authenticator = signer.sign(signing_key_id, manifest)
+    if not isinstance(manifest_authenticator, bytes) or not manifest_authenticator:
+        raise ValueError("event identity manifest signer must return non-empty bytes")
+    return PreparedRecoveryV5ToV6(
+        migration, verifiers, head_tuple, manifest, manifest_authenticator,
+    )
+
+
+def verify_prepared_recovery_migration_v5_to_v6(
+    prepared: PreparedRecoveryV5ToV6,
+    *, verifier: LocalPreparedCallVerifier,
+) -> None:
+    if not isinstance(prepared, PreparedRecoveryV5ToV6):
+        raise TypeError("prepared must be a PreparedRecoveryV5ToV6")
+    migration = prepared.migration
+    if (
+        migration.snapshot.schema_version != 5
+        or migration.plan.source_schema_version != 5
+        or migration.plan.target_schema_version != 6
+        or migration.bundle.key_id != getattr(verifier, "key_id", None)
+    ):
+        raise ValueError("prepared artifact is not a canonical v5→v6 migration for this key")
+    verify_prepared_recovery_migration(migration, verifier)
+    _snapshot_v3_v4_chain_head_expectations(
+        migration.snapshot, prepared.verifiers, verifier.key_id,
+    )
+    expected_material = _snapshot_v5_v6_event_identity_material(migration.snapshot)
+    expected_heads = []
+    for record_id, count, last_event_id, digest in expected_material:
+        envelope = json.dumps({
+            "event_count": count, "identity_digest": digest, "key_id": verifier.key_id,
+            "last_event_id": last_event_id, "record_id": record_id,
+            "protocol_version": 1,
+        }, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+        expected_heads.append((record_id, count, last_event_id, digest, verifier.key_id,
+                               _V5_V6_EVENT_ID_HEAD_AUTH_DOMAIN + envelope))
+    if len(expected_heads) != len(prepared.heads):
+        raise ValueError("prepared event identity head inventory is incomplete")
+    for expected, actual in zip(expected_heads, prepared.heads):
+        if (
+            expected[:5] != (
+                actual.record_id, actual.event_count, actual.last_event_id,
+                actual.identity_digest, actual.key_id,
+            )
+            or not verifier.verify(expected[5], actual.authenticator)
+        ):
+            raise ValueError("prepared event identity head does not match verified snapshot history")
+    expected_manifest = _v5_v6_event_id_manifest_payload(
+        migration, prepared.verifiers, prepared.heads,
+    )
+    if (
+        expected_manifest != prepared.manifest_payload
+        or not verifier.verify(expected_manifest, prepared.manifest_authenticator)
+    ):
+        raise ValueError("prepared v5→v6 event identity manifest verification failed")
+
+
+def apply_recovery_migration_v5_to_v6(
+    connection: sqlite3.Connection,
+    prepared: PreparedRecoveryV5ToV6,
+    *, verifier: LocalPreparedCallVerifier,
+) -> None:
+    """Atomically install verified event identity heads under one SQLite write txn."""
+    if not isinstance(connection, sqlite3.Connection):
+        raise TypeError("connection must be a sqlite3.Connection")
+    if not isinstance(prepared, PreparedRecoveryV5ToV6):
+        raise TypeError("prepared must be a PreparedRecoveryV5ToV6")
+    if connection.in_transaction:
+        raise RuntimeError("v5→v6 migration requires an idle connection")
+    try:
+        connection.execute("BEGIN IMMEDIATE")
+        assert_recovery_migration_snapshot_unchanged(connection, prepared.migration.snapshot)
+        verify_prepared_recovery_migration_v5_to_v6(prepared, verifier=verifier)
+        from .recovery import _apply_recovery_schema_v6
+        rows = tuple(
+            (head.record_id, head.event_count, head.last_event_id,
+             head.identity_digest, head.key_id, head.authenticator)
+            for head in prepared.heads
+        )
+        _apply_recovery_schema_v6(connection, rows, preserve_existing=False)
+        connection.execute("COMMIT")
+    except Exception:
+        if connection.in_transaction:
+            connection.execute("ROLLBACK")
+        raise
