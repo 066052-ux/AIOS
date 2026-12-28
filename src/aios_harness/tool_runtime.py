@@ -383,10 +383,17 @@ class ApprovalGatedToolRuntime:
 
         restored = self.recovery_coordinator.restore(recovery_record_id, tool)
         try:
-            approval = self.approval_service.get(restored.record.approval_ref)
+            approval = self.approval_service.expire_if_due(restored.record.approval_ref)
         except Exception:
             self.tool_gateway.discard_prepared(restored.prepared.prepared_call_ref)
             raise
+        if approval.status is ApprovalStatus.EXPIRED:
+            self.tool_gateway.discard_prepared(restored.prepared.prepared_call_ref)
+            reconciler.reconcile(
+                recovery_record_id, tool, tool_spec_digest=tool_spec_digest,
+                policy_version=policy_version,
+            )
+            raise ToolRuntimePolicyError("H004 approval expired before restart execution")
         if restored.approval_status is not ApprovalStatus.APPROVED or approval.status is not ApprovalStatus.APPROVED:
             self.tool_gateway.discard_prepared(restored.prepared.prepared_call_ref)
             raise ToolRuntimePolicyError("H004 approval changed before restart execution")
