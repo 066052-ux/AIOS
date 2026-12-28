@@ -16,6 +16,7 @@ from aios_harness.recovery import (
     RecoveryIntegrityError,
     _audit_event_authenticator,
     _audit_event_digest,
+    _canonical,
     _canonical_event_envelope,
     _verify_audit_event_authenticator,
     SQLitePreparedCallRecoveryStore,
