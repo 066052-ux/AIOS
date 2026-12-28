@@ -80,7 +80,7 @@ The first implementation must not claim exactly-once external effects. If the pr
 
 ## Staging
 
-- H010-D1: H003 prepared-call/decision-continuity contract and focused tests.
+- H010-D1: implemented in the follow-on PR with H003 PreparedToolCall, prepare()/invoke_prepared(), gateway-issued call binding, and focused approval round-trip/tamper tests; CI validation pending.
 - H010-D2: H010 runtime single-step tool orchestration and pending-approval result.
 - H010-D3: approval round-trip, evaluator observations, checkpoint persistence, and uncertainty tests.
 
