@@ -2514,3 +2514,275 @@ def apply_recovery_migration_v5_to_v6(
         if connection.in_transaction:
             connection.execute("ROLLBACK")
         raise
+
+
+_SEQUENCE_MANIFEST_DOMAIN = b"AIOS-H010-D3-MIGRATION-SEQUENCE-v1\\0"
+
+
+def _sequence_step_snapshot(step):
+    if isinstance(step, PreparedRecoveryMigration):
+        return step.snapshot
+    return step.migration.snapshot
+
+
+def _sequence_step_descriptor(step) -> dict[str, object]:
+    migration = step if isinstance(step, PreparedRecoveryMigration) else step.migration
+    descriptor: dict[str, object] = {
+        "migration_id": migration.plan.migration_id,
+        "snapshot_digest": migration.snapshot.digest.hex(),
+        "source_schema_version": migration.plan.source_schema_version,
+        "target_schema_version": migration.plan.target_schema_version,
+        "bundle_manifest_authenticator_sha256": hashlib.sha256(
+            migration.bundle.manifest_authenticator
+        ).hexdigest(),
+    }
+    typed_manifest = getattr(step, "manifest_authenticator", None)
+    descriptor["typed_manifest_authenticator_sha256"] = (
+        hashlib.sha256(typed_manifest).hexdigest()
+        if isinstance(typed_manifest, bytes) else None
+    )
+    return descriptor
+
+
+def _validate_recovery_migration_sequence_steps(steps: tuple[object, ...]) -> None:
+    allowed = (
+        PreparedRecoveryMigration,
+        PreparedRecoveryV2ToV3,
+        PreparedRecoveryV3ToV4,
+        PreparedRecoveryV4ToV5,
+        PreparedRecoveryV5ToV6,
+    )
+    if not isinstance(steps, tuple) or not steps:
+        raise ValueError("migration sequence must contain at least one prepared step")
+    database_id = None
+    expected_version = None
+    for step in steps:
+        if not isinstance(step, allowed):
+            raise TypeError("migration sequence contains an unsupported prepared step")
+        snapshot = _sequence_step_snapshot(step)
+        migration = step if isinstance(step, PreparedRecoveryMigration) else step.migration
+        source, target = migration.plan.source_schema_version, migration.plan.target_schema_version
+        if target != source + 1:
+            raise ValueError("migration sequence steps must be adjacent schema transitions")
+        if isinstance(step, PreparedRecoveryMigration):
+            if (source, target) not in {(1, 2), (6, 7)}:
+                raise ValueError("generic migration artifacts are supported only for v1→v2 and v6→v7")
+        elif isinstance(step, PreparedRecoveryV2ToV3) and (source, target) != (2, 3):
+            raise ValueError("typed v2→v3 artifact has an invalid schema range")
+        elif isinstance(step, PreparedRecoveryV3ToV4) and (source, target) != (3, 4):
+            raise ValueError("typed v3→v4 artifact has an invalid schema range")
+        elif isinstance(step, PreparedRecoveryV4ToV5) and (source, target) != (4, 5):
+            raise ValueError("typed v4→v5 artifact has an invalid schema range")
+        elif isinstance(step, PreparedRecoveryV5ToV6) and (source, target) != (5, 6):
+            raise ValueError("typed v5→v6 artifact has an invalid schema range")
+        if snapshot.schema_version != source:
+            raise ValueError("migration step snapshot version differs from its plan")
+        if database_id is None:
+            database_id, expected_version = snapshot.database_id, source
+        if snapshot.database_id != database_id or source != expected_version:
+            raise ValueError("migration sequence database identity or schema chain is discontinuous")
+        expected_version = target
+
+
+def _recovery_migration_sequence_manifest_payload(
+    steps: tuple[object, ...], sequence_key_id: str,
+) -> bytes:
+    first = _sequence_step_snapshot(steps[0])
+    last = steps[-1] if isinstance(steps[-1], PreparedRecoveryMigration) else steps[-1].migration
+    material = {
+        "database_id": first.database_id,
+        "protocol_version": 1,
+        "sequence_key_id": sequence_key_id,
+        "source_schema_version": first.schema_version,
+        "steps": [_sequence_step_descriptor(step) for step in steps],
+        "target_schema_version": last.plan.target_schema_version,
+    }
+    return _SEQUENCE_MANIFEST_DOMAIN + json.dumps(
+        material, ensure_ascii=False, sort_keys=True,
+        separators=(",", ":"), allow_nan=False,
+    ).encode("utf-8")
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedRecoveryMigrationSequence:
+    """Signed ordered set of adjacent migrations intended for one SQLite transaction."""
+
+    steps: tuple[object, ...]
+    sequence_key_id: str
+    manifest_payload: bytes
+    manifest_authenticator: bytes
+
+    def __post_init__(self) -> None:
+        _validate_recovery_migration_sequence_steps(self.steps)
+        if not isinstance(self.sequence_key_id, str) or not self.sequence_key_id:
+            raise ValueError("migration sequence key_id must be non-empty")
+        if not isinstance(self.manifest_payload, bytes) or not self.manifest_payload:
+            raise ValueError("migration sequence manifest payload must be non-empty")
+        if not isinstance(self.manifest_authenticator, bytes) or not self.manifest_authenticator:
+            raise ValueError("migration sequence authenticator must be non-empty")
+
+
+def prepare_recovery_migration_sequence(
+    steps: tuple[object, ...],
+    *,
+    sequence_key_id: str,
+    signer: RemotePreparedCallSigner,
+) -> PreparedRecoveryMigrationSequence:
+    """Bind pre-prepared adjacent migration artifacts into one signed sequence."""
+    _validate_recovery_migration_sequence_steps(steps)
+    if not isinstance(sequence_key_id, str) or not sequence_key_id:
+        raise ValueError("migration sequence key_id must be non-empty")
+    payload = _recovery_migration_sequence_manifest_payload(steps, sequence_key_id)
+    authenticator = signer.sign(sequence_key_id, payload)
+    if not isinstance(authenticator, bytes) or not authenticator:
+        raise ValueError("migration sequence signer must return non-empty bytes")
+    return PreparedRecoveryMigrationSequence(
+        steps, sequence_key_id, payload, authenticator,
+    )
+
+
+def verify_prepared_recovery_migration_sequence(
+    prepared: PreparedRecoveryMigrationSequence,
+    *,
+    verifiers: tuple[tuple[str, LocalPreparedCallVerifier], ...],
+    legacy_record_verifiers: tuple[tuple[str, LocalPreparedCallVerifier], ...] = (),
+) -> None:
+    """Verify the sequence envelope and every stage using local pre-resolved keys."""
+    if not isinstance(prepared, PreparedRecoveryMigrationSequence):
+        raise TypeError("prepared must be a PreparedRecoveryMigrationSequence")
+    _validate_recovery_migration_sequence_steps(prepared.steps)
+    verifier_map = dict(verifiers)
+    legacy_map = dict(legacy_record_verifiers)
+    if len(verifier_map) != len(verifiers) or len(legacy_map) != len(legacy_record_verifiers):
+        raise ValueError("migration verifier inventories must not contain duplicate key IDs")
+    for key_id, verifier in (*verifiers, *legacy_record_verifiers):
+        if (
+            not isinstance(key_id, str) or not key_id
+            or getattr(verifier, "key_id", None) != key_id
+            or not callable(getattr(verifier, "verify", None))
+        ):
+            raise ValueError("migration verifier inventory contains an invalid key binding")
+    sequence_verifier = verifier_map.get(prepared.sequence_key_id)
+    if sequence_verifier is None:
+        raise ValueError("migration sequence signing verifier is unavailable")
+    expected_manifest = _recovery_migration_sequence_manifest_payload(
+        prepared.steps, prepared.sequence_key_id,
+    )
+    if (
+        expected_manifest != prepared.manifest_payload
+        or not sequence_verifier.verify(expected_manifest, prepared.manifest_authenticator)
+    ):
+        raise ValueError("migration sequence manifest authentication failed")
+
+    for step in prepared.steps:
+        migration = step if isinstance(step, PreparedRecoveryMigration) else step.migration
+        stage_verifier = verifier_map.get(migration.bundle.key_id)
+        if stage_verifier is None:
+            raise ValueError(f"migration stage verifier is unavailable: {migration.bundle.key_id}")
+        if isinstance(step, PreparedRecoveryMigration):
+            verify_prepared_recovery_migration(step, stage_verifier)
+        elif isinstance(step, PreparedRecoveryV2ToV3):
+            legacy_verifier = legacy_map.get(step.legacy_record_key_id)
+            if legacy_verifier is None:
+                raise ValueError(
+                    f"legacy record verifier is unavailable: {step.legacy_record_key_id}"
+                )
+            verify_prepared_recovery_migration_v2_to_v3(
+                step, legacy_record_verifier=legacy_verifier, verifier=stage_verifier,
+            )
+        elif isinstance(step, PreparedRecoveryV3ToV4):
+            verify_prepared_recovery_migration_v3_to_v4(step, verifier=stage_verifier)
+        elif isinstance(step, PreparedRecoveryV4ToV5):
+            verify_prepared_recovery_migration_v4_to_v5(step, verifier=stage_verifier)
+        elif isinstance(step, PreparedRecoveryV5ToV6):
+            verify_prepared_recovery_migration_v5_to_v6(step, verifier=stage_verifier)
+
+
+def apply_recovery_migration_sequence(
+    connection: sqlite3.Connection,
+    prepared: PreparedRecoveryMigrationSequence,
+    *,
+    verifiers: tuple[tuple[str, LocalPreparedCallVerifier], ...],
+    legacy_record_verifiers: tuple[tuple[str, LocalPreparedCallVerifier], ...] = (),
+) -> int:
+    """Apply a pre-signed adjacent migration sequence in one SQLite transaction.
+
+    Each intermediate snapshot is checked against the live transaction state
+    after the preceding schema step. All signing happens before this function;
+    the apply path performs local verification only and commits once.
+    """
+    if not isinstance(connection, sqlite3.Connection):
+        raise TypeError("connection must be a sqlite3.Connection")
+    if not isinstance(prepared, PreparedRecoveryMigrationSequence):
+        raise TypeError("prepared must be a PreparedRecoveryMigrationSequence")
+    if connection.in_transaction:
+        raise RuntimeError("migration sequence requires an idle connection")
+    first_snapshot = _sequence_step_snapshot(prepared.steps[0])
+    last_step = prepared.steps[-1]
+    last_migration = last_step if isinstance(last_step, PreparedRecoveryMigration) else last_step.migration
+    target_version = last_migration.plan.target_schema_version
+    try:
+        connection.execute("BEGIN IMMEDIATE")
+        assert_recovery_migration_snapshot_unchanged(connection, first_snapshot)
+        verify_prepared_recovery_migration_sequence(
+            prepared, verifiers=verifiers,
+            legacy_record_verifiers=legacy_record_verifiers,
+        )
+        from .recovery import (
+            _apply_recovery_schema_v2, _apply_recovery_schema_v3,
+            _apply_recovery_schema_v4, _apply_recovery_schema_v5,
+            _apply_recovery_schema_v6, _apply_recovery_schema_v7,
+        )
+        for step in prepared.steps:
+            migration = step if isinstance(step, PreparedRecoveryMigration) else step.migration
+            expected_snapshot = migration.snapshot
+            current = capture_recovery_migration_snapshot(
+                connection, database_id=expected_snapshot.database_id,
+            )
+            if current.digest != expected_snapshot.digest:
+                raise RecoveryMigrationSnapshotConflict(
+                    "intermediate migration snapshot differs from the preceding applied step"
+                )
+            source = migration.plan.source_schema_version
+            if source == 1:
+                _apply_recovery_schema_v2(connection)
+            elif source == 2:
+                anchors = tuple(
+                    (item.record_id, item.prefix_last_event_id, item.prefix_record_version,
+                     item.prefix_digest, item.key_id, item.anchored_at, item.authenticator)
+                    for item in step.anchors
+                )
+                _apply_recovery_schema_v3(connection, anchors)
+            elif source == 3:
+                heads = tuple(
+                    (item.record_id, item.last_event_id, item.last_record_version,
+                     item.chain_digest, item.key_id, item.authenticator)
+                    for item in step.heads
+                )
+                _apply_recovery_schema_v4(connection, heads)
+            elif source == 4:
+                _apply_recovery_schema_v5(connection, step.record_key_ids)
+            elif source == 5:
+                heads = tuple(
+                    (item.record_id, item.event_count, item.last_event_id,
+                     item.identity_digest, item.key_id, item.authenticator)
+                    for item in step.heads
+                )
+                _apply_recovery_schema_v6(connection, heads, preserve_existing=False)
+            elif source == 6:
+                _apply_recovery_schema_v7(
+                    connection, _snapshot_event_id_high_water(expected_snapshot),
+                )
+            else:
+                raise ValueError(f"unsupported migration sequence source version: {source}")
+            actual_version = connection.execute("PRAGMA user_version").fetchone()[0]
+            if actual_version != migration.plan.target_schema_version:
+                raise RecoveryVersionConflict(
+                    "migration step did not advance to its declared target schema version"
+                )
+        connection.execute("COMMIT")
+        return target_version
+    except Exception:
+        if connection.in_transaction:
+            connection.execute("ROLLBACK")
+        raise
