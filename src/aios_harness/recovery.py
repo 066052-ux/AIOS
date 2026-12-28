@@ -1332,10 +1332,13 @@ class SQLitePreparedCallRecoveryStore:
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1000:
             raise ValueError("limit must be between 1 and 1000")
         with self._lock:
-            parent_exists = self._db.execute(
-                "SELECT 1 FROM prepared_call_recovery WHERE record_id = ?", (record_id,)
-            ).fetchone() is not None
-            if parent_exists:
+            parent_row = self._db.execute(
+                "SELECT * FROM prepared_call_recovery WHERE record_id = ?", (record_id,)
+            ).fetchone()
+            if parent_row is not None:
+                # Keep the historical missing-record behavior (empty event tuple),
+                # but authenticate the parent record whenever an event stream exists.
+                self._load_row(parent_row)
                 self._verify_legacy_anchor(record_id)
                 self._verify_event_chain_head(record_id)
             rows = self._db.execute(
