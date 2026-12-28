@@ -223,7 +223,7 @@ def test_recovery_v1_database_migrates_legacy_events_as_unverified(tmp_path):
                 "FROM prepared_call_recovery_legacy_anchors WHERE record_id = ?",
                 ("recovery:legacy",),
             ).fetchone()
-        assert version == 4
+        assert version == 5
         assert {
             "integrity_status", "protocol_version", "key_id",
             "previous_digest", "event_digest", "authenticator",
@@ -256,7 +256,7 @@ def test_recovery_v1_database_migrates_legacy_events_as_unverified(tmp_path):
     reopened = _store(db_path)
     try:
         with sqlite3.connect(db_path) as raw:
-            assert raw.execute("PRAGMA user_version").fetchone()[0] == 4
+            assert raw.execute("PRAGMA user_version").fetchone()[0] == 5
             assert raw.execute(
                 "SELECT integrity_status FROM prepared_call_recovery_events "
                 "WHERE record_id = 'recovery:legacy'"
@@ -265,20 +265,25 @@ def test_recovery_v1_database_migrates_legacy_events_as_unverified(tmp_path):
         reopened.close()
 
 
-def test_recovery_fresh_database_uses_v4_event_chain_head_schema(tmp_path):
+def test_recovery_fresh_database_uses_v5_record_key_identity_schema(tmp_path):
     db_path = tmp_path / "fresh-v4.db"
     store = _store(db_path)
     try:
         record = _record()
         store.create(record)
         with sqlite3.connect(db_path) as raw:
-            assert raw.execute("PRAGMA user_version").fetchone()[0] == 4
+            assert raw.execute("PRAGMA user_version").fetchone()[0] == 5
             status = raw.execute(
                 "SELECT integrity_status, protocol_version, key_id, previous_digest, "
                 "event_digest, authenticator FROM prepared_call_recovery_events "
                 "WHERE record_id = ?",
                 (record.record_id,),
             ).fetchone()
+            record_key_id = raw.execute(
+                "SELECT key_id FROM prepared_call_recovery WHERE record_id = ?",
+                (record.record_id,),
+            ).fetchone()[0]
+        assert record_key_id == HMACSHA256RecordProtector(_KEY).key_id
         assert status[0] == "authenticated"
         assert status[1] == 1
         assert status[2] == HMACSHA256RecordProtector(_KEY).key_id
