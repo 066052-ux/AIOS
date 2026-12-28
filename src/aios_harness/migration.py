@@ -2505,7 +2505,7 @@ def verify_prepared_recovery_migration_v5_to_v6(
         ):
             raise ValueError("prepared event identity head does not match verified snapshot history")
     expected_manifest = _v5_v6_event_id_manifest_payload(
-        migration, prepared.verifiers, prepared.heads,
+        migration, trusted_historical_verifiers, prepared.heads,
     )
     if (
         expected_manifest != prepared.manifest_payload
