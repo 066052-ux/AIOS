@@ -745,6 +745,139 @@ class SQLitePreparedCallRecoveryStore:
         if version != self.SCHEMA_VERSION:
             raise RecoveryIntegrityError("recovery legacy-anchor schema version is inconsistent")
 
+    def _migrate_v4(self) -> None:
+        """Create authenticated chain-head baselines at verified v3 anchors."""
+        try:
+            self._db.execute("BEGIN IMMEDIATE")
+            self._db.execute("""
+                CREATE TABLE IF NOT EXISTS prepared_call_recovery_event_chain_heads (
+                    record_id TEXT PRIMARY KEY,
+                    last_event_id INTEGER NOT NULL CHECK(last_event_id > 0),
+                    last_record_version INTEGER NOT NULL CHECK(last_record_version > 0),
+                    chain_digest TEXT NOT NULL,
+                    key_id TEXT NOT NULL,
+                    protocol_version INTEGER NOT NULL CHECK(protocol_version = 1),
+                    authenticator BLOB NOT NULL,
+                    FOREIGN KEY(record_id) REFERENCES prepared_call_recovery(record_id) ON DELETE RESTRICT
+                )
+            """)
+            records = self._db.execute(
+                "SELECT record_id FROM prepared_call_recovery ORDER BY record_id"
+            ).fetchall()
+            for row in records:
+                record_id = row["record_id"]
+                self._verify_legacy_anchor(record_id)
+                anchor = self._db.execute(
+                    "SELECT prefix_last_event_id, prefix_record_version, prefix_digest, key_id "
+                    "FROM prepared_call_recovery_legacy_anchors WHERE record_id = ?",
+                    (record_id,),
+                ).fetchone()
+                if anchor is None or anchor["key_id"] != self._protector.key_id:
+                    raise RecoveryIntegrityError("legacy anchor unavailable for chain-head migration")
+                canonical = _canonical_event_chain_head(
+                    record_id=record_id,
+                    last_event_id=anchor["prefix_last_event_id"],
+                    last_record_version=anchor["prefix_record_version"],
+                    chain_digest=anchor["prefix_digest"],
+                    key_id=anchor["key_id"],
+                )
+                authenticator = _event_chain_head_authenticator(self._protector, canonical)
+                self._db.execute(
+                    "INSERT INTO prepared_call_recovery_event_chain_heads "
+                    "(record_id, last_event_id, last_record_version, chain_digest, key_id, "
+                    "protocol_version, authenticator) VALUES (?, ?, ?, ?, ?, 1, ?)",
+                    (
+                        record_id, anchor["prefix_last_event_id"],
+                        anchor["prefix_record_version"], anchor["prefix_digest"],
+                        anchor["key_id"], authenticator,
+                    ),
+                )
+            self._db.execute("PRAGMA user_version = 4")
+            self._db.execute("COMMIT")
+        except Exception:
+            if self._db.in_transaction:
+                self._db.execute("ROLLBACK")
+            raise
+
+    def _validate_schema_v4(self) -> None:
+        columns = {
+            row["name"]
+            for row in self._db.execute(
+                "PRAGMA table_info(prepared_call_recovery_event_chain_heads)"
+            ).fetchall()
+        }
+        required = {
+            "record_id", "last_event_id", "last_record_version", "chain_digest",
+            "key_id", "protocol_version", "authenticator",
+        }
+        if not required.issubset(columns):
+            raise RecoveryIntegrityError("recovery event-chain-head schema is incomplete")
+        version = self._db.execute("PRAGMA user_version").fetchone()[0]
+        if version != self.SCHEMA_VERSION:
+            raise RecoveryIntegrityError("recovery event-chain-head schema version is inconsistent")
+
+    def _insert_event_chain_head_from_anchor(self, record_id: str) -> None:
+        anchor = self._db.execute(
+            "SELECT prefix_last_event_id, prefix_record_version, prefix_digest, key_id "
+            "FROM prepared_call_recovery_legacy_anchors WHERE record_id = ?",
+            (record_id,),
+        ).fetchone()
+        if anchor is None or anchor["key_id"] != self._protector.key_id:
+            raise RecoveryIntegrityError("cannot initialize chain head from unavailable legacy anchor")
+        canonical = _canonical_event_chain_head(
+            record_id=record_id,
+            last_event_id=anchor["prefix_last_event_id"],
+            last_record_version=anchor["prefix_record_version"],
+            chain_digest=anchor["prefix_digest"],
+            key_id=anchor["key_id"],
+        )
+        authenticator = _event_chain_head_authenticator(self._protector, canonical)
+        self._db.execute(
+            "INSERT INTO prepared_call_recovery_event_chain_heads "
+            "(record_id, last_event_id, last_record_version, chain_digest, key_id, "
+            "protocol_version, authenticator) VALUES (?, ?, ?, ?, ?, 1, ?)",
+            (
+                record_id, anchor["prefix_last_event_id"], anchor["prefix_record_version"],
+                anchor["prefix_digest"], anchor["key_id"], authenticator,
+            ),
+        )
+
+    def _verify_event_chain_head(self, record_id: str) -> None:
+        """Verify that the v4 baseline head equals its authenticated legacy anchor."""
+        head = self._db.execute(
+            "SELECT last_event_id, last_record_version, chain_digest, key_id, "
+            "protocol_version, authenticator FROM prepared_call_recovery_event_chain_heads "
+            "WHERE record_id = ?", (record_id,),
+        ).fetchone()
+        anchor = self._db.execute(
+            "SELECT prefix_last_event_id, prefix_record_version, prefix_digest, key_id "
+            "FROM prepared_call_recovery_legacy_anchors WHERE record_id = ?", (record_id,),
+        ).fetchone()
+        if head is None or anchor is None:
+            raise RecoveryIntegrityError("recovery event-chain head or legacy anchor is missing")
+        if head["key_id"] != self._protector.key_id or head["key_id"] != anchor["key_id"]:
+            raise RecoveryIntegrityError("recovery event-chain-head key identity is unavailable")
+        if head["protocol_version"] != 1:
+            raise RecoveryIntegrityError("recovery event-chain-head protocol is unsupported")
+        canonical = _canonical_event_chain_head(
+            record_id=record_id,
+            last_event_id=head["last_event_id"],
+            last_record_version=head["last_record_version"],
+            chain_digest=head["chain_digest"],
+            key_id=head["key_id"],
+            protocol_version=head["protocol_version"],
+        )
+        if not _verify_event_chain_head_authenticator(
+            self._protector, canonical, head["authenticator"],
+        ):
+            raise RecoveryIntegrityError("recovery event-chain-head authentication failed")
+        if (
+            head["last_event_id"] != anchor["prefix_last_event_id"]
+            or head["last_record_version"] != anchor["prefix_record_version"]
+            or head["chain_digest"] != anchor["prefix_digest"]
+        ):
+            raise RecoveryIntegrityError("recovery event-chain-head baseline does not match legacy anchor")
+
     def _verify_legacy_anchor(self, record_id: str) -> None:
         """Verify the authenticated migration-time prefix, not post-anchor events."""
         anchor = self._db.execute(
