@@ -97,3 +97,7 @@ Audit failure must be surfaced as degraded observability and must not silently c
 H010-D3-E4 is not accepted until every required scenario has executable test evidence and CI passes on the exact PR head. Missing evidence is UNVERIFIED, not PASS.
 
 No automatic retry after claim. No claim of exactly-once external effects. No cross-store atomicity claim. No production enablement based solely on unit tests or a single in-process concurrency test.
+
+## CI trigger
+
+The pull request target branch `feat/aios-agent-harness-h010d3e3-checkpoint-state-guard` is explicitly included in the base branch workflow's `pull_request.branches` filter. CI evidence must be recorded against the exact PR head commit; a push-triggered run on the base branch is not a substitute for PR validation.
