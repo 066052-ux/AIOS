@@ -1467,12 +1467,13 @@ def test_complete_migration_inventory_is_derived_from_real_v7_store(tmp_path):
     db_path = tmp_path / "real-v7-complete-migration.db"
     store = _store(db_path)
     record = _record()
+    protector = HMACSHA256RecordProtector(_KEY)
     class Signer:
-        key_id = store.protector.key_id
+        key_id = protector.key_id
 
         def sign(self, key_id, canonical_payload):
             assert key_id == self.key_id
-            return store.protector.protect(canonical_payload)
+            return protector.protect(canonical_payload)
 
     try:
         store.create(record)
