@@ -111,14 +111,25 @@ class PreparedCallRecoveryCoordinator:
     def __init__(
         self, *, recovery_store: SQLitePreparedCallRecoveryStore,
         approval_service: ApprovalService, tool_gateway: ToolGateway,
+        restore_authorizer: SQLitePreparedCallRestoreAuthorizer,
     ) -> None:
         if not callable(getattr(tool_gateway, "restore_prepared", None)) or not callable(
             getattr(tool_gateway, "invoke_prepared", None)
         ) or not callable(getattr(tool_gateway, "discard_prepared", None)):
             raise ValueError("tool_gateway must implement restore_prepared, invoke_prepared and discard_prepared")
+        if not isinstance(restore_authorizer, SQLitePreparedCallRestoreAuthorizer):
+            raise ValueError("restore_authorizer must be a SQLitePreparedCallRestoreAuthorizer")
+        if (
+            restore_authorizer.recovery_store is not recovery_store
+            or restore_authorizer.approval_service is not approval_service
+            or not tool_gateway.uses_approval_verifier(approval_service)
+            or not tool_gateway.uses_prepared_call_restore_authorizer(restore_authorizer)
+        ):
+            raise ValueError("ToolGateway, restore authorizer, recovery store and ApprovalService must share exact instances")
         self.recovery_store = recovery_store
         self.approval_service = approval_service
         self.tool_gateway = tool_gateway
+        self.restore_authorizer = restore_authorizer
 
     def create_record(
         self, *, run_id: str, prepared: PreparedToolCall, policy_version: str,
