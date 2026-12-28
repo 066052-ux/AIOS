@@ -1,7 +1,10 @@
 """Action-scoped, expiring, single-use approval service (H004)."""
 from __future__ import annotations
 
+import json
+import sqlite3
 import uuid
+from pathlib import Path
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from enum import Enum
@@ -9,6 +12,7 @@ from math import isfinite
 from threading import RLock
 from typing import Protocol
 
+from .contracts import SideEffectClass
 from .gateway import (
     PermissionDecision, PermissionEffect, PermissionRequest,
 )
@@ -483,3 +487,304 @@ class ApprovalService:
             reason_code=reason_code,
             binding_digest=record.permission_request.request_digest,
         )
+
+
+def _record_to_json(record: ApprovalRecord) -> str:
+    request = record.permission_request
+    payload = {
+        "approval_ref": record.approval_ref,
+        "permission_request": {
+            "task_id": request.task_id,
+            "plan_id": request.plan_id,
+            "plan_version": request.plan_version,
+            "step_id": request.step_id,
+            "actor_ref": request.actor_ref,
+            "scope": request.scope,
+            "tool_name": request.tool_name,
+            "tool_version": request.tool_version,
+            "action": request.action,
+            "resource_ref": request.resource_ref,
+            "side_effect_class": request.side_effect_class.value,
+            "arguments_digest": request.arguments_digest,
+        },
+        "decision_ref": record.decision_ref,
+        "requested_by": record.requested_by,
+        "requested_at": record.requested_at.isoformat(),
+        "expires_at": record.expires_at.isoformat(),
+        "status": record.status.value,
+        "version": record.version,
+        "approved_by": record.approved_by,
+        "approved_at": record.approved_at.isoformat() if record.approved_at else None,
+        "closed_by": record.closed_by,
+        "closed_at": record.closed_at.isoformat() if record.closed_at else None,
+        "consumed_at": record.consumed_at.isoformat() if record.consumed_at else None,
+    }
+    return json.dumps(payload, sort_keys=True, separators=(",", ":"))
+
+
+def _record_from_json(value: str) -> ApprovalRecord:
+    payload = json.loads(value)
+    raw = payload["permission_request"]
+    request = PermissionRequest(
+        task_id=raw["task_id"], plan_id=raw["plan_id"],
+        plan_version=raw["plan_version"], step_id=raw["step_id"],
+        actor_ref=raw["actor_ref"], scope=raw["scope"],
+        tool_name=raw["tool_name"], tool_version=raw["tool_version"],
+        action=raw["action"], resource_ref=raw["resource_ref"],
+        side_effect_class=SideEffectClass(raw["side_effect_class"]),
+        arguments_digest=raw["arguments_digest"],
+    )
+    parse = lambda item: datetime.fromisoformat(item) if item else None
+    return ApprovalRecord(
+        approval_ref=payload["approval_ref"],
+        permission_request=request,
+        decision_ref=payload["decision_ref"],
+        requested_by=payload["requested_by"],
+        requested_at=parse(payload["requested_at"]),
+        expires_at=parse(payload["expires_at"]),
+        status=ApprovalStatus(payload["status"]),
+        version=payload["version"],
+        approved_by=payload["approved_by"],
+        approved_at=parse(payload["approved_at"]),
+        closed_by=payload["closed_by"],
+        closed_at=parse(payload["closed_at"]),
+        consumed_at=parse(payload["consumed_at"]),
+    )
+
+
+def _event_to_json(event: ApprovalEvent) -> str:
+    return json.dumps({
+        "event_id": event.event_id,
+        "approval_ref": event.approval_ref,
+        "event_type": event.event_type.value,
+        "actor_ref": event.actor_ref,
+        "at": event.at.isoformat(),
+        "record_version": event.record_version,
+        "reason_code": event.reason_code,
+        "binding_digest": event.binding_digest,
+    }, sort_keys=True, separators=(",", ":"))
+
+
+def _event_from_json(value: str) -> ApprovalEvent:
+    payload = json.loads(value)
+    return ApprovalEvent(
+        event_id=payload["event_id"],
+        approval_ref=payload["approval_ref"],
+        event_type=ApprovalEventType(payload["event_type"]),
+        actor_ref=payload["actor_ref"],
+        at=datetime.fromisoformat(payload["at"]),
+        record_version=payload["record_version"],
+        reason_code=payload["reason_code"],
+        binding_digest=payload["binding_digest"],
+    )
+
+
+class SQLiteApprovalStore:
+    """SQLite-backed approval store with transactional single-use consumption.
+
+    A file-backed database survives process restarts. SQLite transactions and
+    compare-and-set updates serialize competing writers on the same database.
+    """
+
+    def __init__(self, database_path: str | Path) -> None:
+        if not isinstance(database_path, (str, Path)) or not str(database_path).strip():
+            raise ValueError("database_path must be a non-empty path")
+        self.database_path = str(database_path)
+        if self.database_path != ":memory:":
+            Path(self.database_path).parent.mkdir(parents=True, exist_ok=True)
+        self._lock = RLock()
+        self._connection = sqlite3.connect(
+            self.database_path, timeout=30.0, isolation_level=None,
+            check_same_thread=False,
+        )
+        self._connection.row_factory = sqlite3.Row
+        self._connection.execute("PRAGMA foreign_keys = ON")
+        self._connection.execute("PRAGMA busy_timeout = 30000")
+        self._connection.execute("PRAGMA journal_mode = WAL")
+        self._connection.execute("PRAGMA synchronous = FULL")
+        self._initialize()
+
+    def _initialize(self) -> None:
+        with self._lock:
+            self._connection.executescript("""
+                CREATE TABLE IF NOT EXISTS approval_records (
+                    approval_ref TEXT PRIMARY KEY,
+                    version INTEGER NOT NULL,
+                    status TEXT NOT NULL,
+                    record_json TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS approval_events (
+                    sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+                    event_id TEXT NOT NULL UNIQUE,
+                    approval_ref TEXT NOT NULL,
+                    event_json TEXT NOT NULL,
+                    FOREIGN KEY (approval_ref) REFERENCES approval_records(approval_ref)
+                );
+                CREATE INDEX IF NOT EXISTS approval_events_by_ref
+                    ON approval_events(approval_ref, sequence);
+                CREATE TRIGGER IF NOT EXISTS approval_events_no_update
+                    BEFORE UPDATE ON approval_events
+                    BEGIN SELECT RAISE(ABORT, 'approval audit events are append-only'); END;
+                CREATE TRIGGER IF NOT EXISTS approval_events_no_delete
+                    BEFORE DELETE ON approval_events
+                    BEGIN SELECT RAISE(ABORT, 'approval audit events are append-only'); END;
+            """)
+
+    def create(self, record: ApprovalRecord, event: ApprovalEvent) -> None:
+        if record.version != 0 or event.record_version != 0 or event.approval_ref != record.approval_ref:
+            raise ApprovalStateError("new approval and creation event must start at version 0")
+        with self._lock:
+            try:
+                self._connection.execute("BEGIN IMMEDIATE")
+                self._connection.execute(
+                    "INSERT INTO approval_records VALUES (?, ?, ?, ?)",
+                    (record.approval_ref, record.version, record.status.value, _record_to_json(record)),
+                )
+                self._connection.execute(
+                    "INSERT INTO approval_events(event_id, approval_ref, event_json) VALUES (?, ?, ?)",
+                    (event.event_id, event.approval_ref, _event_to_json(event)),
+                )
+                self._connection.execute("COMMIT")
+            except sqlite3.IntegrityError as exc:
+                self._connection.execute("ROLLBACK")
+                raise ApprovalStateError("approval_ref or audit event already exists") from exc
+            except Exception:
+                self._connection.execute("ROLLBACK")
+                raise
+
+    def get(self, approval_ref: str) -> ApprovalRecord | None:
+        with self._lock:
+            row = self._connection.execute(
+                "SELECT record_json FROM approval_records WHERE approval_ref = ?",
+                (approval_ref,),
+            ).fetchone()
+        return _record_from_json(row["record_json"]) if row else None
+
+    def transition(
+        self, approval_ref: str, *, expected_version: int,
+        updated: ApprovalRecord, event: ApprovalEvent,
+    ) -> None:
+        if updated.approval_ref != approval_ref or updated.version != expected_version + 1:
+            raise ApprovalVersionConflict("approval transition must increment the expected version exactly once")
+        if event.approval_ref != approval_ref or event.record_version != updated.version:
+            raise ApprovalStateError("audit event does not match the updated approval record")
+        with self._lock:
+            try:
+                self._connection.execute("BEGIN IMMEDIATE")
+                cursor = self._connection.execute(
+                    "UPDATE approval_records SET version = ?, status = ?, record_json = ? "
+                    "WHERE approval_ref = ? AND version = ?",
+                    (updated.version, updated.status.value, _record_to_json(updated),
+                     approval_ref, expected_version),
+                )
+                if cursor.rowcount != 1:
+                    row = self._connection.execute(
+                        "SELECT version FROM approval_records WHERE approval_ref = ?",
+                        (approval_ref,),
+                    ).fetchone()
+                    if row is None:
+                        raise ApprovalNotFound(approval_ref)
+                    raise ApprovalVersionConflict(
+                        f"approval version conflict: expected {expected_version}, current {row['version']}"
+                    )
+                self._connection.execute(
+                    "INSERT INTO approval_events(event_id, approval_ref, event_json) VALUES (?, ?, ?)",
+                    (event.event_id, event.approval_ref, _event_to_json(event)),
+                )
+                self._connection.execute("COMMIT")
+            except Exception:
+                if self._connection.in_transaction:
+                    self._connection.execute("ROLLBACK")
+                raise
+
+    def consume(
+        self, approval_ref: str, *, request: PermissionRequest,
+        decision_ref: str, at: datetime, actor_ref: str,
+    ) -> bool:
+        _aware(at, "at")
+        with self._lock:
+            try:
+                self._connection.execute("BEGIN IMMEDIATE")
+                row = self._connection.execute(
+                    "SELECT record_json FROM approval_records WHERE approval_ref = ?",
+                    (approval_ref,),
+                ).fetchone()
+                if row is None:
+                    self._connection.execute("COMMIT")
+                    return False
+                current = _record_from_json(row["record_json"])
+                if current.status is not ApprovalStatus.APPROVED:
+                    event = InMemoryApprovalStore._event(
+                        current, ApprovalEventType.VERIFICATION_DENIED, actor_ref, at,
+                        current.version, "approval_not_approved",
+                    )
+                    self._insert_event(event)
+                    self._connection.execute("COMMIT")
+                    return False
+                if at >= current.expires_at:
+                    updated = replace(
+                        current, status=ApprovalStatus.EXPIRED, version=current.version + 1,
+                        closed_by=actor_ref, closed_at=at,
+                    )
+                    self._update_record(updated, current.version)
+                    self._insert_event(InMemoryApprovalStore._event(
+                        updated, ApprovalEventType.EXPIRED, actor_ref, at,
+                        updated.version, "approval_expired",
+                    ))
+                    self._connection.execute("COMMIT")
+                    return False
+                if current.permission_request != request or current.decision_ref != decision_ref:
+                    self._insert_event(InMemoryApprovalStore._event(
+                        current, ApprovalEventType.VERIFICATION_DENIED, actor_ref, at,
+                        current.version, "approval_binding_mismatch",
+                    ))
+                    self._connection.execute("COMMIT")
+                    return False
+                updated = replace(
+                    current, status=ApprovalStatus.CONSUMED, version=current.version + 1,
+                    consumed_at=at,
+                )
+                self._update_record(updated, current.version)
+                self._insert_event(InMemoryApprovalStore._event(
+                    updated, ApprovalEventType.CONSUMED, actor_ref, at,
+                    updated.version, "approval_consumed_once",
+                ))
+                self._connection.execute("COMMIT")
+                return True
+            except Exception:
+                if self._connection.in_transaction:
+                    self._connection.execute("ROLLBACK")
+                raise
+
+    def _update_record(self, updated: ApprovalRecord, expected_version: int) -> None:
+        cursor = self._connection.execute(
+            "UPDATE approval_records SET version = ?, status = ?, record_json = ? "
+            "WHERE approval_ref = ? AND version = ?",
+            (updated.version, updated.status.value, _record_to_json(updated),
+             updated.approval_ref, expected_version),
+        )
+        if cursor.rowcount != 1:
+            raise ApprovalVersionConflict("approval changed during atomic transition")
+
+    def _insert_event(self, event: ApprovalEvent) -> None:
+        self._connection.execute(
+            "INSERT INTO approval_events(event_id, approval_ref, event_json) VALUES (?, ?, ?)",
+            (event.event_id, event.approval_ref, _event_to_json(event)),
+        )
+
+    def list_events(self, approval_ref: str | None = None) -> tuple[ApprovalEvent, ...]:
+        with self._lock:
+            if approval_ref is None:
+                rows = self._connection.execute(
+                    "SELECT event_json FROM approval_events ORDER BY sequence"
+                ).fetchall()
+            else:
+                rows = self._connection.execute(
+                    "SELECT event_json FROM approval_events WHERE approval_ref = ? ORDER BY sequence",
+                    (approval_ref,),
+                ).fetchall()
+        return tuple(_event_from_json(row["event_json"]) for row in rows)
+
+    def close(self) -> None:
+        with self._lock:
+            self._connection.close()
