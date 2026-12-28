@@ -345,3 +345,97 @@ def test_remote_transition_signing_failure_preserves_prior_state_and_heads(tmp_p
         ).fetchone()[0] == 2
     finally:
         db.close()
+
+
+class _PlainHMACProtector:
+    key_id = KEY_ID
+
+    def protect(self, canonical_payload: bytes) -> bytes:
+        return hmac.new(SIGNING_KEY, canonical_payload, hashlib.sha256).digest()
+
+    def verify(self, canonical_payload: bytes, authenticator: bytes) -> bool:
+        return hmac.compare_digest(self.protect(canonical_payload), authenticator)
+
+
+class _MutatingSigner(_Signer):
+    def __init__(self, callback):
+        super().__init__()
+        self.callback = callback
+        self.did_mutate = False
+
+    def sign(self, key_id: str, canonical_payload: bytes) -> bytes:
+        result = super().sign(key_id, canonical_payload)
+        if not self.did_mutate:
+            self.did_mutate = True
+            self.callback()
+        return result
+
+
+def test_remote_transition_discards_bundle_when_record_changes_during_signing(tmp_path):
+    database = str(tmp_path / "transition-cas-race.db")
+    verifier = _Verifier()
+    signer = _Signer()
+    primary = SQLitePreparedCallRecoveryStore(
+        database,
+        protector=HMACSHA256RecordProtector(b"p" * 32),
+        signer=signer,
+        signing_key_id=KEY_ID,
+        local_verifier_resolver=_Resolver(verifier),
+    )
+    signer.store_ref = primary
+    primary._local_verifier_resolver.store_ref = primary
+    verifier.store_ref = primary
+    secondary = SQLitePreparedCallRecoveryStore(
+        database, protector=_PlainHMACProtector(),
+    )
+    try:
+        record = _record("prepared:transition-cas-race")
+        primary.create(record)
+
+        def concurrent_transition():
+            secondary.transition(
+                record.record_id,
+                expected_version=1,
+                new_state=PreparedCallState.AWAITING_APPROVAL,
+                reason_code="concurrent_approval",
+                approval_ref="approval:concurrent",
+            )
+
+        racing_signer = _MutatingSigner(concurrent_transition)
+        racing_signer.store_ref = primary
+        primary._remote_signer = racing_signer
+        racing_signer.calls.clear()
+        racing_signer.transaction_states.clear()
+
+        with pytest.raises(RecoveryVersionConflict, match="snapshot changed"):
+            primary.transition(
+                record.record_id,
+                expected_version=1,
+                new_state=PreparedCallState.AWAITING_APPROVAL,
+                reason_code="stale_approval",
+                approval_ref="approval:stale",
+            )
+
+        row = primary._db.execute(
+            "SELECT record_version, state, payload_json FROM prepared_call_recovery WHERE record_id=?",
+            (record.record_id,),
+        ).fetchone()
+        assert row["record_version"] == 2
+        assert json.loads(row["payload_json"])["approval_ref"] == "approval:concurrent"
+        assert racing_signer.transaction_states == [False] * 4
+        assert primary._db.execute(
+            "SELECT COUNT(*) FROM prepared_call_recovery_events WHERE record_id=?",
+            (record.record_id,),
+        ).fetchone()[0] == 2
+        assert [
+            x["event_id"] for x in primary._db.execute(
+                "SELECT event_id FROM prepared_call_recovery_events WHERE record_id=? ORDER BY event_id",
+                (record.record_id,),
+            ).fetchall()
+        ] == [1, 2]
+        assert primary._db.execute(
+            "SELECT high_water FROM prepared_call_recovery_event_id_allocator WHERE singleton=1"
+        ).fetchone()[0] == 2
+    finally:
+        secondary.close()
+        primary.close()
