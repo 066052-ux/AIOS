@@ -884,7 +884,7 @@ class SQLitePreparedCallRecoveryStore:
         if record_index is None:
             raise RecoveryRecordNotFound(record_id)
         if head["last_record_version"] != record_index["record_version"]:
-            raise RecoveryIntegrityError("recovery record index version does not match authenticated event-chain head")
+            raise RecoveryIntegrityError("recovery record does not match its database index")
         if head["key_id"] != self._protector.key_id or head["key_id"] != anchor["key_id"]:
             raise RecoveryIntegrityError("recovery event-chain-head key identity is unavailable")
         if head["protocol_version"] != 1:
