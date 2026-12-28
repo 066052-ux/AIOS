@@ -276,8 +276,12 @@ class SQLitePreparedCallRecoveryStore:
         return record
 
     def create(self, record: PreparedCallRecoveryRecord) -> None:
-        if not isinstance(record, PreparedCallRecoveryRecord) or record.version != 1:
-            raise ValueError("create requires a version-1 PreparedCallRecoveryRecord")
+        if (
+            not isinstance(record, PreparedCallRecoveryRecord)
+            or record.version != 1
+            or record.state is not PreparedCallState.PREPARED
+        ):
+            raise ValueError("create requires a version-1 PREPARED recovery record")
         raw = _canonical(record).decode("utf-8")
         mac = self._protector.protect(raw.encode("utf-8"))
         event = json.dumps({"state": record.state.value, "reason_code": record.reason_code}, sort_keys=True, separators=(",", ":"))
@@ -337,6 +341,8 @@ class SQLitePreparedCallRecoveryStore:
                     )
                 if new_state not in _ALLOWED.get(current.state, set()):
                     raise RecoveryTransitionError(f"invalid recovery transition: {current.state.value} -> {new_state.value}")
+                if new_state in {PreparedCallState.APPROVED, PreparedCallState.EXECUTION_CLAIMED} and not current.approval_ref:
+                    raise RecoveryTransitionError("approval_ref must be durably bound before approval or execution claim")
                 updated = replace(
                     current, state=new_state, version=current.version + 1, updated_at=now,
                     reason_code=reason_code,
