@@ -1332,6 +1332,7 @@ def test_e4_h006_evaluation_failure_after_terminal_checkpoint_does_not_replay(tm
 def test_e4_prepare_discards_h003_capability_when_tool_spec_binding_fails(tmp_path, monkeypatch):
     case = make_case(tmp_path)
     runtime, _, _, _, _, _, request, _, _, _ = case
+    request = replace(request, run_id=f"{request.run_id}:cleanup-binding")
     original_prepare = runtime.tool_gateway.prepare
     prepared_refs = []
 
@@ -1354,6 +1355,7 @@ def test_e4_prepare_discards_h003_capability_when_tool_spec_binding_fails(tmp_pa
 def test_e4_prepare_discards_h003_capability_when_d3_record_creation_fails(tmp_path, monkeypatch):
     case = make_case(tmp_path)
     runtime, _, _, _, _, _, request, _, _, _ = case
+    request = replace(request, run_id=f"{request.run_id}:cleanup-d3-create")
     original_prepare = runtime.tool_gateway.prepare
     prepared_refs = []
 
