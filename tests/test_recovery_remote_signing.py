@@ -14,6 +14,7 @@ from aios_harness.recovery import (
     RecoveryProtectionError,
     RecoveryVersionConflict,
     SQLitePreparedCallRecoveryStore,
+    StaticPreparedCallRecordKeyResolver,
 )
 
 
@@ -439,3 +440,101 @@ def test_remote_transition_discards_bundle_when_record_changes_during_signing(tm
     finally:
         secondary.close()
         primary.close()
+
+
+class _KeyedSigner:
+    def __init__(self, protectors):
+        self.protectors = protectors
+        self.calls = []
+        self.transaction_states = []
+        self.store_ref = None
+
+    def sign(self, key_id: str, canonical_payload: bytes) -> bytes:
+        assert key_id in self.protectors
+        in_transaction = bool(self.store_ref is not None and self.store_ref._db.in_transaction)
+        self.transaction_states.append(in_transaction)
+        assert not in_transaction
+        self.calls.append((key_id, canonical_payload))
+        return self.protectors[key_id].protect(canonical_payload)
+
+
+class _KeyedLocalResolver:
+    def __init__(self, verifiers):
+        self.verifiers = verifiers
+        self.calls = []
+        self.transaction_states = []
+        self.store_ref = None
+
+    def resolve_local(self, key_id: str):
+        in_transaction = bool(self.store_ref is not None and self.store_ref._db.in_transaction)
+        self.transaction_states.append(in_transaction)
+        assert not in_transaction
+        self.calls.append(key_id)
+        return self.verifiers[key_id]
+
+
+def test_remote_transition_rotates_active_key_while_verifying_historical_keys(tmp_path):
+    database = str(tmp_path / "remote-key-rotation.db")
+    key_a = HMACSHA256RecordProtector(b"A" * 32, key_id="kms:recovery:A")
+    key_b = HMACSHA256RecordProtector(b"B" * 32, key_id="kms:recovery:B")
+    all_keys = {key_a.key_id: key_a, key_b.key_id: key_b}
+
+    signer_a = _KeyedSigner(all_keys)
+    resolver_a = _KeyedLocalResolver({key_a.key_id: key_a})
+    store_a = SQLitePreparedCallRecoveryStore(
+        database, protector=key_a, signer=signer_a, signing_key_id=key_a.key_id,
+        local_verifier_resolver=resolver_a,
+    )
+    signer_a.store_ref = store_a
+    resolver_a.store_ref = store_a
+    record = _record("prepared:remote-key-rotation")
+    store_a.create(record)
+    store_a.close()
+
+    signer_b = _KeyedSigner(all_keys)
+    resolver_b = _KeyedLocalResolver(all_keys)
+    store_b = SQLitePreparedCallRecoveryStore(
+        database,
+        protector=key_b,
+        key_resolver=StaticPreparedCallRecordKeyResolver(all_keys),
+        signer=signer_b,
+        signing_key_id=key_b.key_id,
+        local_verifier_resolver=resolver_b,
+    )
+    signer_b.store_ref = store_b
+    resolver_b.store_ref = store_b
+    try:
+        updated = store_b.transition(
+            record.record_id, expected_version=1,
+            new_state=PreparedCallState.AWAITING_APPROVAL,
+            reason_code="approval_requested", approval_ref="approval:key-rotation",
+        )
+        assert updated.version == 2
+        assert signer_b.transaction_states == [False] * 4
+        assert [key for key, _ in signer_b.calls] == [key_b.key_id] * 4
+        assert set(resolver_b.calls) == {key_a.key_id, key_b.key_id}
+        assert resolver_b.transaction_states == [False, False]
+
+        event_keys = [
+            row["key_id"] for row in store_b._db.execute(
+                "SELECT key_id FROM prepared_call_recovery_events WHERE record_id=? ORDER BY record_version",
+                (record.record_id,),
+            ).fetchall()
+        ]
+        assert event_keys == [key_a.key_id, key_b.key_id]
+        assert store_b._db.execute(
+            "SELECT key_id FROM prepared_call_recovery_legacy_anchors WHERE record_id=?",
+            (record.record_id,),
+        ).fetchone()["key_id"] == key_a.key_id
+        assert store_b._db.execute(
+            "SELECT key_id FROM prepared_call_recovery_event_chain_heads WHERE record_id=?",
+            (record.record_id,),
+        ).fetchone()["key_id"] == key_b.key_id
+        assert store_b._db.execute(
+            "SELECT key_id FROM prepared_call_recovery_event_id_heads WHERE record_id=?",
+            (record.record_id,),
+        ).fetchone()["key_id"] == key_b.key_id
+
+        assert store_b.get(record.record_id) == updated
+    finally:
+        store_b.close()
