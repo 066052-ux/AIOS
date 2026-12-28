@@ -166,16 +166,22 @@ class ApprovalGatedToolRuntime:
         prepared = self.tool_gateway.prepare(tool)
         permission = prepared.permission_request
         if permission.side_effect_class is not step.side_effect_class:
+            self.tool_gateway.discard_prepared(prepared.prepared_call_ref)
             raise ToolRuntimePolicyError("registered ToolSpec side-effect class differs from PlanStep")
         if prepared.permission_decision.effect is not PermissionEffect.REQUIRE_APPROVAL or not prepared.requires_approval:
+            self.tool_gateway.discard_prepared(prepared.prepared_call_ref)
             raise ToolRuntimePolicyError("all side-effecting H010-D2 calls must require explicit approval")
 
         recovery_record = None
         if self.recovery_coordinator is not None:
-            recovery_record = self.recovery_coordinator.create_record(
-                run_id=request.run_id, prepared=prepared,
-                policy_version=self.recovery_policy_version,
-            )
+            try:
+                recovery_record = self.recovery_coordinator.create_record(
+                    run_id=request.run_id, prepared=prepared,
+                    policy_version=self.recovery_policy_version,
+                )
+            except Exception:
+                self.tool_gateway.discard_prepared(prepared.prepared_call_ref)
+                raise
         try:
             approval = self.approval_service.create_request(
                 permission, prepared.permission_decision, requested_by=task.actor_ref,
