@@ -12,7 +12,7 @@ from threading import RLock
 from typing import Any
 
 from .approval import ApprovalRecord, ApprovalService, ApprovalStatus
-from .contracts import Plan, SideEffectClass, TaskEnvelope, ToolOutcome
+from .contracts import Plan, SideEffectClass, TaskClass, TaskEnvelope, ToolOutcome
 from .evaluator import (
     DeterministicEvaluator, EvaluationInput, EvaluationProfile, EvaluationReport,
     RecoveryPlan, RecoveryPlanner, ToolExecutionObservation,
@@ -123,14 +123,17 @@ class ApprovalGatedToolRuntime:
         task, plan, tool = request.task, request.plan, request.tool_request
         if plan.task_id != task.task_id:
             raise ToolRuntimeIdentityError("plan task_id does not match task")
+        if task.task_class is not TaskClass.EXECUTION:
+            raise ToolRuntimePolicyError("H010-D2 tool orchestration requires an EXECUTION task")
         steps = tuple(step for step in plan.steps if step.step_id == request.step_id)
         if len(plan.steps) != 1 or len(steps) != 1:
             raise ToolRuntimePolicyError("H010-D2 currently supports exactly one tool step")
         step = steps[0]
         if step.side_effect_class is SideEffectClass.NONE:
             raise ToolRuntimePolicyError("H010-D2 is limited to approval-gated side-effecting steps")
-        if step.required_capability != (tool.tool_name, tool.action):
-            raise ToolRuntimePolicyError("PlanStep capability must exactly match tool and action")
+        capability = (tool.tool_name, tool.action)
+        if step.required_capability != capability or capability not in plan.required_capabilities:
+            raise ToolRuntimePolicyError("PlanStep and Plan required capabilities must match tool and action")
         if (tool.task_id, tool.plan_id, tool.plan_version, tool.step_id,
             tool.actor_ref, tool.scope) != (
             task.task_id, plan.plan_id, plan.version, step.step_id, task.actor_ref, task.scope
