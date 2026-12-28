@@ -1,5 +1,7 @@
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import datetime, timezone
+import sqlite3
 
 import pytest
 
@@ -115,3 +117,65 @@ def test_invalid_event_pagination_is_rejected(tmp_path):
     with pytest.raises(ValueError):
         store.list_events("missing", after_event_id=-1)
     store.close()
+
+
+def test_checkpoint_event_table_rejects_update_and_delete(tmp_path):
+    db = str(tmp_path / "append-only.sqlite3")
+    store = SQLiteCheckpointStore(db)
+    make_result(store)
+    with pytest.raises(sqlite3.IntegrityError, match="append-only"):
+        store._connection.execute(
+            "UPDATE harness_checkpoint_events SET event_type = 'tampered' WHERE run_id = 'durable'"
+        )
+    store._connection.rollback()
+    with pytest.raises(sqlite3.IntegrityError, match="append-only"):
+        store._connection.execute(
+            "DELETE FROM harness_checkpoint_events WHERE run_id = 'durable'"
+        )
+    store._connection.rollback()
+    assert len(store.list_events("durable")) == 2
+    store.close()
+
+
+def test_checkpoint_version_index_must_match_payload_version(tmp_path):
+    store = SQLiteCheckpointStore(str(tmp_path / "version-index.sqlite3"))
+    make_result(store)
+    store._connection.execute(
+        "UPDATE harness_checkpoints SET checkpoint_version = checkpoint_version + 1 WHERE run_id = 'durable'"
+    )
+    with pytest.raises(PersistenceError, match="version"):
+        store.load("durable")
+    store.close()
+
+
+def test_concurrent_checkpoint_writers_use_database_compare_and_set(tmp_path):
+    db = str(tmp_path / "concurrent.sqlite3")
+    store_a = SQLiteCheckpointStore(db)
+    store_b = SQLiteCheckpointStore(db)
+    result = make_result(store_a)
+    next_checkpoint = replace(
+        result.checkpoint,
+        checkpoint_version=result.checkpoint.checkpoint_version + 1,
+    )
+
+    def save(store):
+        try:
+            store.save(next_checkpoint, expected_version=result.checkpoint.checkpoint_version)
+            return "saved"
+        except CheckpointConflict:
+            return "conflict"
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        outcomes = list(pool.map(save, (store_a, store_b)))
+    assert sorted(outcomes) == ["conflict", "saved"]
+    assert store_a.load("durable").checkpoint_version == 2
+    assert len(store_a.list_events("durable")) == 2
+    store_a.close()
+    store_b.close()
+
+
+def test_timeout_must_be_finite(tmp_path):
+    with pytest.raises(ValueError, match="finite"):
+        SQLiteCheckpointStore(str(tmp_path / "nan.sqlite3"), timeout_seconds=float("nan"))
+    with pytest.raises(ValueError, match="finite"):
+        SQLiteCheckpointStore(str(tmp_path / "inf.sqlite3"), timeout_seconds=float("inf"))
