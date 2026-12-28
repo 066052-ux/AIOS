@@ -384,3 +384,21 @@ Until the dedicated remote migration adapter exists, the supported boundary is:
 5. Verify a read-only record/event audit before enabling writes. The first successful remote transition re-authenticates the record under the active KMS key while preserving the historical creation event and legacy anchor under their original key.
 
 This handoff is an operational sequence, not an automated migration command. It assumes the historical local key is still available and does not make a legacy HMAC key equivalent to a KMS-managed key.
+
+
+### 18.10 Snapshot-bound migration authentication primitive (not yet Store-integrated)
+
+A first reusable migration-authentication primitive now exists in `src/aios_harness/migration.py`.
+
+`prepare_recovery_migration_bundle()` accepts a stable logical database identity, source/target schema versions, a 32-byte digest of the complete migration snapshot, the target key identity, and a set of `(record_id, purpose, canonical_payload)` artifacts. It derives a deterministic migration ID from the database/schema/snapshot identity, then signs each artifact outside SQLite transaction control. Every signed canonical envelope binds:
+
+- logical database identity and deterministic migration ID;
+- source and target schema versions;
+- the complete snapshot digest;
+- record ID, artifact purpose, exact key ID, and the full canonical migration payload.
+
+The immutable bundle rejects duplicate `(record_id, purpose)` pairs and mixed key identities. `verify_prepared_recovery_migration_bundle()` accepts an already-resolved local verifier, checks exact key identity, and verifies every artifact without performing key resolution. The caller is responsible for resolving the verifier before opening the write transaction.
+
+Regression tests cover stable migration identity for the same snapshot, identity changes for a different database or snapshot, artifact verification, immutable output, duplicate/malformed input rejection, wrong-key rejection, and signer failure without a returned partial bundle.
+
+**Critical scope boundary:** this is a preparation/verification contract only. `SQLitePreparedCallRecoveryStore._initialize()` and `_migrate_v2()` through `_migrate_v7()` are not yet integrated with it. No automated remote-KMS schema migration is implemented, and populated pre-v7 databases remain blocked from remote-signing startup. The next implementation stage must add a read-only migration snapshot/fingerprint, derive exact v2–v7 DDL and per-record artifacts, resolve historical verifiers before signing, prepare all remote signatures, then use one `BEGIN IMMEDIATE` transaction to revalidate the full snapshot, verify the prepared artifacts locally, apply all DDL/data changes, and advance `user_version` atomically. The migration must preserve `legacy_unverified` history semantics and must never claim that migration-time authentication proves pre-migration historical truth.
