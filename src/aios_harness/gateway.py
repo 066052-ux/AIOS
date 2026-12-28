@@ -533,6 +533,8 @@ class ToolGateway:
             raise ValueError("request and decision must be typed contracts")
         if not isinstance(recovery_record_id, str) or not recovery_record_id.strip():
             raise ValueError("recovery_record_id must be a non-empty string")
+        if request.approval_ref is not None:
+            raise PermissionDecisionInvalid("approval_ref must be restored from the authenticated recovery record, not caller input")
         authorizer = self._prepared_call_restore_authorizer
         if authorizer is None:
             raise PermissionUnavailable("durable prepared-call restoration is not configured")
