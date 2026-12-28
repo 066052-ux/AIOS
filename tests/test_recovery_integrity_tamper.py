@@ -14,6 +14,7 @@ from aios_harness.recovery import (
     PreparedCallRecoveryRecord,
     PreparedCallState,
     RecoveryIntegrityError,
+    RecoveryProtectionError,
     _audit_event_authenticator,
     _audit_event_digest,
     _canonical,
@@ -79,6 +80,48 @@ def _store(path):
     return SQLitePreparedCallRecoveryStore(
         str(path), protector=HMACSHA256RecordProtector(_KEY),
     )
+
+
+
+def test_recovery_protector_key_id_is_stable_opaque_and_key_specific():
+    first = HMACSHA256RecordProtector(_KEY)
+    same_key = HMACSHA256RecordProtector(bytes(_KEY))
+    rotated = HMACSHA256RecordProtector(b"rotated-integrity-key-material-32!!")
+
+    assert first.key_id == same_key.key_id
+    assert first.key_id.startswith("hmac-sha256:")
+    assert len(first.key_id) == len("hmac-sha256:") + 64
+    assert first.key_id != rotated.key_id
+    assert _KEY.hex() not in first.key_id
+
+
+def test_recovery_protector_accepts_host_key_version_identifier():
+    protector = HMACSHA256RecordProtector(
+        _KEY, key_id="kms:recovery-key:version-7",
+    )
+
+    assert protector.key_id == "kms:recovery-key:version-7"
+
+
+@pytest.mark.parametrize("key_id", ["", "  ", "x" * 129, 7])
+def test_recovery_protector_rejects_invalid_key_id(key_id):
+    with pytest.raises(RecoveryProtectionError, match="key_id"):
+        HMACSHA256RecordProtector(_KEY, key_id=key_id)
+
+
+def test_recovery_store_rejects_protector_without_stable_key_id(tmp_path):
+    class LegacyProtector:
+        def protect(self, canonical_payload):
+            return b"legacy-authenticator"
+
+        def verify(self, canonical_payload, authenticator):
+            return True
+
+    with pytest.raises(RecoveryProtectionError, match="stable key_id"):
+        SQLitePreparedCallRecoveryStore(
+            str(tmp_path / "missing-key-id.db"),
+            protector=LegacyProtector(),
+        )
 
 
 def _hold_uncommitted_recovery_write(db_path, record_id, ready):
