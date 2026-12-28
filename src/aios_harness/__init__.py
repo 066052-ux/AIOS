@@ -1,3 +1,9 @@
+from .gateway import (
+    AdapterFailure, AdapterResult, AdapterTimeout, ApprovalRequired, GatewayError,
+    GatewayResult, PermissionDecision, PermissionDecisionInvalid, PermissionDenied,
+    PermissionEffect, PermissionRequest, PermissionUnavailable, PreparedToolCall,
+    ToolGateway, ToolNotFound, ToolRegistry, ToolRequest, ToolSchemaError, ToolSpec,
+)
 from .model_gateway import (
     FinishReason,
     MessageRole,
@@ -88,6 +94,10 @@ from .runtime import (
 )
 
 __all__ = [
+    "AdapterFailure", "AdapterResult", "AdapterTimeout", "ApprovalRequired", "GatewayError",
+    "GatewayResult", "PermissionDecision", "PermissionDecisionInvalid", "PermissionDenied",
+    "PermissionEffect", "PermissionRequest", "PermissionUnavailable", "PreparedToolCall",
+    "ToolGateway", "ToolNotFound", "ToolRegistry", "ToolRequest", "ToolSchemaError", "ToolSpec",
     "AgentHarnessRuntime", "RunRequest", "RunResult", "RuntimeIdentityError", "RuntimePolicy",
     "RuntimePolicyError", "RuntimePreflight",
     "FinishReason", "MessageRole", "ModelBudgetExceeded", "ModelGateway",
