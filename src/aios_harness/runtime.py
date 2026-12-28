@@ -204,10 +204,10 @@ class AgentHarnessRuntime:
         preflight = self.preflight(request)
         if request.checkpoint is not None:
             raise RuntimePolicyError("checkpoint resume is not enabled in H010-C")
-        if self.context_gateway is None or self.model_gateway is None:
-            raise RuntimePolicyError("runtime execution requires injected context and model gateways")
         if len(request.plan.steps) != 1:
             raise RuntimePolicyError("H010-C currently requires exactly one model-backed plan step")
+        if self.context_gateway is None or self.model_gateway is None:
+            raise RuntimePolicyError("runtime execution requires injected context and model gateways")
         if request.context_request is None or request.model_request is None:
             raise RuntimePolicyError("H010-C requires both a scoped KEE request and a model request")
         step = request.plan.steps[0]
