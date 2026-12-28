@@ -15,12 +15,12 @@ This implementation slice adds the durable record primitive only. It does not co
 ## Security and lifecycle properties
 
 1. Creation accepts only version-1 PREPARED records. Callers cannot create an APPROVED or EXECUTION_CLAIMED record to bypass the lifecycle.
-2. APPROVED and EXECUTION_CLAIMED transitions require an already persisted approval reference.
-3. All state transitions are checked against the explicit state graph; terminal states cannot be reopened.
-4. The record stores an argument SHA-256 digest, not raw arguments, credentials, access tokens, or adapter objects.
-5. Each record payload is authenticated before it is decoded or returned. A wrong key or modified payload fails closed.
-6. A transition and its audit event are committed in one SQLite transaction. Expected-version conflicts reject stale updates.
-7. SQLite audit events have update/delete-blocking triggers. This is local database tamper resistance, not an externally witnessed or immutable audit system.
+2. The original `REQUIRE_APPROVAL` decision is preserved, and its request digest is recomputed against the persisted task/plan/step/actor/scope/tool/resource/argument binding during record construction.\n3. APPROVED and EXECUTION_CLAIMED transitions require an already persisted approval reference.
+4. All state transitions are checked against the explicit state graph; terminal states cannot be reopened.
+5. The record stores an argument SHA-256 digest, not raw arguments, credentials, access tokens, or adapter objects.
+6. Each record payload is authenticated before it is decoded or returned. A wrong key or modified payload fails closed.
+7. A transition and its audit event are committed in one SQLite transaction. Expected-version conflicts reject stale updates.
+8. SQLite audit events have update/delete-blocking triggers. This is local database tamper resistance, not an externally witnessed or immutable audit system.
 
 ## Explicit limitations
 
@@ -34,3 +34,8 @@ This implementation slice adds the durable record primitive only. It does not co
 ## Tests
 
 The new focused suite covers key requirements, explicit protector enforcement, create/read/transition, stale versions, illegal transitions, claim-before-terminal lifecycle, UNKNOWN reconciliation, record tampering, wrong-key rejection, absence of raw argument fields, append-only event history, and terminal-state closure.
+
+
+## D3-C prerequisite discovered
+
+The recovery record now persists the complete non-secret permission-decision fields needed to reconstruct the original H003 `PermissionDecision` without re-running the permission evaluator and silently changing its decision reference. D3-C will add the H003 capability restore/discard boundary; D3-D will only use it after loading and authenticating this record.
