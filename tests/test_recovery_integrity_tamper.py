@@ -2235,6 +2235,13 @@ def _prepare_v1_to_v2_fixture(connection, protector, database_id):
 
 def test_atomic_v1_to_v2_migration_adds_legacy_unverified_metadata(tmp_path):
     connection = _schema_v1_migration_fixture(tmp_path / "atomic-v1-v2.db")
+    connection.execute(
+        "INSERT INTO prepared_call_recovery_events "
+        "(event_id, record_id, record_version, event_type, payload_json, created_at) "
+        "VALUES (7, 'legacy-record', 1, 'record.created', '{}', "
+        "'2026-12-28T00:00:00+00:00')"
+    )
+    connection.commit()
     protector = HMACSHA256RecordProtector(_KEY)
     try:
         prepared = _prepare_v1_to_v2_fixture(
@@ -2251,6 +2258,12 @@ def test_atomic_v1_to_v2_migration_adds_legacy_unverified_metadata(tmp_path):
             "previous_digest", "event_digest", "authenticator",
         }.issubset(columns)
         assert connection.execute("PRAGMA user_version").fetchone()[0] == 2
+        legacy = connection.execute(
+            "SELECT integrity_status, protocol_version, key_id, previous_digest, "
+            "event_digest, authenticator FROM prepared_call_recovery_events "
+            "WHERE event_id = 7"
+        ).fetchone()
+        assert tuple(legacy) == ("legacy_unverified", None, None, None, None, None)
         assert not connection.in_transaction
     finally:
         connection.close()
