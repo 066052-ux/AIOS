@@ -495,3 +495,8 @@ Required acceptance gates before enabling execution: (1) transaction-neutral mig
 #### 18.20 Current-version snapshot attestation
 
 Complete inventory bundles also support `target_schema_version == source_schema_version` as a zero-step snapshot-attestation plan. This is not a schema migration and performs no DDL; it allows a current v7 database to receive a complete, signed inventory without inventing a v8 target. Forward migrations still require every adjacent step and remain limited to the defined v1–v7 transition contracts.
+
+
+#### 18.21 No-op attestation is restricted to snapshot-derived bundles
+
+The generic `prepare_recovery_migration_bundle()` API continues to require a strictly forward schema transition. Equal source/target versions are accepted only through `prepare_recovery_migration_bundle_from_snapshot()` (and therefore the complete snapshot-derived wrapper), where the signed plan is a zero-step attestation of the exact captured database state. This prevents callers of the generic arbitrary-payload API from labeling a same-version artifact collection as a migration.
