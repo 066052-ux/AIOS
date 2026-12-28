@@ -11,6 +11,7 @@ from enum import Enum
 import hashlib
 import hmac
 import json
+from math import isfinite
 import sqlite3
 from pathlib import Path
 from threading import RLock
@@ -209,8 +210,13 @@ class SQLitePreparedCallRecoveryStore:
             raise ValueError("database must be a non-empty path")
         if protector is None or not callable(getattr(protector, "protect", None)) or not callable(getattr(protector, "verify", None)):
             raise RecoveryProtectionError("a host-provided record protector is required")
-        if isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, (int, float)) or timeout_seconds <= 0:
-            raise ValueError("timeout_seconds must be positive")
+        if (
+            isinstance(timeout_seconds, bool)
+            or not isinstance(timeout_seconds, (int, float))
+            or not isfinite(timeout_seconds)
+            or timeout_seconds <= 0
+        ):
+            raise ValueError("timeout_seconds must be finite and positive")
         self.database = database
         self._protector = protector
         self._lock = RLock()
@@ -284,6 +290,8 @@ class SQLitePreparedCallRecoveryStore:
             raise ValueError("create requires a version-1 PREPARED recovery record")
         raw = _canonical(record).decode("utf-8")
         mac = self._protector.protect(raw.encode("utf-8"))
+        if not isinstance(mac, bytes) or not mac:
+            raise RecoveryProtectionError("record protector must return non-empty bytes")
         event = json.dumps({"state": record.state.value, "reason_code": record.reason_code}, sort_keys=True, separators=(",", ":"))
         with self._lock:
             try:
@@ -351,6 +359,8 @@ class SQLitePreparedCallRecoveryStore:
                 )
                 raw = _canonical(updated).decode("utf-8")
                 mac = self._protector.protect(raw.encode("utf-8"))
+                if not isinstance(mac, bytes) or not mac:
+                    raise RecoveryProtectionError("record protector must return non-empty bytes")
                 event = json.dumps({
                     "from_state": current.state.value, "to_state": new_state.value,
                     "reason_code": reason_code, "approval_ref": updated.approval_ref,
