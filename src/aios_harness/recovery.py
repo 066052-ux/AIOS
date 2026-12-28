@@ -323,6 +323,87 @@ def _verify_audit_event_authenticator(
         return False
 
 
+_LEGACY_PREFIX_DOMAIN = b"AIOS-H010-D3-LEGACY-PREFIX-v1\0"
+_LEGACY_ANCHOR_DOMAIN = b"AIOS-H010-D3-LEGACY-ANCHOR-AUTH-v1\0"
+
+
+def _legacy_prefix_digest(events: list[dict[str, Any]]) -> str:
+    """Digest the ordered legacy event prefix without asserting its prior authenticity."""
+    normalized = []
+    previous_event_id = 0
+    previous_version = 0
+    for event in events:
+        event_id = event.get("event_id")
+        record_version = event.get("record_version")
+        if (
+            isinstance(event_id, bool) or not isinstance(event_id, int)
+            or event_id <= previous_event_id
+            or isinstance(record_version, bool) or not isinstance(record_version, int)
+            or record_version != previous_version + 1
+        ):
+            raise RecoveryIntegrityError("legacy recovery event history is not strictly ordered")
+        _required(event.get("record_id"), "record_id")
+        _required(event.get("event_type"), "event_type")
+        _aware_iso(event.get("created_at"), "created_at")
+        payload_json = event.get("payload_json")
+        if not isinstance(payload_json, str):
+            raise RecoveryIntegrityError("legacy recovery event payload is malformed")
+        try:
+            payload = json.loads(payload_json)
+        except json.JSONDecodeError as exc:
+            raise RecoveryIntegrityError("legacy recovery event JSON is malformed") from exc
+        if not isinstance(payload, dict):
+            raise RecoveryIntegrityError("legacy recovery event payload must be an object")
+        normalized.append({
+            "created_at": event["created_at"],
+            "event_id": event_id,
+            "event_type": event["event_type"],
+            "payload_json": payload_json,
+            "record_id": event["record_id"],
+            "record_version": record_version,
+        })
+        previous_event_id = event_id
+        previous_version = record_version
+    try:
+        canonical = json.dumps(
+            normalized, ensure_ascii=False, sort_keys=True,
+            separators=(",", ":"), allow_nan=False,
+        ).encode("utf-8")
+    except (TypeError, ValueError) as exc:
+        raise RecoveryIntegrityError("legacy recovery event history is not canonicalizable") from exc
+    return hashlib.sha256(_LEGACY_PREFIX_DOMAIN + canonical).hexdigest()
+
+
+def _legacy_anchor_payload(
+    *, record_id: str, prefix_last_event_id: int, prefix_record_version: int,
+    prefix_digest: str, key_id: str, anchored_at: str, protocol_version: int = 1,
+) -> bytes:
+    _required(record_id, "record_id")
+    _required(key_id, "key_id")
+    _aware_iso(anchored_at, "anchored_at")
+    if (
+        isinstance(prefix_last_event_id, bool) or not isinstance(prefix_last_event_id, int)
+        or prefix_last_event_id < 1
+        or isinstance(prefix_record_version, bool) or not isinstance(prefix_record_version, int)
+        or prefix_record_version < 1
+        or not isinstance(prefix_digest, str) or len(prefix_digest) != 64
+    ):
+        raise ValueError("legacy anchor prefix metadata is invalid")
+    envelope = {
+        "anchored_at": anchored_at,
+        "key_id": key_id,
+        "prefix_digest": prefix_digest,
+        "prefix_last_event_id": prefix_last_event_id,
+        "prefix_record_version": prefix_record_version,
+        "protocol_version": protocol_version,
+        "record_id": record_id,
+    }
+    return _LEGACY_ANCHOR_DOMAIN + json.dumps(
+        envelope, ensure_ascii=False, sort_keys=True,
+        separators=(",", ":"), allow_nan=False,
+    ).encode("utf-8")
+
+
 def _canonical(record: PreparedCallRecoveryRecord) -> bytes:
     data = asdict(record)
     data["state"] = record.state.value
@@ -347,7 +428,7 @@ class SQLitePreparedCallRecoveryStore:
     transition and its audit event are committed in one local transaction.
     """
 
-    SCHEMA_VERSION = 2
+    SCHEMA_VERSION = 3
 
     def __init__(
         self, database: str, *, protector: PreparedCallRecordProtector,
@@ -429,6 +510,9 @@ class SQLitePreparedCallRecoveryStore:
         if version < 2:
             self._migrate_v2()
         self._validate_schema_v2()
+        if version < 3:
+            self._migrate_v3()
+        self._validate_schema_v3()
 
     def _migrate_v2(self) -> None:
         """Add explicit audit-event integrity metadata without trusting legacy rows."""
@@ -481,6 +565,150 @@ class SQLitePreparedCallRecoveryStore:
         if version != self.SCHEMA_VERSION:
             raise RecoveryIntegrityError("recovery audit-event schema version is inconsistent")
 
+
+    def _migrate_v3(self) -> None:
+        """Authenticate a deterministic baseline for each structurally valid legacy prefix."""
+        try:
+            self._db.execute("BEGIN IMMEDIATE")
+            self._db.execute("""
+                CREATE TABLE IF NOT EXISTS prepared_call_recovery_legacy_anchors (
+                    record_id TEXT PRIMARY KEY,
+                    prefix_last_event_id INTEGER NOT NULL CHECK(prefix_last_event_id > 0),
+                    prefix_record_version INTEGER NOT NULL CHECK(prefix_record_version > 0),
+                    prefix_digest TEXT NOT NULL,
+                    key_id TEXT NOT NULL,
+                    protocol_version INTEGER NOT NULL CHECK(protocol_version = 1),
+                    anchored_at TEXT NOT NULL,
+                    authenticator BLOB NOT NULL,
+                    FOREIGN KEY(record_id) REFERENCES prepared_call_recovery(record_id) ON DELETE RESTRICT
+                )
+            """)
+            orphan = self._db.execute(
+                "SELECT e.record_id FROM prepared_call_recovery_events e "
+                "LEFT JOIN prepared_call_recovery r ON r.record_id = e.record_id "
+                "WHERE r.record_id IS NULL LIMIT 1"
+            ).fetchone()
+            if orphan is not None:
+                raise RecoveryIntegrityError("legacy recovery events have no parent record")
+            records = self._db.execute(
+                "SELECT * FROM prepared_call_recovery ORDER BY record_id"
+            ).fetchall()
+            key_id = self._protector.key_id
+            for row in records:
+                record = self._load_row(row)
+                events = self._db.execute(
+                    "SELECT event_id, record_id, record_version, event_type, payload_json, created_at "
+                    "FROM prepared_call_recovery_events WHERE record_id = ? ORDER BY event_id",
+                    (record.record_id,),
+                ).fetchall()
+                if len(events) != record.version:
+                    raise RecoveryIntegrityError(
+                        "legacy recovery event count does not match the authenticated record version"
+                    )
+                event_data = [dict(event) for event in events]
+                if any(event["record_id"] != record.record_id for event in event_data):
+                    raise RecoveryIntegrityError("legacy recovery event record binding is inconsistent")
+                prefix_digest = _legacy_prefix_digest(event_data)
+                if [event["record_version"] for event in event_data] != list(range(1, record.version + 1)):
+                    raise RecoveryIntegrityError(
+                        "legacy recovery event versions do not match the authenticated record version"
+                    )
+                last_event_id = event_data[-1]["event_id"]
+                anchored_at = datetime.now(timezone.utc).isoformat()
+                payload = _legacy_anchor_payload(
+                    record_id=record.record_id,
+                    prefix_last_event_id=last_event_id,
+                    prefix_record_version=record.version,
+                    prefix_digest=prefix_digest,
+                    key_id=key_id,
+                    anchored_at=anchored_at,
+                )
+                authenticator = self._protector.protect(payload)
+                if not isinstance(authenticator, bytes) or not authenticator:
+                    raise RecoveryProtectionError("legacy anchor protector must return non-empty bytes")
+                existing = self._db.execute(
+                    "SELECT 1 FROM prepared_call_recovery_legacy_anchors WHERE record_id = ?",
+                    (record.record_id,),
+                ).fetchone()
+                if existing is not None:
+                    raise RecoveryIntegrityError("legacy recovery anchor already exists before schema migration")
+                self._db.execute(
+                    "INSERT INTO prepared_call_recovery_legacy_anchors "
+                    "(record_id, prefix_last_event_id, prefix_record_version, prefix_digest, "
+                    "key_id, protocol_version, anchored_at, authenticator) "
+                    "VALUES (?, ?, ?, ?, ?, 1, ?, ?)",
+                    (
+                        record.record_id, last_event_id, record.version, prefix_digest,
+                        key_id, anchored_at, authenticator,
+                    ),
+                )
+            self._db.execute("PRAGMA user_version = 3")
+            self._db.execute("COMMIT")
+        except Exception:
+            if self._db.in_transaction:
+                self._db.execute("ROLLBACK")
+            raise
+
+    def _validate_schema_v3(self) -> None:
+        columns = {
+            row["name"]
+            for row in self._db.execute(
+                "PRAGMA table_info(prepared_call_recovery_legacy_anchors)"
+            ).fetchall()
+        }
+        required = {
+            "record_id", "prefix_last_event_id", "prefix_record_version",
+            "prefix_digest", "key_id", "protocol_version", "anchored_at",
+            "authenticator",
+        }
+        if not required.issubset(columns):
+            raise RecoveryIntegrityError("recovery legacy-anchor schema is incomplete")
+        version = self._db.execute("PRAGMA user_version").fetchone()[0]
+        if version != self.SCHEMA_VERSION:
+            raise RecoveryIntegrityError("recovery legacy-anchor schema version is inconsistent")
+
+    def _insert_legacy_anchor(self, record_id: str) -> None:
+        """Anchor the current event prefix; this is not retroactive event authentication."""
+        events = self._db.execute(
+            "SELECT event_id, record_id, record_version, event_type, payload_json, created_at "
+            "FROM prepared_call_recovery_events WHERE record_id = ? ORDER BY event_id",
+            (record_id,),
+        ).fetchall()
+        record_row = self._db.execute(
+            "SELECT * FROM prepared_call_recovery WHERE record_id = ?", (record_id,)
+        ).fetchone()
+        if record_row is None:
+            raise RecoveryIntegrityError("cannot anchor events without a recovery record")
+        record = self._load_row(record_row)
+        event_data = [dict(event) for event in events]
+        if len(event_data) != record.version:
+            raise RecoveryIntegrityError("recovery event count does not match record version")
+        prefix_digest = _legacy_prefix_digest(event_data)
+        if [event["record_version"] for event in event_data] != list(range(1, record.version + 1)):
+            raise RecoveryIntegrityError("recovery event versions do not match record version")
+        anchored_at = datetime.now(timezone.utc).isoformat()
+        payload = _legacy_anchor_payload(
+            record_id=record_id,
+            prefix_last_event_id=event_data[-1]["event_id"],
+            prefix_record_version=record.version,
+            prefix_digest=prefix_digest,
+            key_id=self._protector.key_id,
+            anchored_at=anchored_at,
+        )
+        authenticator = self._protector.protect(payload)
+        if not isinstance(authenticator, bytes) or not authenticator:
+            raise RecoveryProtectionError("legacy anchor protector must return non-empty bytes")
+        self._db.execute(
+            "INSERT INTO prepared_call_recovery_legacy_anchors "
+            "(record_id, prefix_last_event_id, prefix_record_version, prefix_digest, "
+            "key_id, protocol_version, anchored_at, authenticator) "
+            "VALUES (?, ?, ?, ?, ?, 1, ?, ?)",
+            (
+                record_id, event_data[-1]["event_id"], record.version, prefix_digest,
+                self._protector.key_id, anchored_at, authenticator,
+            ),
+        )
+
     def _load_row(self, row: sqlite3.Row) -> PreparedCallRecoveryRecord:
         raw = row["payload_json"]
         payload = raw.encode("utf-8")
@@ -514,6 +742,7 @@ class SQLitePreparedCallRecoveryStore:
                     "INSERT INTO prepared_call_recovery_events(record_id, record_version, event_type, payload_json, created_at) VALUES (?, ?, ?, ?, ?)",
                     (record.record_id, record.version, "record.created", event, record.updated_at),
                 )
+                self._insert_legacy_anchor(record.record_id)
                 self._db.execute("COMMIT")
             except sqlite3.IntegrityError as exc:
                 if self._db.in_transaction:
@@ -523,6 +752,10 @@ class SQLitePreparedCallRecoveryStore:
                 if self._db.in_transaction:
                     self._db.execute("ROLLBACK")
                 raise RecoveryStoreError("unable to create recovery record") from exc
+            except Exception:
+                if self._db.in_transaction:
+                    self._db.execute("ROLLBACK")
+                raise
 
     def get(self, record_id: str) -> PreparedCallRecoveryRecord:
         _required(record_id, "record_id")
