@@ -567,6 +567,7 @@ def test_reconciled_record_is_never_reopened_or_executed(tmp_path):
         pending.recovery_record_id, expected_version=3,
         new_state=PreparedCallState.EXECUTION_CLAIMED, reason_code="claimed",
     )
+    _consume_approval_for_case(case)
     recovery.transition(
         pending.recovery_record_id, expected_version=4,
         new_state=PreparedCallState.UNKNOWN, reason_code="interrupted",
@@ -578,8 +579,8 @@ def test_reconciled_record_is_never_reopened_or_executed(tmp_path):
 
     result = reconcile(case)
 
-    assert result.classification is RestartRecoveryClass.CONFLICT
-    assert result.reason_code == "unlisted_state_combination_fail_closed"
+    assert result.classification is RestartRecoveryClass.RECONCILED
+    assert result.reason_code == "reconciled_record_is_terminal_checkpoint_outcome_not_persisted"
     assert recovery.get(pending.recovery_record_id).state is PreparedCallState.RECONCILED
     assert adapter.calls == []
 
