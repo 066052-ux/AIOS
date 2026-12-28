@@ -580,3 +580,9 @@ A test confirms deterministic ordering, unique identities, complete artifact car
 Fault-injection coverage includes successful seeding from historical event IDs, a concurrent source change rejected before DDL, and an exception after DDL proving that allocator creation and schema-version advancement both roll back.
 
 This is intentionally the first supported coordinator slice, not a claim that v1→v7 is now one atomic transaction. Coordinating v1→v6 still requires deriving and preparing the concrete v3 legacy-anchor, v4 chain-head, v5 key-identity, and v6 event-identity inputs from one consistent source snapshot, then applying all adjacent primitives under one final transaction. Existing per-version migration wrappers remain separate transactions until that unified path is implemented and tested.
+
+#### 18.30 v6→v7 negative-path coverage and validation boundary
+
+Additional coordinator tests cover an empty event history (allocator seed zero) and a rejecting local verifier. The latter confirms that failed manifest verification leaves `user_version` at 6, creates no allocator table, and closes the transaction by rollback.
+
+Validation boundary: the coordinator authenticates the complete logical snapshot and migration plan and validates event-ID shape/uniqueness for allocator seeding. It does not, by itself, replace the full historical v6 semantic verification performed by the store's `_prepare_v7_allocator` path (record authenticators, legacy anchors, event-chain heads, and event-ID heads using their historical key resolvers). Do not treat this coordinator as a production migration entry point until that semantic validation is brought into the prepared workflow using pre-resolved local verifiers, without remote operations inside the write transaction.
