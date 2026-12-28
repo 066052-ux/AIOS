@@ -177,7 +177,7 @@ def _canonical_migration_manifest(
         "source_schema_version": source_schema_version,
         "target_schema_version": target_schema_version,
     }
-    return b"AIOS-H010-D3-MIGRATION-MANIFEST-v1\\\\0" + json.dumps(
+    return b"AIOS-H010-D3-MIGRATION-MANIFEST-v1\\0" + json.dumps(
         envelope, ensure_ascii=False, sort_keys=True,
         separators=(",", ":"), allow_nan=False,
     ).encode("utf-8")
