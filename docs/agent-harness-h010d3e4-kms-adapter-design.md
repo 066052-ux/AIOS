@@ -550,3 +550,12 @@ The remaining per-version DDL/data apply operations are now extracted from their
 Together with the existing v1→v2 primitive, all adjacent schema-version apply operations now have transaction-neutral entry points. Their contract is that they do not begin, commit, or roll back SQLite transactions; the caller owns the transaction. Tests explicitly start a caller-owned transaction, invoke each primitive, verify the uncommitted schema/data state, then roll back and assert both DDL and `user_version` are reverted.
 
 This is an important prerequisite, not the unified migration coordinator. The existing `_migrate_v2()`…`_migrate_v7()` wrappers still own separate transactions and perform per-version source checks. Next work is to define one coordinator preparation artifact set spanning the full requested version range, validate all historical data and prepare every signature outside the write transaction, then call these primitives under one coordinator-owned `BEGIN IMMEDIATE` after a full-source snapshot CAS. Do not invoke the existing transaction-owning wrappers from that coordinator.
+
+#### 18.27 Unified preparation contract
+
+The migration module now exposes one immutable preparation object and two orchestration functions:
+- `prepare_recovery_migration(snapshot, target_schema_version, key_id, signer)` builds the canonical adjacent-version plan and signs the complete snapshot-derived inventory, including the plan artifact.
+- `PreparedRecoveryMigration` binds the exact snapshot, plan, and signed bundle. Construction rejects mismatched database identity, source version, digest, migration ID, or target version.
+- `verify_prepared_recovery_migration(prepared, local_verifier)` rebuilds the canonical plan and verifies the complete signed inventory against the captured snapshot.
+
+This API is deliberately preparation/verification only: it has no SQLite connection and cannot apply DDL or commit state. Remote signing is therefore structurally outside SQLite transaction control. The next coordinator layer must still acquire `BEGIN IMMEDIATE`, compare the current full snapshot to the prepared snapshot, perform local verification, and apply every adjacent-version primitive in that same transaction. Atomic migration execution remains unimplemented until those steps and injected-failure rollback tests exist.
