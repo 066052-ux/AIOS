@@ -12,12 +12,16 @@ checkpoint event in the same database transaction.
 - `BEGIN IMMEDIATE` plus expected-version comparison provides transactional
   compare-and-set for checkpoint versions across concurrent writers.
 - Checkpoint payload and its append-only event commit atomically.
+- Database triggers reject UPDATE/DELETE against checkpoint audit events.
+- Concurrent writers use SQLite write transactions and expected-version compare-and-set; exactly one writer can advance a given version.
 - Payloads are canonical JSON with a SHA-256 integrity check.
 - Deserialization reconstructs only explicitly declared H001/H002 dataclasses
   and enums. It never uses pickle or imports types named by stored data.
 - Unsupported/non-JSON step outputs fail closed before any database write.
 - Schema version is tracked with SQLite `user_version`; newer schemas are
   rejected rather than silently downgraded.
+- Database checkpoint-version index must match the version embedded in the
+  canonical payload; mismatches fail closed.
 - WAL and FULL synchronous mode are enabled for file-backed databases.
 
 ## Usage
@@ -43,6 +47,8 @@ with SQLiteCheckpointStore("var/aios-harness.sqlite3") as store:
 - Durable checkpointing does not make external side effects exactly-once.
   H003/H006 reconciliation rules remain authoritative: UNKNOWN/PARTIAL
   side-effect outcomes must not be blindly replayed.
+- SQLite persistence is local durability, not multi-host distributed
+  coordination or exactly-once external execution.
 - Use one store instance per process. SQLite coordinates writers across
   processes; application-level orchestration and recovery ownership are not
   provided by this adapter.
