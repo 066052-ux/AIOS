@@ -441,3 +441,24 @@ def test_interrupted_claim_without_h004_record_becomes_unknown(tmp_path):
     assert result.classification is RestartRecoveryClass.UNKNOWN_RECONCILE
     assert recovery.get(pending.recovery_record_id).state is PreparedCallState.UNKNOWN
     assert adapter.calls == []
+
+
+
+def test_reconciler_reads_checkpoint_after_store_reopen(tmp_path):
+    case = make_case(tmp_path)
+    _, approval, adapter, policy, recovery, _, request, pending, record, _ = case
+    reopened_checkpoints = SQLiteCheckpointStore(str(tmp_path / "checkpoints.db"))
+    restarted_reconciler = RestartRecoveryReconciler(
+        recovery_store=recovery, approval_service=approval,
+        checkpoint_store=reopened_checkpoints,
+    )
+
+    result = restarted_reconciler.reconcile(
+        pending.recovery_record_id, request.tool_request,
+        tool_spec_digest=record.tool_spec_digest, policy_version="policy:e2:v1",
+    )
+
+    assert result.classification is RestartRecoveryClass.WAITING
+    assert result.checkpoint_state is RunState.AWAITING_APPROVAL
+    assert adapter.calls == []
+    assert policy.calls == 1
