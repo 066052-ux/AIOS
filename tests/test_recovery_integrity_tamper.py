@@ -432,11 +432,6 @@ def test_recovery_transition_rejects_tampered_authenticator_without_writes(tmp_p
 
 
 
-@pytest.mark.parametrize(
-    ("column", "tampered_value"),
-    [("record_version", 2), ("state", "aborted")],
-)
-
 @pytest.mark.parametrize("operation", ["get", "list_events", "transition"])
 def test_recovery_access_rejects_legacy_prefix_tampering(tmp_path, operation):
     db_path = tmp_path / "legacy-prefix-tamper.db"
@@ -469,6 +464,11 @@ def test_recovery_access_rejects_legacy_prefix_tampering(tmp_path, operation):
         reopened.close()
 
 
+
+@pytest.mark.parametrize(
+    ("column", "tampered_value"),
+    [("record_version", 2), ("state", "aborted")],
+)
 
 def test_recovery_get_rejects_database_index_tampering(tmp_path, column, tampered_value):
     db_path = tmp_path / "recovery.db"
