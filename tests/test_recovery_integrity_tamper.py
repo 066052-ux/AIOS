@@ -191,3 +191,30 @@ def test_recovery_transition_rejects_tampered_authenticator_without_writes(tmp_p
         assert reopened.list_events(record.record_id) == events_before
     finally:
         reopened.close()
+
+
+
+@pytest.mark.parametrize(
+    ("column", "tampered_value"),
+    [("record_version", 2), ("state", "aborted")],
+)
+def test_recovery_get_rejects_database_index_tampering(tmp_path, column, tampered_value):
+    db_path = tmp_path / "recovery.db"
+    store = _store(db_path)
+    record = _record()
+    store.create(record)
+    store.close()
+
+    # Column names are selected only from this fixed test parameter set.
+    with sqlite3.connect(db_path) as raw:
+        raw.execute(
+            f"UPDATE prepared_call_recovery SET {column} = ? WHERE record_id = ?",
+            (tampered_value, record.record_id),
+        )
+
+    reopened = _store(db_path)
+    try:
+        with pytest.raises(RecoveryIntegrityError, match="does not match its database index"):
+            reopened.get(record.record_id)
+    finally:
+        reopened.close()
