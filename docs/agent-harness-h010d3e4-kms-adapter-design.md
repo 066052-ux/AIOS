@@ -285,3 +285,9 @@ Tests cover exact-key resolution, missing-key failure, and registry identity mis
 The local verifier registry now copies the caller-provided mapping and stores the copy behind a read-only mapping proxy. Subsequent mutation of the caller's original dictionary cannot add, replace, or redirect a verifier after construction; direct mutation through the registry's internal mapping is rejected. This prevents a mutable key registry from changing verifier identity between preflight and local verification.
 
 Regression coverage verifies source-map mutation isolation, exact-key lookup after construction, and read-only registry storage. This still does not integrate the new resolver into the SQLite store.
+
+### 18.3 Freeze the legacy recovery key resolver registry
+
+The store's existing `StaticPreparedCallRecordKeyResolver` now also copies the supplied verifier mapping and exposes the copy through a read-only mapping proxy. This closes the same registry-mutation window on the legacy `key_resolver` path used by the current SQLite store. Caller mutation after construction cannot replace a verifier or add a historical key; exact-key lookup continues to fail closed. A regression test covers both detached-copy behavior and rejected direct mutation.
+
+This is a registry integrity hardening only. It does not make the current resolver remote-safe: the store still calls `resolve()` from verification paths that may execute while a SQLite transaction is open. Full Gate 1 remains blocked on moving all signing and verification preparation out of transaction control paths and using a strictly local verifier during commit.
