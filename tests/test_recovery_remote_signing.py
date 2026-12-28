@@ -432,10 +432,10 @@ def test_remote_transition_discards_bundle_when_record_changes_during_signing(tm
                 "SELECT event_id FROM prepared_call_recovery_events WHERE record_id=? ORDER BY event_id",
                 (record.record_id,),
             ).fetchall()
-        ] == [1, 2]
+        ] == [1, 3]
         assert primary._db.execute(
             "SELECT high_water FROM prepared_call_recovery_event_id_allocator WHERE singleton=1"
-        ).fetchone()[0] == 2
+        ).fetchone()[0] == 3
     finally:
         secondary.close()
         primary.close()
