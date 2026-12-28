@@ -3013,3 +3013,72 @@ def prepare_full_recovery_migration_sequence(
         )
     finally:
         shadow.close()
+
+def migrate_recovery_database(
+    connection: sqlite3.Connection,
+    *,
+    database_id: str,
+    signing_key_id: str,
+    signer: RemotePreparedCallSigner,
+    verifiers: tuple[tuple[str, LocalPreparedCallVerifier], ...],
+    legacy_record_key_id: str,
+    legacy_record_verifiers: tuple[tuple[str, LocalPreparedCallVerifier], ...],
+) -> int:
+    """Explicitly prepare and atomically migrate a v1-v6 recovery database to v7.
+
+    This is the host-invoked migration entry point. It never opens a Store,
+    selects a database identity, resolves keys, or falls back to legacy
+    per-version migrations. All remote signing is completed by preparation
+    before the apply coordinator acquires its single SQLite write transaction.
+    """
+    if not isinstance(connection, sqlite3.Connection):
+        raise TypeError("connection must be a sqlite3.Connection")
+    if connection.in_transaction:
+        raise RuntimeError("explicit recovery migration requires an idle connection")
+    for name, value in (
+        ("database_id", database_id),
+        ("signing_key_id", signing_key_id),
+        ("legacy_record_key_id", legacy_record_key_id),
+    ):
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"{name} must be a non-empty string")
+    if not isinstance(verifiers, tuple) or not isinstance(legacy_record_verifiers, tuple):
+        raise TypeError("verifier inventories must be tuples")
+    # Validate all caller-supplied trust roots before invoking the signer.
+    for inventory_name, inventory in (
+        ("verifiers", verifiers),
+        ("legacy_record_verifiers", legacy_record_verifiers),
+    ):
+        ids = [item[0] for item in inventory]
+        if ids != sorted(ids) or len(ids) != len(set(ids)):
+            raise ValueError(f"{inventory_name} must be unique and sorted by key_id")
+        for key_id, verifier in inventory:
+            if (
+                not isinstance(key_id, str) or not key_id
+                or getattr(verifier, "key_id", None) != key_id
+                or not callable(getattr(verifier, "verify", None))
+            ):
+                raise ValueError(f"{inventory_name} contains an invalid exact-key verifier")
+    if legacy_record_key_id != signing_key_id:
+        raise ValueError(
+            "schema v3 requires legacy_record_key_id to equal signing_key_id"
+        )
+    if signing_key_id not in dict(verifiers):
+        raise ValueError("migration signing verifier is unavailable")
+    if legacy_record_key_id not in dict(legacy_record_verifiers):
+        raise ValueError("legacy record verifier is unavailable")
+
+    prepared = prepare_full_recovery_migration_sequence(
+        connection,
+        database_id=database_id,
+        signing_key_id=signing_key_id,
+        signer=signer,
+        verifiers=verifiers,
+        legacy_record_key_id=legacy_record_key_id,
+    )
+    return apply_recovery_migration_sequence(
+        connection,
+        prepared,
+        verifiers=verifiers,
+        legacy_record_verifiers=legacy_record_verifiers,
+    )
