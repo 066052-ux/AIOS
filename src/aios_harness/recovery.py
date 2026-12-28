@@ -383,7 +383,7 @@ def _audit_event_authenticator(
 
 
 def _verify_audit_event_authenticator(
-    protector: PreparedCallRecordProtector,
+    verifier: PreparedCallRecordVerifier,
     canonical_envelope: bytes,
     event_digest: bytes,
     authenticator: bytes,
@@ -392,11 +392,11 @@ def _verify_audit_event_authenticator(
         expected_digest = _audit_event_digest(canonical_envelope)
         if not hmac.compare_digest(expected_digest, event_digest):
             return False
-        expected_authenticator = _audit_event_authenticator(
-            protector, canonical_envelope, event_digest,
-        )
-        return hmac.compare_digest(expected_authenticator, authenticator)
-    except (TypeError, ValueError, RecoveryProtectionError):
+        return bool(verifier.verify(
+            _EVENT_AUTH_DOMAIN + canonical_envelope + event_digest,
+            authenticator,
+        ))
+    except Exception:
         return False
 
 
@@ -462,14 +462,18 @@ def _event_chain_head_authenticator(
 
 
 def _verify_event_chain_head_authenticator(
-    protector: PreparedCallRecordProtector,
+    verifier: PreparedCallRecordVerifier,
     canonical_head: bytes,
     authenticator: bytes,
 ) -> bool:
     try:
-        expected = _event_chain_head_authenticator(protector, canonical_head)
-        return isinstance(authenticator, bytes) and hmac.compare_digest(expected, authenticator)
-    except (TypeError, ValueError, RecoveryProtectionError):
+        if not isinstance(canonical_head, bytes) or not canonical_head.startswith(_EVENT_CHAIN_HEAD_DOMAIN):
+            return False
+        return bool(verifier.verify(
+            _EVENT_CHAIN_HEAD_AUTH_DOMAIN + canonical_head,
+            authenticator,
+        ))
+    except Exception:
         return False
 
 
