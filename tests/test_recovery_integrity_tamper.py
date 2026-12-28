@@ -23,6 +23,7 @@ from aios_harness.recovery import (
     RecoveryProtectionError,
     RecoveryVersionConflict,
     RecoveryStoreError,
+    StaticPreparedCallRecordKeyResolver,
     _audit_event_authenticator,
     _audit_event_digest,
     _canonical_event_chain_head,
@@ -355,6 +356,84 @@ def test_recovery_v3_migration_rejects_inconsistent_legacy_prefix_atomically(
         }
         assert "prepared_call_recovery_legacy_anchors" not in tables
 
+
+
+def test_recovery_v4_migration_uses_signer_not_read_only_verifier_and_signs_before_write_lock(tmp_path):
+    db_path = tmp_path / "v3-chain-head-signer-boundary.db"
+    original = _store(db_path)
+    record = _record()
+    original.create(record)
+    original.close()
+
+    with sqlite3.connect(db_path) as raw:
+        raw.execute("DROP TABLE prepared_call_recovery_event_id_allocator")
+        raw.execute("DROP TABLE prepared_call_recovery_event_id_heads")
+        raw.execute("DROP TABLE prepared_call_recovery_event_chain_heads")
+        raw.execute("PRAGMA user_version = 3")
+
+    old_verifier_impl = HMACSHA256RecordProtector(_KEY)
+
+    class ReadOnlyVerifier:
+        key_id = old_verifier_impl.key_id
+
+        def verify(self, canonical_payload, authenticator):
+            return old_verifier_impl.verify(canonical_payload, authenticator)
+
+    rotated_key = b"rotated-v4-migration-key-material-32!!"
+    signing_impl = HMACSHA256RecordProtector(rotated_key)
+    lock_probe_results = []
+
+    class LockProbedSigner:
+        key_id = signing_impl.key_id
+
+        def protect(self, canonical_payload):
+            probe = sqlite3.connect(db_path, timeout=0.001, isolation_level=None)
+            try:
+                try:
+                    probe.execute("BEGIN IMMEDIATE")
+                    probe.execute("ROLLBACK")
+                    lock_probe_results.append(True)
+                except sqlite3.OperationalError:
+                    lock_probe_results.append(False)
+            finally:
+                probe.close()
+            return signing_impl.protect(canonical_payload)
+
+        def verify(self, canonical_payload, authenticator):
+            return signing_impl.verify(canonical_payload, authenticator)
+
+    read_only_old = ReadOnlyVerifier()
+    read_only_new = type(
+        "ReadOnlyNewVerifier", (),
+        {
+            "key_id": signing_impl.key_id,
+            "verify": lambda self, payload, authenticator:
+                signing_impl.verify(payload, authenticator),
+        },
+    )()
+    resolver = StaticPreparedCallRecordKeyResolver({
+        old_verifier_impl.key_id: read_only_old,
+        signing_impl.key_id: read_only_new,
+    })
+
+    migrated = SQLitePreparedCallRecoveryStore(
+        str(db_path), protector=LockProbedSigner(), key_resolver=resolver,
+    )
+    try:
+        assert lock_probe_results
+        # The first signature is the v4 chain-head baseline and must be prepared
+        # while no SQLite write transaction is held. Later migrations may still
+        # have legacy transaction-local signing and are tracked separately.
+        assert lock_probe_results[0] is True
+        with sqlite3.connect(db_path) as raw:
+            head_key_id = raw.execute(
+                "SELECT key_id FROM prepared_call_recovery_event_chain_heads "
+                "WHERE record_id = ?", (record.record_id,),
+            ).fetchone()[0]
+        assert head_key_id == signing_impl.key_id
+        assert migrated.get(record.record_id) == record
+    finally:
+        migrated.close()
 
 
 def test_recovery_v4_initializes_authenticated_chain_head_from_legacy_anchor(tmp_path):
