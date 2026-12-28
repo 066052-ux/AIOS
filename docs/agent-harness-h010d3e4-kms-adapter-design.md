@@ -529,3 +529,10 @@ This is the first isolated migration primitive only. It does not yet make the v1
 The v3→v7 preparation/apply paths have been revised so that migration signing and historical-key resolution are prepared before the corresponding write transaction. In particular, v6 no longer calls the active protector while holding `BEGIN IMMEDIATE`; it verifies any already-present event-ID heads and preserves their original key identities, or prepares signatures for missing heads before the write transaction. v5 similarly preserves an existing `key_id` column only when its values match the authenticated legacy-anchor identities. v7 resolves the historical verifiers before its read-snapshot validation and performs only local cached verification while preparing the allocator state.
 
 The current PR CI run `52344821854` passed on exact HEAD `b4f4648d8d78fe1304a72033e4f756d424e9577a`. This is evidence for the current test suite only; it is not evidence of a unified atomic multi-version migration or production readiness.
+
+
+#### 18.25 Second transaction-neutral schema primitive: v4→v5 key identity
+
+`_apply_recovery_schema_v5(connection, prepared_key_ids)` is now extracted as a transaction-neutral apply primitive. It only applies deterministic schema/data writes derived from the previously verified legacy-anchor identities, sets `PRAGMA user_version=5`, and never begins, commits, or rolls back a transaction. The existing `_migrate_v5()` remains the transaction owner and invokes the primitive after its pre-transaction verifier resolution, read-snapshot validation, and write-transaction source-fingerprint CAS.
+
+Tests verify that the primitive preserves a caller-owned transaction, that rollback removes both the additive key-identity column/data and schema-version update, and that an already-present key identity is preserved only when it matches the authenticated historical anchor identity. This is the second isolated apply primitive; v3, v4, v6, and v7 still need equivalent transaction-neutral apply extraction before a unified coordinator can execute the full range atomically.
