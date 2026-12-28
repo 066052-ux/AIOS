@@ -535,6 +535,8 @@ def verify_prepared_recovery_migration_bundle_for_snapshot(
     verifier: LocalPreparedCallVerifier,
 ) -> None:
     """Verify signatures and require exact binding to the supplied database snapshot."""
+    if not isinstance(bundle, PreparedRecoveryMigrationBundle):
+        raise TypeError("bundle must be a PreparedRecoveryMigrationBundle")
     if not isinstance(snapshot, RecoveryMigrationSnapshot):
         raise TypeError("snapshot must be a RecoveryMigrationSnapshot")
     if (
