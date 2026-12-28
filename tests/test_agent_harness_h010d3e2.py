@@ -243,6 +243,28 @@ def test_recovery_audit_append_failure_rolls_back_state_transition(tmp_path):
     assert recovery.list_events(pending.recovery_record_id) == events_before
 
 
+def test_recovery_protector_failure_rolls_back_state_and_audit(tmp_path):
+    case = make_case(tmp_path)
+    _, _, _, _, recovery, _, _, pending, _, _ = case
+    before = recovery.get(pending.recovery_record_id)
+    events_before = recovery.list_events(pending.recovery_record_id)
+
+    def fail_protect(_payload):
+        raise RuntimeError("injected record protector failure")
+
+    recovery._protector.protect = fail_protect
+    with pytest.raises(RuntimeError, match="injected record protector failure"):
+        recovery.transition(
+            pending.recovery_record_id,
+            expected_version=before.version,
+            new_state=PreparedCallState.ABORTED,
+            reason_code="protector_failure",
+        )
+
+    assert recovery.get(pending.recovery_record_id) == before
+    assert recovery.list_events(pending.recovery_record_id) == events_before
+
+
 def test_interrupted_claim_becomes_unknown_and_is_not_replayed(tmp_path):
     case = make_case(tmp_path)
     _, approval, adapter, _, recovery, _, request, pending, record, reconciler = case
