@@ -279,3 +279,9 @@ Initial tests cover immutable bundles, invalid event reservations, key-identity 
 The authentication foundation now includes `StaticLocalPreparedCallVerifierResolver`. It accepts only an immutable in-process mapping whose registry key exactly matches each verifier's `key_id`, and `resolve_local()` fails closed when an exact key is unavailable. It performs no network lookup and has no fallback to another key version.
 
 Tests cover exact-key resolution, missing-key failure, and registry identity mismatch. This is a local verifier registry primitive; it is not yet connected to `SQLitePreparedCallRecoveryStore`. The existing store still uses its legacy resolver path until the transaction-safe integration is implemented.
+
+### 18.2 Freeze the local verifier registry
+
+The local verifier registry now copies the caller-provided mapping and stores the copy behind a read-only mapping proxy. Subsequent mutation of the caller's original dictionary cannot add, replace, or redirect a verifier after construction; direct mutation through the registry's internal mapping is rejected. This prevents a mutable key registry from changing verifier identity between preflight and local verification.
+
+Regression coverage verifies source-map mutation isolation, exact-key lookup after construction, and read-only registry storage. This still does not integrate the new resolver into the SQLite store.
