@@ -1396,6 +1396,40 @@ def test_e4_h004_revoked_after_restore_before_d3_claim_discards_h003(tmp_path, m
     assert checkpoint.steps[0].state is StepState.AWAITING_APPROVAL
 
 
+def test_e4_h004_expired_during_restore_discards_h003_before_d3_claim(tmp_path, monkeypatch):
+    case = make_case(tmp_path)
+    runtime, approval, adapter, _, recovery, checkpoints, request, pending, record, _ = case
+    approval.approve(pending.approval_ref, approver_ref="approver:1")
+    approved = approval.get(pending.approval_ref)
+    original_expire_if_due = approval.expire_if_due
+    calls = 0
+
+    def expire_after_restore(approval_ref, *, at=None):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return original_expire_if_due(approval_ref, at=approved.approved_at)
+        return original_expire_if_due(approval_ref, at=approved.expires_at)
+
+    monkeypatch.setattr(approval, "expire_if_due", expire_after_restore)
+    prepared_before = set(runtime.tool_gateway._prepared)
+    with pytest.raises(ToolRuntimePolicyError, match="H004 approval expired before restart execution"):
+        runtime.resume_approved(
+            request, recovery_record_id=pending.recovery_record_id,
+            tool_spec_digest=record.tool_spec_digest, policy_version="policy:e2:v1",
+            authorize_restart=lambda submitted: True,
+        )
+
+    assert calls >= 2
+    assert approval.get(pending.approval_ref).status is ApprovalStatus.EXPIRED
+    assert recovery.get(pending.recovery_record_id).state is PreparedCallState.EXPIRED
+    assert set(runtime.tool_gateway._prepared) == prepared_before
+    assert adapter.calls == []
+    checkpoint = checkpoints.load(request.run_id)
+    assert checkpoint.run.state is RunState.EXPIRED
+    assert checkpoint.steps[0].state is StepState.CANCELLED
+
+
 def test_e4_h004_revoked_after_durable_claim_blocks_adapter_invocation(tmp_path):
     case = make_case(tmp_path)
     runtime, approval, adapter, _, recovery, checkpoints, request, pending, record, _ = case
