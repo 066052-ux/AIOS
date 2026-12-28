@@ -692,6 +692,27 @@ def _snapshot_derived_migration_payloads(
     return tuple(payloads)
 
 
+def _canonical_recovery_migration_plan(plan: "RecoveryMigrationPlan") -> bytes:
+    encoded = json.dumps({
+        "database_id": plan.database_id,
+        "migration_id": plan.migration_id,
+        "protocol_version": 1,
+        "snapshot_digest": plan.snapshot_digest.hex(),
+        "source_schema_version": plan.source_schema_version,
+        "steps": [
+            {
+                "required_invariants": list(step.required_invariants),
+                "source_schema_version": step.source_schema_version,
+                "step_id": step.step_id,
+                "target_schema_version": step.target_schema_version,
+            }
+            for step in plan.steps
+        ],
+        "target_schema_version": plan.target_schema_version,
+    }, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return b"AIOS-H010-D3-MIGRATION-PLAN-v1\\0" + encoded.encode("utf-8")
+
+
 def prepare_complete_recovery_migration_bundle_from_snapshot(
     snapshot: RecoveryMigrationSnapshot,
     *,
@@ -707,7 +728,7 @@ def prepare_complete_recovery_migration_bundle_from_snapshot(
         target_schema_version=target_schema_version,
         key_id=key_id,
         signer=signer,
-        payloads=_snapshot_derived_migration_payloads(snapshot),
+        payloads=(\n            *_snapshot_derived_migration_payloads(snapshot),\n            (snapshot.database_id, "snapshot:migration:plan", _canonical_recovery_migration_plan(\n                build_recovery_migration_plan(snapshot, target_schema_version=target_schema_version)\n            )),\n        ),
     )
 
 
@@ -723,7 +744,7 @@ def verify_complete_recovery_migration_bundle_for_snapshot(
     expected = {
         (record_id, purpose): payload
         for record_id, purpose, payload
-        in _snapshot_derived_migration_payloads(snapshot)
+        in (\n            *_snapshot_derived_migration_payloads(snapshot),\n            (snapshot.database_id, "snapshot:migration:plan", _canonical_recovery_migration_plan(\n                build_recovery_migration_plan(snapshot, target_schema_version=bundle.target_schema_version)\n            )),\n        )
     }
     actual: dict[tuple[str, str], bytes] = {}
     for artifact in bundle.artifacts:
