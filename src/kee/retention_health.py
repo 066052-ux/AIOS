@@ -24,6 +24,7 @@ _REQUIRED_METHODS = {
         ("delete_processed_before", "processed-request cleanup interface"),
     ),
 }
+_OPTIONAL_OBSERVATIONS = {"audit_store", "metrics", "last_run"}
 _RUN_STATUSES = {"completed", "completed_with_backlog", "failed"}
 
 
@@ -31,21 +32,34 @@ def _check(name: str, status: str, detail: str) -> dict[str, str]:
     return {"name": name, "status": status, "detail": detail}
 
 
-def _recovery_guidance(checks: list[dict[str, str]]) -> list[dict[str, str]]:
+def _recovery_guidance(
+    checks: list[dict[str, str]], *, strict_observability: bool = False,
+) -> list[dict[str, str]]:
     guidance: list[dict[str, str]] = []
     for item in checks:
-        if item["status"] in {"unhealthy", "degraded"}:
-            action = {
-                "policy": "Review the deployed retention policy and its versioned configuration; do not weaken retention windows without approval.",
-                "replay_store": "Verify the replay-store connection, schema, permissions, and SQLite availability before a separately approved retry.",
-                "request_store": "Verify the request-store connection, schema, permissions, and SQLite availability before a separately approved retry.",
-                "audit_store": "Restore audit-store readability and capacity; preserve existing audit records and investigate write failures.",
-                "metrics": "Inspect the in-process metrics collector and host instrumentation; metrics degradation does not justify repeating cleanup.",
-                "last_run": "Inspect the associated audit events and store state, then decide whether a bounded maintenance rerun is safe.",
-            }.get(item["name"], "Investigate the reported condition before taking an explicitly approved recovery action.")
+        status = item["status"]
+        if status in {"unhealthy", "degraded"} or (
+            strict_observability and item["name"] in _OPTIONAL_OBSERVATIONS
+            and status in {"not_configured", "unknown"}
+        ):
+            if status in {"not_configured", "unknown"}:
+                action = {
+                    "audit_store": "Configure an audit store and verify a read-only event query before declaring strict observability ready.",
+                    "metrics": "Configure a metrics collector and verify its snapshot before declaring strict observability ready.",
+                    "last_run": "Supply an authoritative last-run summary from the host's persisted run state.",
+                }.get(item["name"])
+            else:
+                action = {
+                    "policy": "Review the deployed retention policy and its versioned configuration; do not weaken retention windows without approval.",
+                    "replay_store": "Verify the replay-store connection, schema, permissions, and SQLite availability before a separately approved retry.",
+                    "request_store": "Verify the request-store connection, schema, permissions, and SQLite availability before a separately approved retry.",
+                    "audit_store": "Restore audit-store readability and capacity; preserve existing audit records and investigate write failures.",
+                    "metrics": "Inspect the in-process metrics collector and host instrumentation; metrics degradation does not justify repeating cleanup.",
+                    "last_run": "Inspect the associated audit events and store state, then decide whether a bounded maintenance rerun is safe.",
+                }.get(item["name"])
             guidance.append({
                 "check": item["name"],
-                "action": action,
+                "action": action or "Investigate the reported condition before taking an explicitly approved recovery action.",
                 "automatic": "false",
             })
     return guidance
@@ -68,12 +82,17 @@ def check_retention_readiness(
     audit_store: object | None = None,
     metrics: object | None = None,
     last_run: Mapping[str, object] | None = None,
+    strict_observability: bool = False,
 ) -> dict[str, Any]:
     """Inspect configuration and read-only interfaces; never execute cleanup.
 
-    Optional audit/metrics/last-run inputs are reported as not_configured when
-    absent. Their absence is not represented as a successful health observation.
+    Core mode preserves the original readiness contract. Strict observability
+    additionally requires healthy audit, metrics, and last-run observations.
     """
+    if not isinstance(strict_observability, bool):
+        raise RetentionHealthError("strict_observability must be a boolean")
+
+    profile = "strict_observability" if strict_observability else "core"
     checks: list[dict[str, str]] = []
 
     if isinstance(policy, RetentionPolicy):
@@ -145,20 +164,29 @@ def check_retention_readiness(
     ]
     optional_degradation = [
         item for item in checks
-        if item["name"] in {"audit_store", "metrics", "last_run"}
+        if item["name"] in _OPTIONAL_OBSERVATIONS
         and item["status"] in {"unhealthy", "degraded"}
+    ]
+    strict_observation_gaps = [
+        item for item in checks
+        if strict_observability
+        and item["name"] in _OPTIONAL_OBSERVATIONS
+        and item["status"] in {"not_configured", "unknown"}
     ]
     if required_failures:
         readiness = "not_ready"
-    elif optional_degradation:
+    elif optional_degradation or strict_observation_gaps:
         readiness = "degraded"
     else:
         readiness = "ready"
 
     return {
         "status": readiness,
+        "profile": profile,
         "checks": checks,
-        "recovery_guidance": _recovery_guidance(checks),
+        "recovery_guidance": _recovery_guidance(
+            checks, strict_observability=strict_observability,
+        ),
         "limitations": [
             "Readiness validates policy structure and required method presence, not live database connectivity.",
             "Optional components marked not_configured or unknown have not been verified.",
