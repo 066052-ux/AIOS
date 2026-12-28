@@ -233,3 +233,21 @@ The allocator reservation is a separate local database transaction, not a distri
 This dependency also applies to `create()`, `transition()`, and any migration that must create a newly authenticated identity head. Schema v6's current local-HMAC path may continue to allocate IDs through SQLite, but the remote-KMS Gate 1 refactor must not be implemented until explicit ID reservation is designed, migrated, and tested.
 
 Accordingly, Gate 1 is refined into two prerequisites: (a) durable event-ID reservation, then (b) prepare/sign outside transaction with local-verify/CAS commit. The existing design's step that pre-signs a complete identity-head bundle before the main transaction is incomplete without this allocator.
+
+
+## 17. Schema v7 durable event-ID reservation implementation
+
+PR #170 now contains an initial local allocator implementation:
+
+- Schema v7 adds `prepared_call_recovery_event_id_allocator(singleton, high_water)`.
+- The v6→v7 migration verifies each existing record's legacy anchor, authenticated event-chain head, and authenticated event-ID identity head before seeding the allocator from the maximum existing `event_id`.
+- `_reserve_event_id()` uses a separate `BEGIN IMMEDIATE` transaction, compare-and-swap updates the high-water mark, commits, and returns the reserved ID before the caller opens its record/event write transaction.
+- `create()` and `transition()` reserve IDs before their main write transaction and insert the event using the explicit reserved ID.
+- Abandoned reservations and failed CAS attempts may create gaps. IDs are not intentionally reused. SQLite's global primary-key constraint remains the final uniqueness guard.
+- The intended tests cover reservation durability across reopen, six-process reservation races, and v6→v7 migration seeding.
+
+This is a partial Gate 1 prerequisite, not a completed KMS-safe persistence refactor. Record, event, chain-head, legacy-anchor, and event-ID-head authentication still uses the current protector in transaction-controlled paths. No remote signer or remote verifier may be configured on this implementation.
+
+The allocator's guarantee is limited to SQLite's committed local high-water state under the configured database durability model. It does not provide an external monotonic anchor and cannot detect whole-database rollback or a privileged attacker rewriting an unused reservation gap. Do not describe it as protection against arbitrary database-file tampering. A future threat model requiring rollback resistance must add a separately trusted monotonic anchor.
+
+Exact-head CI for the allocator implementation and its new concurrency/migration tests remains the acceptance gate. Until that passes, Schema v7 implementation status is present but not validated.
