@@ -14,7 +14,7 @@ from aios_harness.contracts import (
     Plan, PlanStep, RiskTier, SideEffectClass, TaskClass, TaskEnvelope, ToolOutcome,
 )
 from aios_harness.gateway import (
-    AdapterResult, PermissionDecision, PermissionEffect, ToolGateway,
+    AdapterResult, ApprovalRequired, PermissionDecision, PermissionEffect, ToolGateway,
     ToolRegistry, ToolRequest, ToolSpec,
 )
 from aios_harness.kernel import ExecutionBudget
@@ -185,6 +185,38 @@ def test_e2_state_only_reconciliation_never_touches_h003_capabilities(tmp_path):
     assert approval.get(pending.approval_ref).status is ApprovalStatus.APPROVED
     assert adapter.calls == []
     assert policy.calls == 1
+
+
+def test_h003_discard_and_invoke_race_consumes_capability_at_most_once(tmp_path):
+    case = make_case(tmp_path)
+    runtime, approval, adapter, _, _, _, _, pending, _, _ = case
+    approval.approve(pending.approval_ref, approver_ref="approver:1")
+    prepared_ref = pending.prepared.prepared_call_ref
+    barrier = Barrier(2)
+
+    def discard():
+        barrier.wait()
+        return runtime.tool_gateway.discard_prepared(prepared_ref)
+
+    def invoke():
+        barrier.wait()
+        try:
+            runtime.tool_gateway.invoke_prepared(
+                prepared_ref, approval_ref=pending.approval_ref,
+            )
+            return "invoked"
+        except ApprovalRequired:
+            return "blocked"
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        discard_future = pool.submit(discard)
+        invoke_future = pool.submit(invoke)
+        discarded = discard_future.result()
+        invocation = invoke_future.result()
+
+    assert (discarded, invocation) in {(True, "blocked"), (False, "invoked")}
+    assert len(adapter.calls) == (0 if discarded else 1)
+    assert runtime.tool_gateway.discard_prepared(prepared_ref) is False
 
 
 def test_recovery_audit_append_failure_rolls_back_state_transition(tmp_path):
