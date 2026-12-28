@@ -1491,7 +1491,7 @@ def test_complete_migration_inventory_is_derived_from_real_v7_store(tmp_path):
         )
         assert len(bundle.artifacts) == 13
         verify_complete_recovery_migration_bundle_for_snapshot(
-            bundle, snapshot, store.protector,
+            bundle, snapshot, protector,
         )
     finally:
         store.close()
