@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import FrozenInstanceError, replace
 
 import json
+import sqlite3
 
 import pytest
 
@@ -10,6 +11,7 @@ from aios_harness.recovery import HMACSHA256RecordProtector
 from aios_harness.migration import (
     prepare_recovery_migration_bundle,
     verify_prepared_recovery_migration_bundle,
+    capture_recovery_migration_snapshot,
 )
 
 
@@ -213,3 +215,90 @@ def test_migration_bundle_verification_rejects_manifest_authenticator_tampering(
     tampered = replace(bundle, manifest_authenticator=b"X" * len(bundle.manifest_authenticator))
     with pytest.raises(ValueError, match="manifest verification failed"):
         verify_prepared_recovery_migration_bundle(tampered, signer.protector)
+
+
+
+def _snapshot_connection():
+    connection = sqlite3.connect(":memory:")
+    connection.execute("PRAGMA user_version = 6")
+    connection.execute(
+        "CREATE TABLE prepared_call_recovery (record_id TEXT PRIMARY KEY, payload BLOB NOT NULL)"
+    )
+    connection.execute(
+        "CREATE TABLE prepared_call_recovery_events (event_id INTEGER PRIMARY KEY AUTOINCREMENT, record_id TEXT NOT NULL, payload BLOB NOT NULL)"
+    )
+    connection.execute(
+        "CREATE TABLE prepared_call_recovery_legacy_anchors (record_id TEXT PRIMARY KEY, digest TEXT NOT NULL)"
+    )
+    connection.execute(
+        "CREATE TABLE prepared_call_recovery_event_chain_heads (record_id TEXT PRIMARY KEY, digest TEXT NOT NULL)"
+    )
+    connection.execute(
+        "CREATE TABLE prepared_call_recovery_event_id_heads (record_id TEXT PRIMARY KEY, digest TEXT NOT NULL)"
+    )
+    connection.execute(
+        "CREATE TABLE prepared_call_recovery_event_id_allocator (singleton INTEGER PRIMARY KEY, high_water INTEGER NOT NULL)"
+    )
+    connection.execute("INSERT INTO prepared_call_recovery VALUES ('r1', ?)", (b"record",))
+    connection.execute("INSERT INTO prepared_call_recovery_events(record_id, payload) VALUES ('r1', ?)", (b"event",))
+    connection.execute("INSERT INTO prepared_call_recovery_legacy_anchors VALUES ('r1', 'legacy')")
+    connection.execute("INSERT INTO prepared_call_recovery_event_chain_heads VALUES ('r1', 'chain')")
+    connection.execute("INSERT INTO prepared_call_recovery_event_id_heads VALUES ('r1', 'identity')")
+    connection.execute("INSERT INTO prepared_call_recovery_event_id_allocator VALUES (1, 1)")
+    connection.commit()
+    return connection
+
+
+def test_recovery_migration_snapshot_is_deterministic_and_read_only():
+    connection = _snapshot_connection()
+    before = connection.total_changes
+    first = capture_recovery_migration_snapshot(connection, database_id="db:test")
+    second = capture_recovery_migration_snapshot(connection, database_id="db:test")
+
+    assert first == second
+    assert first.digest == __import__("hashlib").sha256(first.canonical_payload).digest()
+    assert first.schema_version == 6
+    assert connection.total_changes == before
+    assert not connection.in_transaction
+
+
+def test_recovery_migration_snapshot_changes_when_any_recovery_state_changes():
+    connection = _snapshot_connection()
+    initial = capture_recovery_migration_snapshot(connection, database_id="db:test")
+
+    connection.execute("UPDATE prepared_call_recovery SET payload = ?", (b"changed",))
+    connection.commit()
+    changed_record = capture_recovery_migration_snapshot(connection, database_id="db:test")
+    assert changed_record.digest != initial.digest
+
+    connection.execute("UPDATE prepared_call_recovery_event_id_allocator SET high_water = 2")
+    connection.commit()
+    changed_allocator = capture_recovery_migration_snapshot(connection, database_id="db:test")
+    assert changed_allocator.digest != changed_record.digest
+
+    connection.execute("PRAGMA user_version = 7")
+    changed_schema = capture_recovery_migration_snapshot(connection, database_id="db:test")
+    assert changed_schema.digest != changed_allocator.digest
+
+
+def test_recovery_migration_snapshot_preserves_callers_existing_transaction():
+    connection = _snapshot_connection()
+    connection.execute("BEGIN")
+    connection.execute("UPDATE prepared_call_recovery SET payload = ?", (b"uncommitted",))
+
+    snapshot = capture_recovery_migration_snapshot(connection, database_id="db:test")
+
+    assert connection.in_transaction
+    assert b"uncommitted" in snapshot.canonical_payload
+    connection.rollback()
+
+
+def test_recovery_migration_snapshot_binds_database_identity_and_schema_objects():
+    connection = _snapshot_connection()
+    first = capture_recovery_migration_snapshot(connection, database_id="db:a")
+    other_database = capture_recovery_migration_snapshot(connection, database_id="db:b")
+    assert first.digest != other_database.digest
+
+    connection.execute("CREATE INDEX idx_snapshot_test ON prepared_call_recovery(record_id)")
+    changed_schema = capture_recovery_migration_snapshot(connection, database_id="db:a")
+    assert first.digest != changed_schema.digest
