@@ -243,6 +243,8 @@ class PreparedToolCall:
     permission_request: PermissionRequest
     permission_decision: PermissionDecision
     requires_approval: bool
+    tool_spec_digest: str
+    idempotency_key_digest: str | None
 
 
 @dataclass(frozen=True)
@@ -517,6 +519,11 @@ class ToolGateway:
             permission_request=permission_request,
             permission_decision=decision,
             requires_approval=decision.effect is PermissionEffect.REQUIRE_APPROVAL,
+            tool_spec_digest=_tool_spec_digest(spec),
+            idempotency_key_digest=(
+                hashlib.sha256(request.idempotency_key.encode("utf-8")).hexdigest()
+                if request.idempotency_key is not None else None
+            ),
         )
 
     def restore_prepared(
@@ -602,6 +609,8 @@ class ToolGateway:
         return PreparedToolCall(
             prepared_call_ref=prepared_ref, permission_request=permission_request,
             permission_decision=decision, requires_approval=True,
+            tool_spec_digest=spec_digest,
+            idempotency_key_digest=idempotency_digest,
         )
 
     def discard_prepared(self, prepared_call_ref: str) -> bool:
