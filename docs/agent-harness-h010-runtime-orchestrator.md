@@ -103,8 +103,17 @@ No scheduler, daemon, background worker, distributed queue, multi-host coordinat
 
 - H010-A: integration contract and workflow wiring (this change).
 - H010-B: runtime façade, identity/policy validation, and fail-closed preflight tests (implemented in this PR).
-- H010-C: read-only end-to-end model/context/kernel/evaluator path with fake providers.
+- H010-C: implemented as a single-step read-only orchestration slice; GitHub Actions validation passed (1004 tests, 0 failures) on head b914a682183115c9364e769437ebf9cf914a38b6.
 - H010-D: approval-gated tool path and uncertainty/reconciliation tests.
 - H010-E: SQLite restart/CAS, usage idempotency, and operational acceptance tests.
 
 Each stage remains a separate draft PR. No PR is merged and the default branch is not modified by this work.
+
+
+## H010-C implementation boundary
+
+The H010-C slice composes ContextGateway retrieval, ModelGateway invocation, LocalExecutionKernel execution, DeterministicEvaluator acceptance, CheckpointStore persistence, RecoveryPlanner advice, and bounded OperationalTelemetry.
+
+The first executable implementation intentionally accepts exactly one model-backed read-only plan step. It requires a ContextRequest and ModelRequest bound to that step, verifies the retrieved context digest, knowledge references, and CONTEXT messages before provider invocation, and treats model output as untrusted data. Model UNKNOWN/PARTIAL outcomes are surfaced as an UNKNOWN step and are never retried. The kernel persists the resulting checkpoint through the injected store; model turns and actual input/output tokens are committed through the step result.
+
+H010-C does not yet implement multi-step model planning, checkpoint resume, tool invocation, approval flow, durable model-cost accounting, or a crash-safe exactly-once ledger for a provider call that returns before its usage is checkpointed. Therefore it makes no exactly-once claim for provider cost or external invocation. Resume and uncertain in-flight provider outcomes remain outside this slice.
