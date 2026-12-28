@@ -525,7 +525,8 @@ def test_recovery_transition_rejects_tampered_authenticator_without_writes(tmp_p
                 (record.record_id,),
             ).fetchone()
         assert tampered_row_after == tampered_row_before
-        assert reopened.list_events(record.record_id) == events_before
+        with pytest.raises(RecoveryIntegrityError, match="authentication failed"):
+            reopened.list_events(record.record_id)
     finally:
         reopened.close()
 
