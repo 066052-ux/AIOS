@@ -64,5 +64,7 @@ def test_recovery_event_id_swap_between_records_fails_closed(tmp_path):
     try:
         with pytest.raises(RecoveryIntegrityError):
             reopened.get(record_a.record_id)
+        with pytest.raises(RecoveryIntegrityError):
+            reopened.get(record_b.record_id)
     finally:
         reopened.close()
