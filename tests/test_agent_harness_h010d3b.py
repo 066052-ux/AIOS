@@ -81,7 +81,7 @@ def test_stale_version_and_illegal_transition_fail_closed(tmp_path):
         db.transition(
             "prepared:1", expected_version=1,
             new_state=PreparedCallState.AWAITING_APPROVAL,
-            reason_code="approval_requested",
+            reason_code="approval_requested", approval_ref="approval:1",
         )
         with pytest.raises(RecoveryVersionConflict):
             db.transition(
