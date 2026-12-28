@@ -679,6 +679,10 @@ class SQLitePreparedCallRecoveryStore:
                 self._db.execute("ALTER TABLE prepared_call_recovery ADD COLUMN key_id TEXT")
             rows = self._db.execute("SELECT r.record_id, a.key_id FROM prepared_call_recovery r JOIN prepared_call_recovery_legacy_anchors a ON a.record_id = r.record_id").fetchall()
             for row in rows:
+                record_row = self._db.execute("SELECT * FROM prepared_call_recovery WHERE record_id = ?", (row["record_id"],)).fetchone()
+                if record_row is None:
+                    raise RecoveryIntegrityError("recovery record disappeared during schema v5 migration")
+                self._load_row(record_row)
                 self._db.execute("UPDATE prepared_call_recovery SET key_id = ? WHERE record_id = ?", (row["key_id"], row["record_id"]))
             missing = self._db.execute("SELECT 1 FROM prepared_call_recovery WHERE key_id IS NULL OR key_id = '' LIMIT 1").fetchone()
             if missing is not None:
@@ -878,8 +882,9 @@ class SQLitePreparedCallRecoveryStore:
                     "FROM prepared_call_recovery_legacy_anchors WHERE record_id = ?",
                     (record_id,),
                 ).fetchone()
-                if anchor is None or anchor["key_id"] != self._protector.key_id:
+                if anchor is None:
                     raise RecoveryIntegrityError("legacy anchor unavailable for chain-head migration")
+                anchor_verifier = self._verifier(anchor["key_id"])
                 canonical = _canonical_event_chain_head(
                     record_id=record_id,
                     last_event_id=anchor["prefix_last_event_id"],
@@ -887,7 +892,7 @@ class SQLitePreparedCallRecoveryStore:
                     chain_digest=anchor["prefix_digest"],
                     key_id=anchor["key_id"],
                 )
-                authenticator = _event_chain_head_authenticator(self._protector, canonical)
+                authenticator = _event_chain_head_authenticator(anchor_verifier, canonical)
                 self._db.execute(
                     "INSERT INTO prepared_call_recovery_event_chain_heads "
                     "(record_id, last_event_id, last_record_version, chain_digest, key_id, "
@@ -919,7 +924,7 @@ class SQLitePreparedCallRecoveryStore:
         if not required.issubset(columns):
             raise RecoveryIntegrityError("recovery event-chain-head schema is incomplete")
         version = self._db.execute("PRAGMA user_version").fetchone()[0]
-        if version != self.SCHEMA_VERSION:
+        if version != 4:
             raise RecoveryIntegrityError("recovery event-chain-head schema version is inconsistent")
 
     def _insert_event_chain_head_from_anchor(self, record_id: str) -> None:
