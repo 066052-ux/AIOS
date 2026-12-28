@@ -240,3 +240,22 @@ This closes the tested expiry-at-reconciliation boundary. Expiry occurring stric
 
 
 - Added `test_recovery_create_begin_lock_failure_preserves_original_store_error` to cover the corresponding record-creation transaction boundary. With a second connection holding `BEGIN IMMEDIATE`, create surfaces `RecoveryStoreError` with the original SQLite lock error as its cause; no recovery row or audit event is inserted. Exact code HEAD `885117a19854ff3662888fe475e1a85b9d296da1`, CI [#1538](https://github.com/066052-ux/AIOS/actions/runs/52289462077): **1104 passed in 36.54s**.
+
+## Recovery integrity and audit tamper boundary (2026-12-28)
+
+- Added `test_recovery_get_rejects_tampered_authenticated_payload` and `test_recovery_transition_rejects_tampered_authenticator_without_writes` to verify that authenticated recovery payload or authenticator tampering fails closed and does not append an audit event.
+- Added parameterized `test_recovery_get_rejects_database_index_tampering` for direct modification of the SQLite `record_version` and `state` index columns. The authenticated payload remains unchanged; `_load_row` must reject the mismatch rather than trust the mutable index.
+- Added `test_recovery_uncommitted_wal_transaction_rolls_back_after_process_termination`. A spawned writer is terminated with an uncommitted WAL transaction; reopening verifies that the previously committed recovery record and event list remain unchanged. This is process-termination evidence, not power-loss or hardware-failure evidence.
+- Code commit `4551fd24faa766673e4e9d3e43ccec38b85435f9` passed PR CI [#1547](https://github.com/066052-ux/AIOS/actions/runs/52291468014): **1110 passed in 50.30s**.
+- Added the database-index tamper test in commit `dd948d84e566082a95236cb868a877979cb8ecc5`. Its exact-head PR CI is [#1548](https://github.com/066052-ux/AIOS/actions/runs/52291805099); it was in progress when this entry was written. Do not count the new parameterized cases as passed until that exact-head run completes successfully.
+
+### Explicit audit-event limitation
+
+The recovery record is authenticated with HMAC-SHA256, but the `prepared_call_recovery_events` rows are not individually authenticated or hash-chained. SQLite triggers reject ordinary UPDATE/DELETE statements through the initialized schema, and record transitions append their event in the same local transaction; these controls do **not** prove cryptographic tamper evidence against an actor able to modify the database file, drop triggers, or rewrite the event table. `list_events` currently parses event JSON but does not verify an event authenticator.
+
+Therefore:
+- Recovery-record integrity: authenticated and covered by payload/authenticator/index tamper tests.
+- Audit-event immutability: guarded by SQLite triggers for ordinary SQL operations; not cryptographically authenticated.
+- Audit-event tamper detection against direct database-file modification: **UNVERIFIED / NOT IMPLEMENTED**.
+
+A future audit-integrity change requires an explicit schema migration and a separately designed event authentication format (including canonical serialization, per-record ordering/chain rules, key rotation/versioning, and fail-closed verification). Do not silently imply that the recovery-record HMAC protects the audit table.
