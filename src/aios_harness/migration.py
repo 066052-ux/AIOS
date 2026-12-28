@@ -1159,3 +1159,43 @@ def apply_recovery_migration_v6_to_v7(
         if connection.in_transaction:
             connection.execute("ROLLBACK")
         raise
+
+
+def apply_recovery_migration_v1_to_v2(
+    connection: sqlite3.Connection,
+    prepared: PreparedRecoveryMigration,
+    verifier: LocalPreparedCallVerifier,
+) -> None:
+    """Atomically apply v1→v2 event-integrity metadata migration.
+
+    The signed complete snapshot and canonical migration plan are prepared
+    before this call. The coordinator owns one BEGIN IMMEDIATE transaction,
+    rechecks the snapshot, verifies the bundle locally, and applies the
+    transaction-neutral v2 DDL without certifying historical events.
+    """
+    if not isinstance(connection, sqlite3.Connection):
+        raise TypeError("connection must be a sqlite3.Connection")
+    if not isinstance(prepared, PreparedRecoveryMigration):
+        raise TypeError("prepared must be a PreparedRecoveryMigration")
+    if (
+        prepared.snapshot.schema_version != 1
+        or prepared.plan.source_schema_version != 1
+        or prepared.plan.target_schema_version != 2
+        or len(prepared.plan.steps) != 1
+        or prepared.plan.steps[0].step_id != "schema-v2-event-integrity-metadata"
+    ):
+        raise ValueError("only the canonical schema v1→v2 migration is supported")
+    if connection.in_transaction:
+        raise RuntimeError("v1→v2 migration requires an idle connection and owns its transaction")
+    try:
+        connection.execute("BEGIN IMMEDIATE")
+        assert_recovery_migration_snapshot_unchanged(connection, prepared.snapshot)
+        verify_prepared_recovery_migration(prepared, verifier)
+        from .recovery import _apply_recovery_schema_v2
+
+        _apply_recovery_schema_v2(connection)
+        connection.execute("COMMIT")
+    except Exception:
+        if connection.in_transaction:
+            connection.execute("ROLLBACK")
+        raise
