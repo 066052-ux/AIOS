@@ -181,3 +181,31 @@ Gate 4 — production review: security review, threat model, operational recover
 ## 13. Acceptance statement
 
 A KMS adapter is not safe to enable until the recovery store can complete all remote signing before entering SQLite write transactions and perform all in-transaction verification locally. Historical key IDs must remain immutable and resolvable. Any missing key, failed signature, stale snapshot, or unavailable provider must fail closed without creating partial recovery state.
+
+## 14. Current code call-site audit
+
+The current implementation has not yet met the no-remote-I/O transaction boundary. The following call sites were inspected in `src/aios_harness/recovery.py`:
+
+| Path | Current authentication operation | Transaction context | Required Gate 1 change |
+|---|---|---|---|
+| `create()` | Protect record; authenticate creation event; create legacy anchor and chain head | Record/event/anchor/head are created inside one `BEGIN IMMEDIATE` transaction | Prepare all signatures before opening the transaction; transaction performs local verification and inserts a complete bundle |
+| `transition()` | Verify record, anchor, chain head and events; protect updated record; sign appended event and new chain head | Verification and signing currently occur after `BEGIN IMMEDIATE` | Move snapshot verification and candidate signing before transaction; inside transaction re-read and compare snapshot, then perform local verification only |
+| `_append_authenticated_event()` | Signs event and next chain head | Called from `transition()` transaction | Accept a prepared event/head signature bundle; do not call a signer |
+| `_insert_legacy_anchor()` | Protects migration-prefix anchor and initializes chain head | Called from `create()` transaction | Prepare anchor/head signatures before transaction or remove unnecessary legacy-anchor creation for new authenticated records through a separately tested schema change |
+| `_migrate_v3()` | Protects legacy-prefix anchors | Executes inside `BEGIN IMMEDIATE` | Split migration candidate enumeration/signing from short transactional revalidation and insertion |
+| `_migrate_v4()` | Verifies anchors and authenticates chain-head baseline | Executes inside `BEGIN IMMEDIATE` | Require local verifiers; if a verifier can perform network I/O, migration is blocked until the verification is moved out and the source snapshot is revalidated |
+| `_migrate_v5()` | Loads/authenticates existing records | Executes inside `BEGIN IMMEDIATE` | Require local verifiers and exact key metadata; no remote verification in migration transaction |
+| `get()`, `list_events()` | Verify record, legacy anchor, chain head and event chain | No explicit write transaction; reads run under the store lock | Use local verifiers for deterministic offline reads; remote verifier calls are not allowed to hold store locks |
+| `_load_row()`, `_verify_legacy_anchor()`, `_verify_event_chain_head()` | Resolve and invoke historical verifiers | Call context depends on caller; some callers are inside write transactions | Resolver must return a local-only verifier; enforce and test this contract |
+
+This audit is the implementation baseline for Gate 1. It is not evidence that the current code is already safe for a remote KMS signer. In particular, the current `protect()` calls in `create()`, `transition()`, `_append_authenticated_event()`, `_insert_legacy_anchor()`, and `_migrate_v3()` occur in transaction-controlled paths.
+
+## 15. Immediate implementation sequence
+
+1. Introduce a typed prepared-authentication bundle for record, event, anchor, and chain-head artifacts.
+2. Refactor `create()` to build and authenticate a complete candidate before `BEGIN IMMEDIATE`; commit only after local verification and uniqueness checks.
+3. Refactor `transition()` into snapshot-read, candidate-authentication, and CAS-commit phases. Revalidate record version, state, key ID, and chain-head tuple inside the write transaction.
+4. Change `_append_authenticated_event()` to persist prepared bytes only; remove all signer calls from the transaction helper.
+5. Add instrumented signer/verifier tests that fail if a remote-capable operation is invoked while `connection.in_transaction` is true.
+6. Refactor migrations separately with explicit versioned candidate snapshots; do not combine schema migration refactoring with the first create/transition refactor.
+7. Only after exact-head CI passes these tests may a provider adapter be considered.
