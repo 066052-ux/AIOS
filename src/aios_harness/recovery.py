@@ -926,7 +926,7 @@ class SQLitePreparedCallRecoveryStore:
             raise RecoveryIntegrityError("recovery record key identity schema is inconsistent")
 
     def _legacy_v6_source_fingerprint(self) -> str:
-        """Fingerprint the exact v5 schema and rows used to prepare event-ID heads."""
+        """Fingerprint v5 source and any pre-existing v6 identity-head state."""
         def normalize(value: Any) -> Any:
             if isinstance(value, (bytes, bytearray, memoryview)):
                 return {"$blob_hex": bytes(value).hex()}
@@ -934,30 +934,40 @@ class SQLitePreparedCallRecoveryStore:
                 return value
             raise RecoveryIntegrityError("unsupported v6 migration source value")
 
-        tables = (
+        tables = [
             "prepared_call_recovery",
             "prepared_call_recovery_events",
             "prepared_call_recovery_legacy_anchors",
             "prepared_call_recovery_event_chain_heads",
-        )
+        ]
+        existing_head = self._db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+            "AND name = 'prepared_call_recovery_event_id_heads'"
+        ).fetchone()
+        if existing_head is not None:
+            tables.append("prepared_call_recovery_event_id_heads")
+        placeholders = ", ".join("?" for _ in tables)
         schema = self._db.execute(
             "SELECT type, name, tbl_name, sql FROM sqlite_master "
-            "WHERE (type = 'table' AND name IN (?, ?, ?, ?)) "
-            "OR (type IN ('index', 'trigger') AND tbl_name IN (?, ?, ?, ?)) "
+            f"WHERE (type = 'table' AND name IN ({placeholders})) "
+            f"OR (type IN ('index', 'trigger') AND tbl_name IN ({placeholders})) "
             "ORDER BY type, name",
             (*tables, *tables),
         ).fetchall()
+        order_by = {
+            "prepared_call_recovery": "record_id",
+            "prepared_call_recovery_events": "event_id",
+            "prepared_call_recovery_legacy_anchors": "record_id",
+            "prepared_call_recovery_event_chain_heads": "record_id",
+            "prepared_call_recovery_event_id_heads": "record_id",
+        }
         material = {
             "user_version": self._db.execute("PRAGMA user_version").fetchone()[0],
             "schema": [[normalize(value) for value in tuple(row)] for row in schema],
             "tables": {},
         }
-        for table, order in (
-            ("prepared_call_recovery", "record_id"),
-            ("prepared_call_recovery_events", "event_id"),
-            ("prepared_call_recovery_legacy_anchors", "record_id"),
-            ("prepared_call_recovery_event_chain_heads", "record_id"),
-        ):
+        for table in tables:
+            order = order_by[table]
             material["tables"][table] = {
                 "columns": [
                     [normalize(value) for value in tuple(row)]
@@ -975,15 +985,26 @@ class SQLitePreparedCallRecoveryStore:
         ).encode("utf-8")
         return hashlib.sha256(encoded).hexdigest()
 
-    def _prepare_v6_event_id_heads(self) -> tuple[str, tuple[tuple[Any, ...], ...]]:
-        """Verify v5 state in a read snapshot and sign event-ID heads after it closes."""
-        key_rows = self._db.execute(
+    def _prepare_v6_event_id_heads(
+        self,
+    ) -> tuple[str, tuple[tuple[Any, ...], ...], bool]:
+        """Verify v5 or preserved v6 heads in a read snapshot; sign only missing heads."""
+        existing_head = self._db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+            "AND name = 'prepared_call_recovery_event_id_heads'"
+        ).fetchone() is not None
+        key_query = (
             "SELECT key_id FROM prepared_call_recovery "
             "UNION SELECT key_id FROM prepared_call_recovery_legacy_anchors "
             "UNION SELECT key_id FROM prepared_call_recovery_event_chain_heads "
             "UNION SELECT DISTINCT key_id FROM prepared_call_recovery_events "
             "WHERE integrity_status = 'authenticated'"
-        ).fetchall()
+        )
+        if existing_head:
+            key_query += (
+                " UNION SELECT key_id FROM prepared_call_recovery_event_id_heads"
+            )
+        key_rows = self._db.execute(key_query).fetchall()
         key_ids = {row["key_id"] for row in key_rows if row["key_id"]}
         verifiers = {
             key_id: _resolve_recovery_verifier(self._key_resolver, key_id)
@@ -1003,6 +1024,13 @@ class SQLitePreparedCallRecoveryStore:
                 self._verify_legacy_anchor(record_id)
                 self._verify_event_chain_head(record_id)
                 self._load_row(record_row)
+                if existing_head:
+                    # A prior, authenticated v6 head may survive an interrupted
+                    # or deliberately downgraded schema-version marker. Preserve
+                    # its original key identity rather than re-signing with the
+                    # currently active key.
+                    self._verify_event_id_head(record_id)
+                    continue
                 count, last_event_id, digest = self._event_identity_material(record_id)
                 key_id = self._protector.key_id
                 envelope = json.dumps({
@@ -1030,43 +1058,44 @@ class SQLitePreparedCallRecoveryStore:
             prepared.append((
                 record_id, count, last_event_id, digest, key_id, authenticator,
             ))
-        return source_fingerprint, tuple(prepared)
+        return source_fingerprint, tuple(prepared), existing_head
 
     def _migrate_v6(self) -> None:
-        """Apply pre-signed event-ID heads after a full v5 source compare-and-swap."""
-        source_fingerprint, prepared_heads = self._prepare_v6_event_id_heads()
+        """Apply pre-signed heads or preserve verified existing heads after source CAS."""
+        source_fingerprint, prepared_heads, existing_head = self._prepare_v6_event_id_heads()
         try:
             self._db.execute("BEGIN IMMEDIATE")
             if self._legacy_v6_source_fingerprint() != source_fingerprint:
                 raise RecoveryVersionConflict(
-                    "recovery v5 source changed while event-ID heads were being signed"
+                    "recovery v5 source changed while event-ID heads were being prepared"
                 )
-            existing = self._db.execute(
+            current_head = self._db.execute(
                 "SELECT 1 FROM sqlite_master WHERE type = 'table' "
                 "AND name = 'prepared_call_recovery_event_id_heads'"
-            ).fetchone()
-            if existing is not None:
-                raise RecoveryIntegrityError(
-                    "event-ID identity-head table exists before schema v6 migration"
+            ).fetchone() is not None
+            if current_head != existing_head:
+                raise RecoveryVersionConflict(
+                    "recovery event-ID identity-head table changed during schema v6 migration"
                 )
-            self._db.execute("""
-                CREATE TABLE prepared_call_recovery_event_id_heads (
-                    record_id TEXT PRIMARY KEY,
-                    event_count INTEGER NOT NULL CHECK(event_count > 0),
-                    last_event_id INTEGER NOT NULL CHECK(last_event_id > 0),
-                    identity_digest TEXT NOT NULL,
-                    key_id TEXT NOT NULL,
-                    authenticator BLOB NOT NULL,
-                    FOREIGN KEY(record_id) REFERENCES prepared_call_recovery(record_id) ON DELETE RESTRICT
-                )
-            """)
-            for record_id, count, last_event_id, digest, key_id, authenticator in prepared_heads:
-                self._db.execute(
-                    "INSERT INTO prepared_call_recovery_event_id_heads "
-                    "(record_id, event_count, last_event_id, identity_digest, key_id, authenticator) "
-                    "VALUES (?, ?, ?, ?, ?, ?)",
-                    (record_id, count, last_event_id, digest, key_id, authenticator),
-                )
+            if not existing_head:
+                self._db.execute("""
+                    CREATE TABLE prepared_call_recovery_event_id_heads (
+                        record_id TEXT PRIMARY KEY,
+                        event_count INTEGER NOT NULL CHECK(event_count > 0),
+                        last_event_id INTEGER NOT NULL CHECK(last_event_id > 0),
+                        identity_digest TEXT NOT NULL,
+                        key_id TEXT NOT NULL,
+                        authenticator BLOB NOT NULL,
+                        FOREIGN KEY(record_id) REFERENCES prepared_call_recovery(record_id) ON DELETE RESTRICT
+                    )
+                """)
+                for record_id, count, last_event_id, digest, key_id, authenticator in prepared_heads:
+                    self._db.execute(
+                        "INSERT INTO prepared_call_recovery_event_id_heads "
+                        "(record_id, event_count, last_event_id, identity_digest, key_id, authenticator) "
+                        "VALUES (?, ?, ?, ?, ?, ?)",
+                        (record_id, count, last_event_id, digest, key_id, authenticator),
+                    )
             self._db.execute("PRAGMA user_version = 6")
             self._db.execute("COMMIT")
         except Exception:
