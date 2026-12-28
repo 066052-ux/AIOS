@@ -1,3 +1,10 @@
+from .gateway import (
+    AdapterFailure, AdapterResult, AdapterTimeout, ApprovalRequired,
+    GatewayError, GatewayResult, PermissionDecision, PermissionDecisionInvalid,
+    PermissionDenied, PermissionEffect, PermissionRequest, PermissionUnavailable,
+    PreparedToolCall, ToolGateway, ToolNotFound, ToolRegistry, ToolRequest,
+    ToolSchemaError, ToolSpec,
+)
 from .model_gateway import (
     FinishReason,
     MessageRole,
@@ -110,6 +117,11 @@ __all__ = [
     "EvidenceReference", "KEEContextResponse", "KnowledgeItem",
     "ApprovalEvent", "ApprovalEventType", "ApprovalRecord", "ApprovalService",
     "ApprovalStatus", "InMemoryApprovalStore", "SQLiteApprovalStore",
+    "AdapterFailure", "AdapterResult", "AdapterTimeout", "ApprovalRequired",
+    "GatewayError", "GatewayResult", "PermissionDecision", "PermissionDecisionInvalid",
+    "PermissionDenied", "PermissionEffect", "PermissionRequest", "PermissionUnavailable",
+    "PreparedToolCall", "ToolGateway", "ToolNotFound", "ToolRegistry", "ToolRequest",
+    "ToolSchemaError", "ToolSpec",
     "EvidenceItem", "EvidenceStatus", "Plan", "PlanStep", "RiskTier",
     "SideEffectClass", "TaskClass", "TaskEnvelope", "ToolCall",
     "ToolOutcome", "ToolResult", "RunRecord", "RunState",

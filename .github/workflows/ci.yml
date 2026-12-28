@@ -87,6 +87,9 @@ on:
       - feat/aios-agent-harness-h008-persistence-runtime-v1
       - feat/aios-agent-harness-h009-model-provider-gateway-v1
       - feat/aios-agent-harness-h010-runtime-orchestrator-v1
+      - feat/aios-agent-harness-h010c-readonly-runtime
+      - feat/aios-agent-harness-h010d-approval-gated-tools
+      - feat/aios-agent-harness-h010d1-tool-prepare
   pull_request:
     branches:
       - feat/aios-agent-harness-h010c-readonly-runtime
