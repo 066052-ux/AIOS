@@ -1744,12 +1744,14 @@ def _snapshot_v3_v4_chain_head_expectations(
         record_version = record.get("record_version")
         if isinstance(record_version, bool) or not isinstance(record_version, int) or record_version != version:
             raise ValueError("v3 record index version does not match legacy anchor")
+        record_events = events_by_record.pop(record_id, [])
         prefix = sorted(
-            (event for event in events_by_record.pop(record_id, []) if event.get("event_id", 0) <= last_id),
+            (event for event in record_events if event.get("event_id", 0) <= last_id),
             key=lambda event: event["event_id"],
         )
         if (
-            len(prefix) != version or not prefix or prefix[-1].get("event_id") != last_id
+            len(record_events) != len(prefix)
+            or len(prefix) != version or not prefix or prefix[-1].get("event_id") != last_id
             or prefix[-1].get("record_version") != version
             or _legacy_prefix_digest(prefix) != digest
         ):
