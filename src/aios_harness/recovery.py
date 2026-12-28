@@ -643,6 +643,49 @@ def _apply_recovery_schema_v2(connection: sqlite3.Connection) -> None:
     connection.execute("PRAGMA user_version = 2")
 
 
+def _apply_recovery_schema_v3(
+    connection: sqlite3.Connection,
+    prepared_anchors: tuple[tuple[Any, ...], ...],
+) -> None:
+    """Apply v2→v3 legacy anchors inside the caller-owned transaction."""
+    connection.execute("""
+        CREATE TABLE IF NOT EXISTS prepared_call_recovery_legacy_anchors (
+            record_id TEXT PRIMARY KEY,
+            prefix_last_event_id INTEGER NOT NULL CHECK(prefix_last_event_id > 0),
+            prefix_record_version INTEGER NOT NULL CHECK(prefix_record_version > 0),
+            prefix_digest TEXT NOT NULL,
+            key_id TEXT NOT NULL,
+            protocol_version INTEGER NOT NULL CHECK(protocol_version = 1),
+            anchored_at TEXT NOT NULL,
+            authenticator BLOB NOT NULL,
+            FOREIGN KEY(record_id) REFERENCES prepared_call_recovery(record_id) ON DELETE RESTRICT
+        )
+    """)
+    for (
+        record_id, last_event_id, record_version, prefix_digest,
+        key_id, anchored_at, authenticator,
+    ) in prepared_anchors:
+        existing = connection.execute(
+            "SELECT 1 FROM prepared_call_recovery_legacy_anchors WHERE record_id = ?",
+            (record_id,),
+        ).fetchone()
+        if existing is not None:
+            raise RecoveryIntegrityError(
+                "legacy recovery anchor already exists before schema migration"
+            )
+        connection.execute(
+            "INSERT INTO prepared_call_recovery_legacy_anchors "
+            "(record_id, prefix_last_event_id, prefix_record_version, prefix_digest, "
+            "key_id, protocol_version, anchored_at, authenticator) "
+            "VALUES (?, ?, ?, ?, ?, 1, ?, ?)",
+            (
+                record_id, last_event_id, record_version, prefix_digest,
+                key_id, anchored_at, authenticator,
+            ),
+        )
+    connection.execute("PRAGMA user_version = 3")
+
+
 def _apply_recovery_schema_v5(
     connection: sqlite3.Connection,
     prepared_key_ids: tuple[tuple[str, str], ...],
@@ -1559,42 +1602,7 @@ class SQLitePreparedCallRecoveryStore:
                 raise RecoveryVersionConflict(
                     "legacy recovery source changed while v3 anchors were being prepared"
                 )
-            self._db.execute("""
-                CREATE TABLE IF NOT EXISTS prepared_call_recovery_legacy_anchors (
-                    record_id TEXT PRIMARY KEY,
-                    prefix_last_event_id INTEGER NOT NULL CHECK(prefix_last_event_id > 0),
-                    prefix_record_version INTEGER NOT NULL CHECK(prefix_record_version > 0),
-                    prefix_digest TEXT NOT NULL,
-                    key_id TEXT NOT NULL,
-                    protocol_version INTEGER NOT NULL CHECK(protocol_version = 1),
-                    anchored_at TEXT NOT NULL,
-                    authenticator BLOB NOT NULL,
-                    FOREIGN KEY(record_id) REFERENCES prepared_call_recovery(record_id) ON DELETE RESTRICT
-                )
-            """)
-            for (
-                record_id, last_event_id, record_version, prefix_digest,
-                key_id, anchored_at, authenticator,
-            ) in prepared_anchors:
-                existing = self._db.execute(
-                    "SELECT 1 FROM prepared_call_recovery_legacy_anchors WHERE record_id = ?",
-                    (record_id,),
-                ).fetchone()
-                if existing is not None:
-                    raise RecoveryIntegrityError(
-                        "legacy recovery anchor already exists before schema migration"
-                    )
-                self._db.execute(
-                    "INSERT INTO prepared_call_recovery_legacy_anchors "
-                    "(record_id, prefix_last_event_id, prefix_record_version, prefix_digest, "
-                    "key_id, protocol_version, anchored_at, authenticator) "
-                    "VALUES (?, ?, ?, ?, ?, 1, ?, ?)",
-                    (
-                        record_id, last_event_id, record_version, prefix_digest,
-                        key_id, anchored_at, authenticator,
-                    ),
-                )
-            self._db.execute("PRAGMA user_version = 3")
+            _apply_recovery_schema_v3(self._db, prepared_anchors)
             self._db.execute("COMMIT")
         except Exception:
             if self._db.in_transaction:
