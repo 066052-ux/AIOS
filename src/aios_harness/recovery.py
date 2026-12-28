@@ -645,7 +645,7 @@ def _apply_recovery_schema_v2(connection: sqlite3.Connection) -> None:
 
 def _apply_recovery_schema_v5(
     connection: sqlite3.Connection,
-    prepared_key_ids: Sequence[tuple[str, str]],
+    prepared_key_ids: tuple[tuple[str, str], ...],
 ) -> None:
     """Apply v4→v5 key-identity writes inside the caller-owned transaction."""
     columns = {
