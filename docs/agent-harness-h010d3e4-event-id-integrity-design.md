@@ -1,6 +1,6 @@
 # H010-D3 Event ID Integrity and Schema v6 Design
 
-Status: design proposal; no schema v6 implementation is claimed.
+Status: Schema v6 authenticated event-identity-head implementation is present in PR #170; exact-head validation of the latest tamper-test additions is pending.
 Target: `src/aios_harness/recovery.py`
 Branch: `feat/aios-agent-harness-h010d3e4-fault-matrix`
 PR: #170 (Open / Draft / unmerged)
@@ -174,3 +174,24 @@ The first implementation slice uses a signed per-record event-identity head rath
 This provides tamper detection for every observed event ID, including middle IDs, without rewriting historical v1 event authenticators. The v6 migration anchors the exact mapping observed at migration time; it does not establish authenticity before that boundary. New records initialize the head at creation, and every subsequent append refreshes it atomically.
 
 This is an implementation refinement to the earlier per-event protocol-v2 proposal, not a claim that the v2 envelope or external allocator has shipped. The current local HMAC protector still performs signing inside SQLite transactions. A remote KMS adapter remains blocked until the separately documented prepare/sign-outside-transaction and local-verify/CAS-commit refactor is complete. Do not connect a network-backed signer or verifier to these call sites.
+
+## 12. Implemented Schema v6 contract and test boundary
+
+The current implementation uses `prepared_call_recovery_event_id_heads`, not the originally proposed per-event protocol-v2 envelope or external allocator.
+
+The table stores one authenticated identity head per recovery record:
+
+- `record_id`
+- `event_count`
+- `last_event_id`
+- `identity_digest`
+- `key_id`
+- `authenticator`
+
+The identity digest is computed from the complete ordered event mapping, including each event's ID, record version, type, payload JSON, timestamp, and event digest. The head authenticator binds the record ID, count, maximum ID, digest, key ID, and protocol version. Create and append refresh this head in the same SQLite transaction as the event and recovery-record changes. `get()`, `transition()`, and `list_events()` verify it before returning data or mutating state.
+
+The v5-to-v6 migration runs under `BEGIN IMMEDIATE`. It verifies the legacy anchor and authenticated event chain, validates the recovery record, then creates the identity head for the exact mapping observed at migration time. The schema version update is committed atomically with the new heads. This protects the observed mapping from subsequent changes; it cannot prove that the mapping was untampered before migration.
+
+Tamper coverage now includes event-ID swaps between two records and mutations/deletion of the identity-head fields. The identity-head tamper matrix exercises all three public access paths: `get()`, `list_events()`, and `transition()`. Exact-head CI for the expanded matrix remains pending until the latest PR HEAD completes.
+
+This implementation does not include a global ID allocator, does not bind event_id into the v1 per-event envelope, and does not provide remote-KMS-safe signing. The local protector still signs inside SQLite write transactions. The prepare/sign-outside-transaction and local-verify/CAS-commit refactor remains a prerequisite for any network-backed KMS.
