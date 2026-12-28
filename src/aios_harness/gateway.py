@@ -378,6 +378,11 @@ class ToolGateway:
 
         if decision.effect is PermissionEffect.DENY:
             raise PermissionDenied(decision.reason_code)
+        if (
+            spec.side_effect_class is SideEffectClass.CONSEQUENTIAL
+            and decision.effect is not PermissionEffect.REQUIRE_APPROVAL
+        ):
+            raise PermissionDecisionInvalid("consequential side effects must require explicit approval")
         if decision.effect is PermissionEffect.REQUIRE_APPROVAL:
             if request.approval_ref is None or self._approval_verifier is None:
                 raise ApprovalRequired("an action-scoped approval is required")
@@ -410,6 +415,7 @@ class ToolGateway:
                 raise GatewayError("adapter returned an invalid result contract")
             retryable = (
                 adapter_result.retryable
+                and adapter_result.outcome is ToolOutcome.FAILED
                 and spec.side_effect_class is SideEffectClass.NONE
                 and adapter_result.outcome not in {ToolOutcome.UNKNOWN, ToolOutcome.PARTIAL}
             )
