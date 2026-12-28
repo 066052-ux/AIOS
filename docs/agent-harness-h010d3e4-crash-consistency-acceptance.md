@@ -207,3 +207,13 @@ The documentation-only workflow run for `0ca1910` also completed successfully in
 - Supporting source-change CI: [#1519](https://github.com/066052-ux/AIOS/actions/runs/52286303732), head `9226f48`, also completed successfully; exact combined code-and-test head evidence is #1520 above.
 
 This closes the tested expiry-at-reconciliation boundary. Expiry occurring strictly after E2 inspection but during H003 restore remains a separate interleaving to test; the adapter's H004 consume check remains the final authorization gate and must continue to fail closed.
+
+
+## H004 expiry during H003 restore (2026-12-28)
+
+- Added a post-restore H004 expiry recheck in `resume_approved`. If the approval expires after E2 inspection but before D3 claim, the freshly restored H003 capability is discarded, H004 expiry is persisted, E2 reconciliation moves D3 to EXPIRED and repairs H002; no D3 execution claim or adapter invocation occurs.
+- Added `test_e4_h004_expired_during_restore_discards_h003_before_d3_claim` with a deterministic clock boundary: the first expiry check is pinned to approval time, and the post-restore check is pinned to `expires_at`.
+- The first exact-head run [#1524](https://github.com/066052-ux/AIOS/actions/runs/52286686181) failed: 1099 passed, 1 failed. The failure exposed a missing legal D3 transition APPROVED → EXPIRED; it was not an assertion or timing flake.
+- Added APPROVED → EXPIRED to the D3 transition allowlist.
+- Fixed exact-head run [#1525](https://github.com/066052-ux/AIOS/actions/runs/52286916164), code head `45e474c780ba5bd17d0d27b7b2d2890eb8065064`: **1100 passed in 38.21s**.
+- This validates the tested post-restore/pre-claim expiry interleaving. It does not establish exactly-once external side effects; D3 remains a no-replay claim boundary, and H004 consumption remains the final authorization gate.
