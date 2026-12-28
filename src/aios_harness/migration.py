@@ -2863,6 +2863,7 @@ def prepare_full_recovery_migration_sequence(
             _apply_recovery_schema_v2, _apply_recovery_schema_v3,
             _apply_recovery_schema_v4, _apply_recovery_schema_v5,
             _apply_recovery_schema_v6, _apply_recovery_schema_v7,
+            RecoveryVersionConflict,
         )
 
         while version < 7:
