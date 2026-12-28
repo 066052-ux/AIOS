@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from dataclasses import FrozenInstanceError, replace
 
+import json
+
 import pytest
 
 from aios_harness.recovery import HMACSHA256RecordProtector
@@ -148,7 +150,14 @@ def test_migration_bundle_verification_rejects_tampered_artifact_payload():
         payloads=(("record:a", "legacy_anchor", b"anchor"),),
     )
     artifact = bundle.artifacts[0]
-    tampered = replace(artifact, canonical_payload=artifact.canonical_payload + b"tampered")
+    domain = b"AIOS-H010-D3-MIGRATION-ARTIFACT-v1\\0"
+    envelope = json.loads(artifact.canonical_payload[len(domain):].decode("utf-8"))
+    envelope["payload_hex"] = b"tampered".hex()
+    tampered_payload = domain + json.dumps(
+        envelope, ensure_ascii=False, sort_keys=True,
+        separators=(",", ":"), allow_nan=False,
+    ).encode("utf-8")
+    tampered = replace(artifact, canonical_payload=tampered_payload)
     bad_bundle = replace(bundle, artifacts=(tampered,))
 
     with pytest.raises(ValueError, match="verification failed"):
