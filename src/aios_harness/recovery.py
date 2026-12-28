@@ -575,6 +575,46 @@ def _decode(raw: str) -> PreparedCallRecoveryRecord:
         raise RecoveryIntegrityError("stored recovery record is malformed or incompatible") from exc
 
 
+def _create_recovery_base_schema(connection: sqlite3.Connection) -> None:
+    """Create base recovery tables, index, and append-only triggers in caller transaction."""
+    connection.execute("""
+        CREATE TABLE IF NOT EXISTS prepared_call_recovery (
+            record_id TEXT PRIMARY KEY,
+            record_version INTEGER NOT NULL CHECK(record_version > 0),
+            state TEXT NOT NULL,
+            payload_json TEXT NOT NULL,
+            authenticator BLOB NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+    """)
+    connection.execute("""
+        CREATE TABLE IF NOT EXISTS prepared_call_recovery_events (
+            event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            record_id TEXT NOT NULL,
+            record_version INTEGER NOT NULL,
+            event_type TEXT NOT NULL,
+            payload_json TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            UNIQUE(record_id, record_version),
+            FOREIGN KEY(record_id) REFERENCES prepared_call_recovery(record_id) ON DELETE RESTRICT
+        )
+    """)
+    connection.execute("""
+        CREATE INDEX IF NOT EXISTS idx_prepared_call_recovery_events
+        ON prepared_call_recovery_events(record_id, event_id)
+    """)
+    connection.execute("""
+        CREATE TRIGGER IF NOT EXISTS prepared_call_recovery_events_no_update
+        BEFORE UPDATE ON prepared_call_recovery_events
+        BEGIN SELECT RAISE(ABORT, 'recovery audit events are append-only'); END
+    """)
+    connection.execute("""
+        CREATE TRIGGER IF NOT EXISTS prepared_call_recovery_events_no_delete
+        BEFORE DELETE ON prepared_call_recovery_events
+        BEGIN SELECT RAISE(ABORT, 'recovery audit events are append-only'); END
+    """)
+
+
 _RECOVERY_SCHEMA_V2_EVENT_COLUMNS = (
     ("integrity_status", "TEXT NOT NULL DEFAULT 'legacy_unverified' "
      "CHECK(integrity_status IN ('legacy_unverified', 'authenticated'))"),
@@ -709,36 +749,16 @@ class SQLitePreparedCallRecoveryStore:
                         "remote signing mode requires schema v7 before opening a database "
                         "with existing records; run the dedicated local migration workflow first"
                     )
-        self._db.executescript("""
-            CREATE TABLE IF NOT EXISTS prepared_call_recovery (
-                record_id TEXT PRIMARY KEY,
-                record_version INTEGER NOT NULL CHECK(record_version > 0),
-                state TEXT NOT NULL,
-                payload_json TEXT NOT NULL,
-                authenticator BLOB NOT NULL,
-                updated_at TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS prepared_call_recovery_events (
-                event_id INTEGER PRIMARY KEY AUTOINCREMENT,
-                record_id TEXT NOT NULL,
-                record_version INTEGER NOT NULL,
-                event_type TEXT NOT NULL,
-                payload_json TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                UNIQUE(record_id, record_version),
-                FOREIGN KEY(record_id) REFERENCES prepared_call_recovery(record_id) ON DELETE RESTRICT
-            );
-            CREATE INDEX IF NOT EXISTS idx_prepared_call_recovery_events
-                ON prepared_call_recovery_events(record_id, event_id);
-            CREATE TRIGGER IF NOT EXISTS prepared_call_recovery_events_no_update
-                BEFORE UPDATE ON prepared_call_recovery_events
-                BEGIN SELECT RAISE(ABORT, 'recovery audit events are append-only'); END;
-            CREATE TRIGGER IF NOT EXISTS prepared_call_recovery_events_no_delete
-                BEFORE DELETE ON prepared_call_recovery_events
-                BEGIN SELECT RAISE(ABORT, 'recovery audit events are append-only'); END;
-        """)
-        if version == 0:
-            self._db.execute("PRAGMA user_version = 1")
+        try:
+            self._db.execute("BEGIN IMMEDIATE")
+            _create_recovery_base_schema(self._db)
+            if version == 0:
+                self._db.execute("PRAGMA user_version = 1")
+            self._db.execute("COMMIT")
+        except sqlite3.Error as exc:
+            if self._db.in_transaction:
+                self._db.execute("ROLLBACK")
+            raise RecoveryStoreError("unable to initialize recovery base schema") from exc
         if version < 2:
             self._migrate_v2()
         self._validate_schema_v2()
