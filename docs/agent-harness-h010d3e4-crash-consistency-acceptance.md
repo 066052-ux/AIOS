@@ -182,3 +182,15 @@ The approval-creation and approval-binding failure rows now have targeted execut
 - These runs validate their respective PR code heads. This documentation update is docs-only and is not itself covered by either exact-head code run.
 
 The D3 claim-write failure, valid loser-cleanup scheduling, and H003 restore-authorization failure now have named executable tests and passing PR workflow evidence. H003 restore-operation failure after partial internal allocation, H004 revoke/expiry races before claim, unrelated-record contention, remaining durable-write crash/reopen boundaries, and the full tamper/audit failure matrix remain UNVERIFIED.
+
+
+## H004 revoke-after-restore / before-D3-claim race (2026-12-28)
+
+- Added `test_e4_h004_revoked_after_restore_before_d3_claim_discards_h003`.
+- Tested code head: `47c2876696025f33ae3e33f5c5338670b5b8ab28`.
+- Pull-request CI run: [#1517](https://github.com/066052-ux/AIOS/actions/runs/52285936103).
+- Result: **success** (the PR workflow's pytest step completed successfully).
+- The test revokes H004 after H003 restore returns but before `resume_approved` can claim D3. It asserts D3 remains APPROVED, H004 is REVOKED, the newly restored H003 handle is removed, H002 remains AWAITING_APPROVAL, and the adapter is never invoked.
+- This tests a deterministic revoke-at-boundary interleaving. It does not prove every possible concurrent expiry/revocation schedule or cross-process race.
+
+The documentation-only workflow run for `0ca1910` also completed successfully in CI #1516. It is separate from the code-head evidence above.
