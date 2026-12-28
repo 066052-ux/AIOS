@@ -1,0 +1,227 @@
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import hashlib
+import hmac
+import json
+
+import pytest
+
+from aios_harness.recovery import (
+    HMACSHA256RecordProtector,
+    PreparedCallRecoveryRecord,
+    PreparedCallState,
+    RecoveryProtectionError,
+    RecoveryVersionConflict,
+    SQLitePreparedCallRecoveryStore,
+)
+
+
+KEY_ID = "kms:recovery:test-v1"
+SIGNING_KEY = b"s" * 32
+
+
+def _record(record_id: str = "prepared:remote-create") -> PreparedCallRecoveryRecord:
+    now = datetime.now(timezone.utc).isoformat()
+    binding = {
+        "task_id": "task:1", "plan_id": "plan:1", "plan_version": 1,
+        "step_id": "step:1", "actor_ref": "actor:1", "scope": "tenant:1",
+        "tool_name": "crm", "tool_version": "v1", "action": "update",
+        "resource_ref": "customer:1", "side_effect_class": "consequential",
+        "arguments_digest": "a" * 64,
+    }
+    request_digest = hashlib.sha256(json.dumps(
+        binding, sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")).hexdigest()
+    return PreparedCallRecoveryRecord(
+        record_id=record_id, run_id="run:1", task_id="task:1",
+        plan_id="plan:1", plan_version=1, step_id="step:1",
+        actor_ref="actor:1", scope="tenant:1", tool_name="crm",
+        tool_version="v1", action="update", resource_ref="customer:1",
+        tool_spec_digest="c" * 64, argument_digest="a" * 64,
+        idempotency_key_digest=None, side_effect_class="consequential",
+        decision_ref="decision:1", decision_effect="require_approval",
+        decision_reason_code="approval_required",
+        decision_request_digest=request_digest, approval_ref=None,
+        policy_version="policy:v1", state=PreparedCallState.PREPARED,
+        version=1, created_at=now, updated_at=now,
+    )
+
+
+class _Signer:
+    def __init__(self, store_ref=None, fail_at: int | None = None):
+        self.store_ref = store_ref
+        self.fail_at = fail_at
+        self.calls: list[bytes] = []
+        self.transaction_states: list[bool] = []
+
+    def sign(self, key_id: str, canonical_payload: bytes) -> bytes:
+        assert key_id == KEY_ID
+        in_transaction = bool(
+            self.store_ref is not None and self.store_ref._db.in_transaction
+        )
+        self.transaction_states.append(in_transaction)
+        assert not in_transaction, "remote signer called inside SQLite transaction"
+        self.calls.append(canonical_payload)
+        if self.fail_at == len(self.calls):
+            raise RuntimeError("simulated KMS signing failure")
+        return hmac.new(SIGNING_KEY, canonical_payload, hashlib.sha256).digest()
+
+
+class _Verifier:
+    key_id = KEY_ID
+
+    def __init__(self, store_ref=None, reject: bool = False):
+        self.store_ref = store_ref
+        self.reject = reject
+        self.transaction_states: list[bool] = []
+
+    def verify(self, canonical_payload: bytes, authenticator: bytes) -> bool:
+        in_transaction = bool(
+            self.store_ref is not None and self.store_ref._db.in_transaction
+        )
+        self.transaction_states.append(in_transaction)
+        if self.reject:
+            return False
+        expected = hmac.new(SIGNING_KEY, canonical_payload, hashlib.sha256).digest()
+        return hmac.compare_digest(expected, authenticator)
+
+
+class _Resolver:
+    def __init__(self, verifier: _Verifier, store_ref=None):
+        self.verifier = verifier
+        self.store_ref = store_ref
+        self.calls = 0
+        self.transaction_states: list[bool] = []
+
+    def resolve_local(self, key_id: str) -> _Verifier:
+        self.calls += 1
+        in_transaction = bool(
+            self.store_ref is not None and self.store_ref._db.in_transaction
+        )
+        self.transaction_states.append(in_transaction)
+        assert not in_transaction, "local verifier resolution occurred inside SQLite transaction"
+        if key_id != KEY_ID:
+            raise KeyError(key_id)
+        return self.verifier
+
+
+def _open_store(tmp_path, name="remote-create.db", *, signer=None, verifier=None):
+    db = SQLitePreparedCallRecoveryStore(
+        str(tmp_path / name),
+        protector=HMACSHA256RecordProtector(b"p" * 32),
+        signer=signer,
+        signing_key_id=KEY_ID if signer is not None else None,
+        local_verifier_resolver=_Resolver(verifier) if signer is not None else None,
+    )
+    if signer is not None:
+        signer.store_ref = db
+        db._local_verifier_resolver.store_ref = db
+        verifier.store_ref = db
+    return db
+
+
+def test_remote_signatures_are_prepared_outside_transaction_and_verified_inside(tmp_path):
+    signer = _Signer()
+    verifier = _Verifier()
+    db = _open_store(tmp_path, signer=signer, verifier=verifier)
+    try:
+        record = _record()
+        db.create(record)
+
+        assert len(signer.calls) == 5
+        assert signer.transaction_states == [False] * 5
+        assert db._local_verifier_resolver.calls == 1
+        assert db._local_verifier_resolver.transaction_states == [False]
+        assert verifier.transaction_states == [True] * 5
+
+        stored = db.get(record.record_id)
+        assert stored == record
+        events = db.list_events(record.record_id)
+        assert len(events) == 1
+        assert events[0]["event_type"] == "record.created"
+        assert events[0]["event_id"] == 1
+    finally:
+        db.close()
+
+
+def test_remote_signing_failure_leaves_no_partial_record_or_event(tmp_path):
+    signer = _Signer(fail_at=3)
+    verifier = _Verifier()
+    db = _open_store(tmp_path, signer=signer, verifier=verifier)
+    try:
+        record = _record("prepared:signing-failure")
+        with pytest.raises(RuntimeError, match="KMS signing failure"):
+            db.create(record)
+
+        assert db._db.execute(
+            "SELECT 1 FROM prepared_call_recovery WHERE record_id = ?",
+            (record.record_id,),
+        ).fetchone() is None
+        assert db._db.execute(
+            "SELECT COUNT(*) FROM prepared_call_recovery_events"
+        ).fetchone()[0] == 0
+        assert db._db.execute(
+            "SELECT high_water FROM prepared_call_recovery_event_id_allocator WHERE singleton = 1"
+        ).fetchone()[0] == 1
+        assert verifier.transaction_states == []
+    finally:
+        db.close()
+
+
+def test_duplicate_create_consumes_signatures_but_does_not_reuse_bundle(tmp_path):
+    signer = _Signer()
+    verifier = _Verifier()
+    db = _open_store(tmp_path, signer=signer, verifier=verifier)
+    try:
+        record = _record("prepared:duplicate")
+        db.create(record)
+        first_bundle_calls = len(signer.calls)
+
+        with pytest.raises(RecoveryVersionConflict):
+            db.create(record)
+
+        assert len(signer.calls) == first_bundle_calls + 5
+        assert db._db.execute(
+            "SELECT COUNT(*) FROM prepared_call_recovery_events WHERE record_id = ?",
+            (record.record_id,),
+        ).fetchone()[0] == 1
+        assert db._db.execute(
+            "SELECT high_water FROM prepared_call_recovery_event_id_allocator WHERE singleton = 1"
+        ).fetchone()[0] == 2
+    finally:
+        db.close()
+
+
+def test_local_verification_failure_rolls_back_all_create_rows(tmp_path):
+    signer = _Signer()
+    verifier = _Verifier(reject=True)
+    db = _open_store(tmp_path, signer=signer, verifier=verifier)
+    try:
+        record = _record("prepared:verification-failure")
+        with pytest.raises(RecoveryProtectionError, match="local verification"):
+            db.create(record)
+
+        for table in (
+            "prepared_call_recovery",
+            "prepared_call_recovery_events",
+            "prepared_call_recovery_legacy_anchors",
+            "prepared_call_recovery_event_chain_heads",
+            "prepared_call_recovery_event_id_heads",
+        ):
+            assert db._db.execute(
+                f"SELECT COUNT(*) FROM {table}"
+            ).fetchone()[0] == 0
+        assert verifier.transaction_states == [True]
+    finally:
+        db.close()
+
+
+def test_remote_signing_configuration_must_be_complete(tmp_path):
+    with pytest.raises(RecoveryProtectionError, match="remote signing requires"):
+        SQLitePreparedCallRecoveryStore(
+            str(tmp_path / "incomplete.db"),
+            protector=HMACSHA256RecordProtector(b"p" * 32),
+            signer=_Signer(),
+            signing_key_id=KEY_ID,
+        )
