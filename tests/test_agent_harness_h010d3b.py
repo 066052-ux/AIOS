@@ -1,4 +1,6 @@
 from datetime import datetime, timezone
+import hashlib
+import json
 import sqlite3
 
 import pytest
@@ -17,13 +19,25 @@ from aios_harness.recovery import (
 
 def record(**updates):
     now = datetime.now(timezone.utc).isoformat()
+    binding = {
+        "task_id": "task:1", "plan_id": "plan:1", "plan_version": 1,
+        "step_id": "step:1", "actor_ref": "actor:1", "scope": "tenant:1",
+        "tool_name": "crm", "tool_version": "v1", "action": "update",
+        "resource_ref": "customer:1", "side_effect_class": "consequential",
+        "arguments_digest": "a" * 64,
+    }
+    request_digest = hashlib.sha256(json.dumps(
+        binding, sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")).hexdigest()
     values = dict(
         record_id="prepared:1", run_id="run:1", task_id="task:1",
         plan_id="plan:1", plan_version=1, step_id="step:1",
         actor_ref="actor:1", scope="tenant:1", tool_name="crm",
         tool_version="v1", action="update", resource_ref="customer:1",
         argument_digest="a" * 64, side_effect_class="consequential",
-        decision_ref="decision:1", approval_ref=None,
+        decision_ref="decision:1", decision_effect="require_approval",
+        decision_reason_code="approval_required",
+        decision_request_digest=request_digest, approval_ref=None,
         policy_version="policy:v1", state=PreparedCallState.PREPARED,
         version=1, created_at=now, updated_at=now,
     )
