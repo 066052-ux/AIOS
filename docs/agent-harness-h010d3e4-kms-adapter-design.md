@@ -405,3 +405,15 @@ Regression tests cover stable migration identity for the same snapshot, identity
 
 
 **Signing failure and retry semantics:** if the signer succeeds for earlier artifacts and then fails, those earlier remote signatures may already exist in the KMS audit trail, but the helper returns no partial bundle and the database remains untouched. A retry against the identical database/schema/snapshot derives the same migration ID and canonical artifact payloads; it may request signatures again. This is not an exactly-once KMS invocation guarantee. The eventual coordinator must treat any incomplete preparation as abandoned, never commit a subset, and only accept a complete bundle whose every artifact verifies locally against the unchanged snapshot.
+
+
+
+### 18.11 Authenticated migration artifact inventory
+
+The migration bundle primitive now includes a separately signed canonical manifest. The manifest binds the database and migration identity, source/target schema versions, snapshot digest, key identity, and a deterministically sorted inventory of every artifact. Each inventory entry includes the artifact's record ID, purpose, key ID, canonical-payload digest, and authenticator digest.
+
+Verification reconstructs the expected manifest from the received artifact tuple, requires byte-for-byte equality with the stored manifest payload, and verifies the manifest authenticator using the already-resolved local verifier before verifying individual artifacts. Removing an artifact, replacing an artifact, or modifying its authenticator therefore invalidates the inventory even if every remaining artifact is individually valid.
+
+Regression coverage includes truncating a two-artifact bundle and tampering with the manifest authenticator.
+
+**Scope boundary:** this closes artifact-inventory omission within the prepared bundle. It does not establish that the caller supplied a complete migration snapshot or complete set of migration artifacts. Only a future Store-integrated coordinator that derives the expected inventory from a validated database snapshot and compares it during the final transaction can establish that completeness. The migration primitive remains non-Store-integrated; no remote-KMS schema migration is claimed.
