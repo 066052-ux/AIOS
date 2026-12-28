@@ -164,6 +164,7 @@ from .reconciliation import (
 
 from .migration import (
     PreparedRecoveryMigrationArtifact,
+    PreparedRecoveryMigration,
     RecoveryMigrationSnapshotConflict,
     assert_recovery_migration_snapshot_unchanged,
     PreparedRecoveryMigrationBundle,
@@ -171,6 +172,8 @@ from .migration import (
     RecoveryMigrationStep,
     RecoveryMigrationPlan,
     build_recovery_migration_plan,
+    prepare_recovery_migration,
+    verify_prepared_recovery_migration,
     capture_recovery_migration_snapshot,
     prepare_recovery_migration_bundle,
     prepare_recovery_migration_bundle_from_snapshot,
@@ -182,6 +185,7 @@ from .migration import (
 
 __all__ += [
     "PreparedRecoveryMigrationArtifact",
+    "PreparedRecoveryMigration",
     "RecoveryMigrationSnapshotConflict",
     "assert_recovery_migration_snapshot_unchanged",
     "PreparedRecoveryMigrationBundle",
@@ -189,6 +193,8 @@ __all__ += [
     "RecoveryMigrationStep",
     "RecoveryMigrationPlan",
     "build_recovery_migration_plan",
+    "prepare_recovery_migration",
+    "verify_prepared_recovery_migration",
     "capture_recovery_migration_snapshot",
     "prepare_recovery_migration_bundle",
     "prepare_recovery_migration_bundle_from_snapshot",
