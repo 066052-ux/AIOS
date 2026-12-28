@@ -1330,6 +1330,7 @@ def _snapshot_v2_v3_anchor_expectations(
 
     expectations = []
     record_ids: set[str] = set()
+    global_event_ids: set[int] = set()
     for row in record_rows:
         record_id = row.get("record_id")
         raw = row.get("payload_json")
@@ -1353,6 +1354,14 @@ def _snapshot_v2_v3_anchor_expectations(
             raise ValueError("duplicate legacy recovery record_id")
         record_ids.add(record_id)
         events = sorted(events_by_record.pop(record_id, []), key=lambda item: item.get("event_id", -1))
+        for event in events:
+            event_id = event.get("event_id")
+            if (
+                isinstance(event_id, bool) or not isinstance(event_id, int)
+                or event_id < 1 or event_id in global_event_ids
+            ):
+                raise ValueError("legacy recovery event IDs must be globally unique positive integers")
+            global_event_ids.add(event_id)
         if len(events) != record.version:
             raise ValueError("legacy recovery event count does not match authenticated record version")
         if [event.get("record_version") for event in events] != list(range(1, record.version + 1)):
@@ -1372,6 +1381,7 @@ def _snapshot_v2_v3_anchor_expectations(
 def _v2_v3_anchor_manifest_payload(
     migration: PreparedRecoveryMigration,
     anchors: tuple[PreparedRecoveryLegacyAnchor, ...],
+    legacy_record_key_id: str,
 ) -> bytes:
     inventory = [
         {
@@ -1390,6 +1400,7 @@ def _v2_v3_anchor_manifest_payload(
         "database_id": migration.snapshot.database_id,
         "migration_id": migration.plan.migration_id,
         "protocol_version": 1,
+        "legacy_record_key_id": legacy_record_key_id,
         "snapshot_digest": migration.snapshot.digest.hex(),
         "source_schema_version": 2,
         "target_schema_version": 3,
@@ -1444,7 +1455,9 @@ def prepare_recovery_migration_v2_to_v3(
             authenticator=authenticator,
         ))
     anchor_tuple = tuple(anchors)
-    manifest = _v2_v3_anchor_manifest_payload(migration, anchor_tuple)
+    manifest = _v2_v3_anchor_manifest_payload(
+        migration, anchor_tuple, legacy_record_key_id,
+    )
     manifest_authenticator = signer.sign(signing_key_id, manifest)
     if not isinstance(manifest_authenticator, bytes) or not manifest_authenticator:
         raise ValueError("legacy anchor manifest signer must return non-empty bytes")
@@ -1502,7 +1515,9 @@ def verify_prepared_recovery_migration_v2_to_v3(
         )
         if not verifier.verify(payload, anchor.authenticator):
             raise ValueError("prepared legacy anchor signature verification failed")
-    expected_manifest = _v2_v3_anchor_manifest_payload(migration, prepared.anchors)
+    expected_manifest = _v2_v3_anchor_manifest_payload(
+        migration, prepared.anchors, prepared.legacy_record_key_id,
+    )
     if (
         prepared.manifest_payload != expected_manifest
         or not verifier.verify(prepared.manifest_payload, prepared.manifest_authenticator)
