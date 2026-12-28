@@ -633,6 +633,8 @@ def _snapshot_derived_migration_payloads(
             raise ValueError("snapshot contains malformed table inventory")
         if not table["present"] and (columns or rows):
             raise ValueError("absent snapshot table cannot contain columns or rows")
+        if table["present"] and not columns:
+            raise ValueError("present snapshot table must contain column metadata")
         if any(
             not isinstance(column, list) or len(column) != 5
             or not isinstance(column[0], str) or not column[0]
