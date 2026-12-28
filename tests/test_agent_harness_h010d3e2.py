@@ -1342,6 +1342,38 @@ def test_e4_spawned_process_killed_after_adapter_return_before_terminal_is_not_r
     replay_checkpoints.close()
 
 
+def test_e4_h004_revoked_after_restore_before_d3_claim_discards_h003(tmp_path, monkeypatch):
+    case = make_case(tmp_path)
+    runtime, approval, adapter, _, recovery, checkpoints, request, pending, record, _ = case
+    approval.approve(pending.approval_ref, approver_ref="approver:1")
+    prepared_before = set(runtime.tool_gateway._prepared)
+    original_restore = runtime.recovery_coordinator.restore
+    restored_refs = []
+
+    def restore_then_revoke(*args, **kwargs):
+        restored = original_restore(*args, **kwargs)
+        restored_refs.append(restored.prepared.prepared_call_ref)
+        approval.revoke(pending.approval_ref, actor_ref="approver:1")
+        return restored
+
+    monkeypatch.setattr(runtime.recovery_coordinator, "restore", restore_then_revoke)
+    with pytest.raises(ToolRuntimePolicyError, match="H004 approval changed before restart execution"):
+        runtime.resume_approved(
+            request, recovery_record_id=pending.recovery_record_id,
+            tool_spec_digest=record.tool_spec_digest, policy_version="policy:e2:v1",
+            authorize_restart=lambda submitted: True,
+        )
+
+    assert len(restored_refs) == 1
+    assert recovery.get(pending.recovery_record_id).state is PreparedCallState.APPROVED
+    assert approval.get(pending.approval_ref).status is ApprovalStatus.REVOKED
+    assert set(runtime.tool_gateway._prepared) == prepared_before
+    assert adapter.calls == []
+    checkpoint = checkpoints.load(request.run_id)
+    assert checkpoint.run.state is RunState.AWAITING_APPROVAL
+    assert checkpoint.steps[0].state is StepState.AWAITING_APPROVAL
+
+
 def test_e4_h004_revoked_after_durable_claim_blocks_adapter_invocation(tmp_path):
     case = make_case(tmp_path)
     runtime, approval, adapter, _, recovery, checkpoints, request, pending, record, _ = case
