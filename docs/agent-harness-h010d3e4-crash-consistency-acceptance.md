@@ -101,3 +101,33 @@ No automatic retry after claim. No claim of exactly-once external effects. No cr
 ## CI trigger
 
 The pull request target branch `feat/aios-agent-harness-h010d3e3-checkpoint-state-guard` is explicitly included in the base branch workflow's `pull_request.branches` filter. CI evidence must be recorded against the exact PR head commit; a push-triggered run on the base branch is not a substitute for PR validation.
+
+
+## Current executable evidence inventory (2026-12-28)
+
+Exact-head CI evidence:
+- Commit: `f40e53e5cd783192a483f26492c895f0a83cefc2`
+- Pull-request workflow run: [#1500](https://github.com/066052-ux/AIOS/actions/runs/52282292471)
+- Result: 1092 passed in 35.83s.
+- This establishes that the repository test suite passed on this exact head. It does not establish that every E4 acceptance row below is covered.
+
+| Acceptance area | Executable test evidence currently present | Status |
+|---|---|---|
+| E2 state-only / no H003 access | `test_e2_state_only_reconciliation_never_touches_h003_capabilities` | Implemented; exact-head suite passed |
+| Audit append failure rolls back transition | `test_recovery_audit_append_failure_rolls_back_state_transition` | Implemented; exact-head suite passed |
+| H003 discard/invoke race | `test_h003_discard_and_invoke_race_consumes_capability_at_most_once` | Implemented; exact-head suite passed; in-process thread race only |
+| Two independent Runtime instances / shared D3 claim | `test_e4_two_independent_runtime_instances_race_claim_once` | Implemented; exact-head suite passed; not a cross-process test |
+| H002 RUNNING checkpoint failure after claim | `test_e4_running_checkpoint_persist_failure_after_claim_never_invokes_adapter` | Implemented; exact-head suite passed |
+| Adapter return / D3 terminal persistence failure | `test_e4_terminal_recovery_persistence_failure_after_adapter_is_not_replayed` | Implemented; exact-head suite passed |
+| Child process killed after claim, before adapter | `test_e4_spawned_process_killed_after_claim_before_adapter_is_not_replayed` | Implemented; exact-head suite passed |
+| Child process killed after adapter return, before terminal persistence | `test_e4_spawned_process_killed_after_adapter_return_before_terminal_is_not_replayed` | Implemented; exact-head suite passed |
+| H004 revoke after durable claim | `test_e4_h004_revoked_after_durable_claim_blocks_adapter_invocation` | Implemented; exact-head suite passed |
+| H004 consumption storage failure after claim | `test_e4_h004_consumption_storage_failure_after_claim_never_invokes_adapter` | Implemented; exact-head suite passed |
+| H002 terminal checkpoint repair from D3 | `test_e4_terminal_checkpoint_persist_failure_is_repaired_from_d3_without_replay` | Implemented; exact-head suite passed |
+| H006 evaluation failure after terminal checkpoint | `test_e4_h006_evaluation_failure_after_terminal_checkpoint_does_not_replay` | Implemented; exact-head suite passed |
+| H003 cleanup on prepare / restore failure paths | `test_e4_prepare_discards_h003_capability_when_tool_spec_binding_fails`; `test_e4_prepare_discards_h003_capability_when_d3_record_creation_fails`; `test_e4_restart_discards_restored_h003_capability_when_h004_read_fails`; `test_e4_restart_discards_h003_and_marks_claim_unknown_when_checkpoint_read_fails` | Implemented; exact-head suite passed |
+| Snapshot witness retry after ledger commit / replay completion interruption | `test_retry_recovers_after_ledger_commit_before_replay_completion`; `test_interrupted_apply_resumes_from_idempotent_ledger_commits`; `test_completion_marker_failure_recovers_after_all_ledger_commits` | Implemented; exact-head suite passed |
+
+The following acceptance areas remain UNVERIFIED until dedicated deterministic tests and exact-head evidence are added: each applicable pre-claim failure boundary (D3 create, H004 pending creation, approval-reference binding, H002 awaiting-approval write, H004 approval commit and D3 approval synchronization); H003 restore authorization/restore failure injection; H004 revoke/expiry races before claim under repeated independent workers; D3 claim write failure and losing-worker cleanup; unrelated-record contention; the full matrix of HMAC/request digest/ToolSpec/policy/approval/checkpoint tampering; process restart after every applicable durable write boundary; and audit sink failures at every lifecycle stage. Existing tests for request binding, ToolSpec/policy mismatch, authentication-key mismatch, CAS, and selected checkpoint failures are useful partial coverage but do not replace the full matrix.
+
+Do not infer cross-process concurrency from the independent-Runtime in-process test. Do not infer exactly-once external effects from the at-most-once durable claim boundary.
