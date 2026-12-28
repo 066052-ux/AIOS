@@ -462,3 +462,124 @@ def test_reconciler_reads_checkpoint_after_store_reopen(tmp_path):
     assert result.checkpoint_state is RunState.AWAITING_APPROVAL
     assert adapter.calls == []
     assert policy.calls == 1
+
+
+def _consume_approval_for_case(case):
+    _, approval, _, _, _, _, _, pending, record, _ = case
+    approval_record = approval.get(pending.approval_ref)
+    decision = PermissionDecision(
+        decision_ref=record.decision_ref, effect=PermissionEffect.REQUIRE_APPROVAL,
+        reason_code=record.decision_reason_code,
+        request_digest=record.decision_request_digest, plan_id=record.plan_id,
+        plan_version=record.plan_version, actor_ref=record.actor_ref,
+        scope=record.scope, tool_name=record.tool_name, action=record.action,
+        resource_ref=record.resource_ref,
+    )
+    assert approval.verify(pending.approval_ref, approval_record.permission_request, decision)
+
+
+def _move_checkpoint_to_running(case):
+    _, _, _, _, _, checkpoints, request, _, _, _ = case
+    checkpoint = checkpoints.load(request.run_id)
+    now_run = transition_run(
+        checkpoint.run, RunState.READY, actor="test", reason="test_ready",
+        expected_version=checkpoint.run.version,
+    )
+    now_run = transition_run(
+        now_run, RunState.RUNNING, actor="test", reason="test_running",
+        expected_version=now_run.version,
+    )
+    step = checkpoint.steps[0]
+    step = transition_step(
+        step, StepState.READY, actor="test", reason="test_ready",
+        expected_version=step.version,
+    )
+    step = transition_step(
+        step, StepState.RUNNING, actor="test", reason="test_running",
+        expected_version=step.version,
+    )
+    checkpoints.save(
+        replace(
+            checkpoint, run=now_run, steps=(step,),
+            checkpoint_version=checkpoint.checkpoint_version + 1,
+        ),
+        expected_version=checkpoint.checkpoint_version,
+    )
+
+
+def test_terminal_failure_repairs_running_checkpoint_without_adapter(tmp_path):
+    case = make_case(tmp_path)
+    _, approval, adapter, _, recovery, _, request, pending, record, _ = case
+    approval.approve(pending.approval_ref, approver_ref="approver:1")
+    recovery.transition(
+        pending.recovery_record_id, expected_version=2,
+        new_state=PreparedCallState.APPROVED, reason_code="approved",
+    )
+    recovery.transition(
+        pending.recovery_record_id, expected_version=3,
+        new_state=PreparedCallState.EXECUTION_CLAIMED, reason_code="claimed",
+    )
+    _consume_approval_for_case(case)
+    recovery.transition(
+        pending.recovery_record_id, expected_version=4,
+        new_state=PreparedCallState.FAILED, reason_code="adapter_failed",
+    )
+    _move_checkpoint_to_running(case)
+
+    result = reconcile(case)
+
+    assert result.classification is RestartRecoveryClass.FAILED
+    assert result.checkpoint_repaired is True
+    assert result.checkpoint_state is RunState.FAILED
+    assert case[5].load(request.run_id).steps[0].state is StepState.FAILED
+    assert adapter.calls == []
+
+
+def test_expired_h004_approval_is_synchronized_and_checkpoint_expires(tmp_path):
+    from aios_harness.approval import ApprovalExpired
+
+    case = make_case(tmp_path)
+    _, approval, adapter, _, recovery, checkpoints, request, pending, _, _ = case
+    approval_record = approval.get(pending.approval_ref)
+    with pytest.raises(ApprovalExpired):
+        approval.approve(
+            pending.approval_ref, approver_ref="approver:1",
+            at=approval_record.expires_at,
+        )
+
+    result = reconcile(case)
+
+    assert result.classification is RestartRecoveryClass.EXPIRED
+    assert recovery.get(pending.recovery_record_id).state is PreparedCallState.EXPIRED
+    assert result.checkpoint_state is RunState.EXPIRED
+    assert checkpoints.load(request.run_id).steps[0].state is StepState.CANCELLED
+    assert adapter.calls == []
+
+
+def test_reconciled_record_is_never_reopened_or_executed(tmp_path):
+    case = make_case(tmp_path)
+    _, _, adapter, _, recovery, _, _, pending, _, _ = case
+    recovery.transition(
+        pending.recovery_record_id, expected_version=2,
+        new_state=PreparedCallState.APPROVED, reason_code="approved",
+    )
+    recovery.transition(
+        pending.recovery_record_id, expected_version=3,
+        new_state=PreparedCallState.EXECUTION_CLAIMED, reason_code="claimed",
+    )
+    recovery.transition(
+        pending.recovery_record_id, expected_version=4,
+        new_state=PreparedCallState.UNKNOWN, reason_code="interrupted",
+    )
+    recovery.transition(
+        pending.recovery_record_id, expected_version=5,
+        new_state=PreparedCallState.RECONCILED, reason_code="business_reconciliation_recorded",
+    )
+
+    result = reconcile(case)
+
+    assert result.classification is RestartRecoveryClass.CONFLICT
+    assert result.reason_code == "unlisted_state_combination_fail_closed"
+    assert recovery.get(pending.recovery_record_id).state is PreparedCallState.RECONCILED
+    assert adapter.calls == []
+
