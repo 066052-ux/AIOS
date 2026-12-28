@@ -1344,8 +1344,9 @@ class SQLitePreparedCallRecoveryStore:
                 "SELECT * FROM prepared_call_recovery WHERE record_id = ?", (record_id,)
             ).fetchone()
             if parent_row is not None:
-                # Event listing authenticates its own chain and the indexed version,
-                # without making unrelated record-payload authentication a prerequisite.
+                # Verify the parent record as well as the complete event chain before
+                # returning any page; a valid event stream cannot mask a corrupt record.
+                self._load_row(parent_row)
                 self._verify_legacy_anchor(record_id)
                 self._verify_event_chain_head(record_id)
             rows = self._db.execute(
