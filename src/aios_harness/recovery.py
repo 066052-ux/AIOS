@@ -846,7 +846,7 @@ class SQLitePreparedCallRecoveryStore:
         )
 
     def _verify_event_chain_head(self, record_id: str) -> None:
-        """Verify that the v4 baseline head equals its authenticated legacy anchor."""
+        """Verify the authenticated chain head and every post-anchor event."""
         head = self._db.execute(
             "SELECT last_event_id, last_record_version, chain_digest, key_id, "
             "protocol_version, authenticator FROM prepared_call_recovery_event_chain_heads "
@@ -856,8 +856,14 @@ class SQLitePreparedCallRecoveryStore:
             "SELECT prefix_last_event_id, prefix_record_version, prefix_digest, key_id "
             "FROM prepared_call_recovery_legacy_anchors WHERE record_id = ?", (record_id,),
         ).fetchone()
+        record_row = self._db.execute(
+            "SELECT record_version FROM prepared_call_recovery WHERE record_id = ?",
+            (record_id,),
+        ).fetchone()
         if head is None or anchor is None:
             raise RecoveryIntegrityError("recovery event-chain head or legacy anchor is missing")
+        if record_row is None:
+            raise RecoveryRecordNotFound(record_id)
         if head["key_id"] != self._protector.key_id or head["key_id"] != anchor["key_id"]:
             raise RecoveryIntegrityError("recovery event-chain-head key identity is unavailable")
         if head["protocol_version"] != 1:
@@ -875,11 +881,130 @@ class SQLitePreparedCallRecoveryStore:
         ):
             raise RecoveryIntegrityError("recovery event-chain-head authentication failed")
         if (
-            head["last_event_id"] != anchor["prefix_last_event_id"]
-            or head["last_record_version"] != anchor["prefix_record_version"]
-            or head["chain_digest"] != anchor["prefix_digest"]
+            head["last_event_id"] < anchor["prefix_last_event_id"]
+            or head["last_record_version"] < anchor["prefix_record_version"]
+            or head["last_event_id"] == anchor["prefix_last_event_id"]
+            and (
+                head["last_record_version"] != anchor["prefix_record_version"]
+                or head["chain_digest"] != anchor["prefix_digest"]
+            )
         ):
-            raise RecoveryIntegrityError("recovery event-chain-head baseline does not match legacy anchor")
+            raise RecoveryIntegrityError("recovery event-chain-head position precedes or conflicts with legacy anchor")
+
+        previous_event_id = anchor["prefix_last_event_id"]
+        previous_version = anchor["prefix_record_version"]
+        previous_digest = anchor["prefix_digest"]
+        events = self._db.execute(
+            "SELECT event_id, record_version, event_type, payload_json, created_at, "
+            "integrity_status, protocol_version, key_id, previous_digest, event_digest, authenticator "
+            "FROM prepared_call_recovery_events WHERE record_id = ? AND event_id > ? "
+            "ORDER BY event_id",
+            (record_id, anchor["prefix_last_event_id"]),
+        ).fetchall()
+        for event in events:
+            if (
+                event["event_id"] <= previous_event_id
+                or event["record_version"] != previous_version + 1
+                or event["integrity_status"] != "authenticated"
+                or event["protocol_version"] != 1
+                or event["key_id"] != self._protector.key_id
+                or event["previous_digest"] != previous_digest
+            ):
+                raise RecoveryIntegrityError("recovery authenticated event chain linkage is invalid")
+            try:
+                payload = json.loads(event["payload_json"])
+            except (TypeError, json.JSONDecodeError) as exc:
+                raise RecoveryIntegrityError("recovery authenticated event JSON is malformed") from exc
+            if not isinstance(payload, dict):
+                raise RecoveryIntegrityError("recovery authenticated event payload must be an object")
+            envelope = _canonical_event_envelope(
+                record_id=record_id,
+                record_version=event["record_version"],
+                event_type=event["event_type"],
+                payload=payload,
+                created_at=event["created_at"],
+                previous_digest=event["previous_digest"],
+                key_id=event["key_id"],
+                protocol_version=event["protocol_version"],
+            )
+            digest = _audit_event_digest(envelope)
+            if not _verify_audit_event_authenticator(
+                self._protector, envelope, digest, event["authenticator"],
+            ) or not isinstance(event["event_digest"], bytes) or not hmac.compare_digest(
+                digest, event["event_digest"],
+            ):
+                raise RecoveryIntegrityError("recovery authenticated event integrity verification failed")
+            previous_event_id = event["event_id"]
+            previous_version = event["record_version"]
+            previous_digest = digest.hex()
+
+        if (
+            head["last_event_id"] != previous_event_id
+            or head["last_record_version"] != previous_version
+            or head["chain_digest"] != previous_digest
+            or record_row["record_version"] != head["last_record_version"]
+        ):
+            raise RecoveryIntegrityError("recovery event-chain head does not match authenticated event history")
+
+    def _append_authenticated_event(
+        self, *, record_id: str, record_version: int, event_type: str,
+        payload: dict[str, Any], created_at: str,
+    ) -> None:
+        """Append one signed event and advance its authenticated head in the caller's transaction."""
+        head = self._db.execute(
+            "SELECT last_event_id, last_record_version, chain_digest, key_id "
+            "FROM prepared_call_recovery_event_chain_heads WHERE record_id = ?",
+            (record_id,),
+        ).fetchone()
+        if head is None or head["key_id"] != self._protector.key_id:
+            raise RecoveryIntegrityError("recovery event-chain head is unavailable for append")
+        if record_version != head["last_record_version"] + 1:
+            raise RecoveryIntegrityError("recovery event version is not the next chain position")
+        previous_digest = head["chain_digest"]
+        envelope = _canonical_event_envelope(
+            record_id=record_id,
+            record_version=record_version,
+            event_type=event_type,
+            payload=payload,
+            created_at=created_at,
+            previous_digest=previous_digest,
+            key_id=self._protector.key_id,
+        )
+        digest = _audit_event_digest(envelope)
+        authenticator = _audit_event_authenticator(self._protector, envelope, digest)
+        payload_json = json.dumps(
+            payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False,
+        )
+        cursor = self._db.execute(
+            "INSERT INTO prepared_call_recovery_events "
+            "(record_id, record_version, event_type, payload_json, created_at, "
+            "integrity_status, protocol_version, key_id, previous_digest, event_digest, authenticator) "
+            "VALUES (?, ?, ?, ?, ?, 'authenticated', 1, ?, ?, ?, ?)",
+            (
+                record_id, record_version, event_type, payload_json, created_at,
+                self._protector.key_id, previous_digest, digest, authenticator,
+            ),
+        )
+        last_event_id = cursor.lastrowid
+        canonical_head = _canonical_event_chain_head(
+            record_id=record_id,
+            last_event_id=last_event_id,
+            last_record_version=record_version,
+            chain_digest=digest.hex(),
+            key_id=self._protector.key_id,
+        )
+        head_authenticator = _event_chain_head_authenticator(self._protector, canonical_head)
+        self._db.execute(
+            "UPDATE prepared_call_recovery_event_chain_heads SET last_event_id = ?, "
+            "last_record_version = ?, chain_digest = ?, key_id = ?, protocol_version = 1, "
+            "authenticator = ? WHERE record_id = ?",
+            (
+                last_event_id, record_version, digest.hex(), self._protector.key_id,
+                head_authenticator, record_id,
+            ),
+        )
+        if self._db.execute("SELECT changes()").fetchone()[0] != 1:
+            raise RecoveryIntegrityError("recovery event-chain head update did not affect one record")
 
     def _verify_legacy_anchor(self, record_id: str) -> None:
         """Verify the authenticated migration-time prefix, not post-anchor events."""
@@ -1081,9 +1206,17 @@ class SQLitePreparedCallRecoveryStore:
                 )
                 if self._db.execute("SELECT changes()").fetchone()[0] != 1:
                     raise RecoveryVersionConflict("recovery record changed concurrently")
-                self._db.execute(
-                    "INSERT INTO prepared_call_recovery_events(record_id, record_version, event_type, payload_json, created_at) VALUES (?, ?, ?, ?, ?)",
-                    (record_id, updated.version, "record.transitioned", event, now),
+                self._append_authenticated_event(
+                    record_id=record_id,
+                    record_version=updated.version,
+                    event_type="record.transitioned",
+                    payload={
+                        "from_state": current.state.value,
+                        "to_state": new_state.value,
+                        "reason_code": reason_code,
+                        "approval_ref": updated.approval_ref,
+                    },
+                    created_at=now,
                 )
                 self._db.execute("COMMIT")
                 return updated
