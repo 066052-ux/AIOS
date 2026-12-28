@@ -11,6 +11,7 @@ import hashlib
 import json
 import sqlite3
 from dataclasses import dataclass
+from datetime import datetime, timezone
 
 from .authentication import (
     LocalPreparedCallVerifier,
@@ -1194,6 +1195,358 @@ def apply_recovery_migration_v1_to_v2(
         from .recovery import _apply_recovery_schema_v2
 
         _apply_recovery_schema_v2(connection)
+        connection.execute("COMMIT")
+    except Exception:
+        if connection.in_transaction:
+            connection.execute("ROLLBACK")
+        raise
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedRecoveryLegacyAnchor:
+    """One typed v2→v3 legacy-prefix anchor signed before the write transaction."""
+
+    record_id: str
+    prefix_last_event_id: int
+    prefix_record_version: int
+    prefix_digest: str
+    key_id: str
+    anchored_at: str
+    authenticator: bytes
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.record_id, str) or not self.record_id:
+            raise ValueError("legacy anchor record_id must be non-empty")
+        for name in ("prefix_last_event_id", "prefix_record_version"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise ValueError(f"legacy anchor {name} must be a positive integer")
+        if not isinstance(self.prefix_digest, str) or len(self.prefix_digest) != 64:
+            raise ValueError("legacy anchor prefix_digest must be a SHA-256 hex digest")
+        try:
+            bytes.fromhex(self.prefix_digest)
+        except ValueError as exc:
+            raise ValueError("legacy anchor prefix_digest must be a SHA-256 hex digest") from exc
+        if not isinstance(self.key_id, str) or not self.key_id:
+            raise ValueError("legacy anchor key_id must be non-empty")
+        if not isinstance(self.anchored_at, str) or not self.anchored_at:
+            raise ValueError("legacy anchor anchored_at must be non-empty")
+        if not isinstance(self.authenticator, bytes) or not self.authenticator:
+            raise ValueError("legacy anchor authenticator must be non-empty bytes")
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedRecoveryV2ToV3:
+    """Snapshot-bound migration plan plus the complete typed legacy-anchor set."""
+
+    migration: PreparedRecoveryMigration
+    legacy_record_key_id: str
+    anchors: tuple[PreparedRecoveryLegacyAnchor, ...]
+    manifest_payload: bytes
+    manifest_authenticator: bytes
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.migration, PreparedRecoveryMigration):
+            raise TypeError("migration must be a PreparedRecoveryMigration")
+        if not isinstance(self.legacy_record_key_id, str) or not self.legacy_record_key_id:
+            raise ValueError("legacy_record_key_id must be non-empty")
+        if not isinstance(self.anchors, tuple) or any(
+            not isinstance(item, PreparedRecoveryLegacyAnchor) for item in self.anchors
+        ):
+            raise ValueError("anchors must be a tuple of PreparedRecoveryLegacyAnchor")
+        if not isinstance(self.manifest_payload, bytes) or not self.manifest_payload:
+            raise ValueError("anchor manifest payload must be non-empty bytes")
+        if not isinstance(self.manifest_authenticator, bytes) or not self.manifest_authenticator:
+            raise ValueError("anchor manifest authenticator must be non-empty bytes")
+        identities = [item.record_id for item in self.anchors]
+        if identities != sorted(identities) or len(identities) != len(set(identities)):
+            raise ValueError("legacy anchors must be unique and sorted by record_id")
+
+
+_V2_V3_ANCHOR_MANIFEST_DOMAIN = b"AIOS-H010-D3-V2-V3-ANCHOR-MANIFEST-v1\\0"
+
+
+def _snapshot_v2_v3_anchor_expectations(
+    snapshot: RecoveryMigrationSnapshot,
+    legacy_record_verifier: LocalPreparedCallVerifier,
+    legacy_record_key_id: str,
+) -> tuple[tuple[str, int, int, str], ...]:
+    """Validate v2 records/events and derive the exact legacy-prefix inventory."""
+    if snapshot.schema_version != 2:
+        raise ValueError("legacy anchor preparation requires a schema v2 snapshot")
+    if getattr(legacy_record_verifier, "key_id", None) != legacy_record_key_id:
+        raise ValueError("legacy record verifier key identity does not match legacy_record_key_id")
+    try:
+        envelope = json.loads(snapshot.canonical_payload)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("migration snapshot payload is malformed") from exc
+    tables = envelope.get("tables")
+    if not isinstance(tables, list):
+        raise ValueError("migration snapshot table inventory is malformed")
+
+    def table_rows(name: str) -> tuple[list[str], list[dict[str, object]]]:
+        matches = [item for item in tables if isinstance(item, dict) and item.get("name") == name]
+        if len(matches) != 1 or matches[0].get("present") is not True:
+            raise ValueError(f"schema v2 snapshot is missing {name}")
+        item = matches[0]
+        columns, rows = item.get("columns"), item.get("rows")
+        if not isinstance(columns, list) or not isinstance(rows, list):
+            raise ValueError(f"schema v2 snapshot table {name} is malformed")
+        names = [column[0] for column in columns if isinstance(column, list) and column]
+        if len(names) != len(columns) or len(names) != len(set(names)):
+            raise ValueError(f"schema v2 snapshot table {name} has invalid columns")
+        result = []
+        for row in rows:
+            if not isinstance(row, list) or len(row) != len(names):
+                raise ValueError(f"schema v2 snapshot table {name} has malformed row")
+            values = {}
+            for column, value in zip(names, row):
+                if isinstance(value, dict) and set(value) == {"$blob_hex"}:
+                    try:
+                        value = bytes.fromhex(value["$blob_hex"])
+                    except (TypeError, ValueError) as exc:
+                        raise ValueError(f"schema v2 snapshot table {name} has malformed BLOB") from exc
+                values[column] = value
+            result.append(values)
+        return names, result
+
+    from .recovery import _decode, _legacy_prefix_digest
+
+    record_columns, record_rows = table_rows("prepared_call_recovery")
+    event_columns, event_rows = table_rows("prepared_call_recovery_events")
+    required_record = {"record_id", "record_version", "state", "payload_json", "authenticator"}
+    required_event = {
+        "event_id", "record_id", "record_version", "event_type", "payload_json", "created_at",
+    }
+    if not required_record.issubset(record_columns) or not required_event.issubset(event_columns):
+        raise ValueError("schema v2 snapshot lacks required recovery record/event columns")
+
+    events_by_record: dict[str, list[dict[str, object]]] = {}
+    for event in event_rows:
+        record_id = event.get("record_id")
+        if not isinstance(record_id, str) or not record_id:
+            raise ValueError("legacy event has an invalid record_id")
+        events_by_record.setdefault(record_id, []).append(event)
+
+    expectations = []
+    record_ids: set[str] = set()
+    for row in record_rows:
+        record_id = row.get("record_id")
+        raw = row.get("payload_json")
+        authenticator = row.get("authenticator")
+        if (
+            not isinstance(record_id, str) or not record_id
+            or not isinstance(raw, str)
+            or not isinstance(authenticator, bytes)
+        ):
+            raise ValueError("legacy recovery record row is malformed")
+        if not legacy_record_verifier.verify(raw.encode("utf-8"), authenticator):
+            raise ValueError(f"legacy recovery record authentication failed: {record_id}")
+        record = _decode(raw)
+        if (
+            record.record_id != record_id
+            or record.version != row.get("record_version")
+            or record.state.value != row.get("state")
+        ):
+            raise ValueError("legacy recovery record does not match its database index")
+        if record_id in record_ids:
+            raise ValueError("duplicate legacy recovery record_id")
+        record_ids.add(record_id)
+        events = sorted(events_by_record.pop(record_id, []), key=lambda item: item.get("event_id", -1))
+        if len(events) != record.version:
+            raise ValueError("legacy recovery event count does not match authenticated record version")
+        if [event.get("record_version") for event in events] != list(range(1, record.version + 1)):
+            raise ValueError("legacy recovery event versions are not contiguous")
+        if any(event.get("record_id") != record_id for event in events):
+            raise ValueError("legacy recovery event record binding is inconsistent")
+        digest = _legacy_prefix_digest(events)
+        last_event_id = events[-1].get("event_id")
+        if isinstance(last_event_id, bool) or not isinstance(last_event_id, int) or last_event_id < 1:
+            raise ValueError("legacy recovery event history has an invalid last event ID")
+        expectations.append((record_id, last_event_id, record.version, digest))
+    if events_by_record:
+        raise ValueError("legacy recovery events have no authenticated parent record")
+    return tuple(sorted(expectations, key=lambda item: item[0]))
+
+
+def _v2_v3_anchor_manifest_payload(
+    migration: PreparedRecoveryMigration,
+    anchors: tuple[PreparedRecoveryLegacyAnchor, ...],
+) -> bytes:
+    inventory = [
+        {
+            "anchored_at": item.anchored_at,
+            "authenticator_sha256": hashlib.sha256(item.authenticator).hexdigest(),
+            "key_id": item.key_id,
+            "prefix_digest": item.prefix_digest,
+            "prefix_last_event_id": item.prefix_last_event_id,
+            "prefix_record_version": item.prefix_record_version,
+            "record_id": item.record_id,
+        }
+        for item in anchors
+    ]
+    material = {
+        "anchors": inventory,
+        "database_id": migration.snapshot.database_id,
+        "migration_id": migration.plan.migration_id,
+        "protocol_version": 1,
+        "snapshot_digest": migration.snapshot.digest.hex(),
+        "source_schema_version": 2,
+        "target_schema_version": 3,
+        "signing_key_id": migration.bundle.key_id,
+    }
+    return _V2_V3_ANCHOR_MANIFEST_DOMAIN + json.dumps(
+        material, ensure_ascii=False, sort_keys=True,
+        separators=(",", ":"), allow_nan=False,
+    ).encode("utf-8")
+
+
+def prepare_recovery_migration_v2_to_v3(
+    snapshot: RecoveryMigrationSnapshot,
+    *,
+    legacy_record_verifier: LocalPreparedCallVerifier,
+    legacy_record_key_id: str,
+    signing_key_id: str,
+    signer: RemotePreparedCallSigner,
+) -> PreparedRecoveryV2ToV3:
+    """Prepare the complete v2→v3 anchor set and signatures outside SQLite."""
+    if snapshot.schema_version != 2:
+        raise ValueError("v2→v3 preparation requires a schema v2 snapshot")
+    expectations = _snapshot_v2_v3_anchor_expectations(
+        snapshot, legacy_record_verifier, legacy_record_key_id,
+    )
+    migration = prepare_recovery_migration(
+        snapshot, target_schema_version=3, key_id=signing_key_id, signer=signer,
+    )
+    from .recovery import _legacy_anchor_payload
+
+    anchors = []
+    for record_id, last_event_id, record_version, prefix_digest in expectations:
+        anchored_at = datetime.now(timezone.utc).isoformat()
+        payload = _legacy_anchor_payload(
+            record_id=record_id,
+            prefix_last_event_id=last_event_id,
+            prefix_record_version=record_version,
+            prefix_digest=prefix_digest,
+            key_id=signing_key_id,
+            anchored_at=anchored_at,
+        )
+        authenticator = signer.sign(signing_key_id, payload)
+        if not isinstance(authenticator, bytes) or not authenticator:
+            raise ValueError("legacy anchor signer must return non-empty bytes")
+        anchors.append(PreparedRecoveryLegacyAnchor(
+            record_id=record_id,
+            prefix_last_event_id=last_event_id,
+            prefix_record_version=record_version,
+            prefix_digest=prefix_digest,
+            key_id=signing_key_id,
+            anchored_at=anchored_at,
+            authenticator=authenticator,
+        ))
+    anchor_tuple = tuple(anchors)
+    manifest = _v2_v3_anchor_manifest_payload(migration, anchor_tuple)
+    manifest_authenticator = signer.sign(signing_key_id, manifest)
+    if not isinstance(manifest_authenticator, bytes) or not manifest_authenticator:
+        raise ValueError("legacy anchor manifest signer must return non-empty bytes")
+    return PreparedRecoveryV2ToV3(
+        migration=migration,
+        legacy_record_key_id=legacy_record_key_id,
+        anchors=anchor_tuple,
+        manifest_payload=manifest,
+        manifest_authenticator=manifest_authenticator,
+    )
+
+
+def verify_prepared_recovery_migration_v2_to_v3(
+    prepared: PreparedRecoveryV2ToV3,
+    *,
+    legacy_record_verifier: LocalPreparedCallVerifier,
+    verifier: LocalPreparedCallVerifier,
+) -> None:
+    """Verify snapshot, legacy records, exact anchor inventory, and all signatures."""
+    if not isinstance(prepared, PreparedRecoveryV2ToV3):
+        raise TypeError("prepared must be a PreparedRecoveryV2ToV3")
+    migration = prepared.migration
+    if (
+        migration.snapshot.schema_version != 2
+        or migration.plan.source_schema_version != 2
+        or migration.plan.target_schema_version != 3
+        or migration.bundle.key_id != getattr(verifier, "key_id", None)
+    ):
+        raise ValueError("prepared artifact is not a canonical v2→v3 migration for this key")
+    verify_prepared_recovery_migration(migration, verifier)
+    expectations = _snapshot_v2_v3_anchor_expectations(
+        migration.snapshot, legacy_record_verifier, prepared.legacy_record_key_id,
+    )
+    if len(expectations) != len(prepared.anchors):
+        raise ValueError("prepared legacy anchor inventory is incomplete")
+    from .recovery import _legacy_anchor_payload
+
+    for expected, anchor in zip(expectations, prepared.anchors):
+        record_id, last_event_id, record_version, prefix_digest = expected
+        if (
+            anchor.record_id != record_id
+            or anchor.prefix_last_event_id != last_event_id
+            or anchor.prefix_record_version != record_version
+            or anchor.prefix_digest != prefix_digest
+            or anchor.key_id != verifier.key_id
+        ):
+            raise ValueError("prepared legacy anchor does not match snapshot-derived history")
+        payload = _legacy_anchor_payload(
+            record_id=anchor.record_id,
+            prefix_last_event_id=anchor.prefix_last_event_id,
+            prefix_record_version=anchor.prefix_record_version,
+            prefix_digest=anchor.prefix_digest,
+            key_id=anchor.key_id,
+            anchored_at=anchor.anchored_at,
+        )
+        if not verifier.verify(payload, anchor.authenticator):
+            raise ValueError("prepared legacy anchor signature verification failed")
+    expected_manifest = _v2_v3_anchor_manifest_payload(migration, prepared.anchors)
+    if (
+        prepared.manifest_payload != expected_manifest
+        or not verifier.verify(prepared.manifest_payload, prepared.manifest_authenticator)
+    ):
+        raise ValueError("prepared legacy anchor manifest verification failed")
+
+
+def apply_recovery_migration_v2_to_v3(
+    connection: sqlite3.Connection,
+    prepared: PreparedRecoveryV2ToV3,
+    *,
+    legacy_record_verifier: LocalPreparedCallVerifier,
+    verifier: LocalPreparedCallVerifier,
+) -> None:
+    """Atomically install the verified v2→v3 legacy anchors and schema version."""
+    if not isinstance(connection, sqlite3.Connection):
+        raise TypeError("connection must be a sqlite3.Connection")
+    if not isinstance(prepared, PreparedRecoveryV2ToV3):
+        raise TypeError("prepared must be a PreparedRecoveryV2ToV3")
+    if connection.in_transaction:
+        raise RuntimeError("v2→v3 migration requires an idle connection and owns its transaction")
+    try:
+        connection.execute("BEGIN IMMEDIATE")
+        assert_recovery_migration_snapshot_unchanged(connection, prepared.migration.snapshot)
+        verify_prepared_recovery_migration_v2_to_v3(
+            prepared,
+            legacy_record_verifier=legacy_record_verifier,
+            verifier=verifier,
+        )
+        from .recovery import _apply_recovery_schema_v3
+
+        prepared_anchors = tuple(
+            (
+                item.record_id,
+                item.prefix_last_event_id,
+                item.prefix_record_version,
+                item.prefix_digest,
+                item.key_id,
+                item.anchored_at,
+                item.authenticator,
+            )
+            for item in prepared.anchors
+        )
+        _apply_recovery_schema_v3(connection, prepared_anchors)
         connection.execute("COMMIT")
     except Exception:
         if connection.in_transaction:
