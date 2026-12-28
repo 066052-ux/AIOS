@@ -89,6 +89,7 @@ on:
       - feat/aios-agent-harness-h010-runtime-orchestrator-v1
   pull_request:
     branches:
+      - feat/aios-agent-harness-h010c-readonly-runtime
       - perf/kee-m052-f7e-d-index-replay-retention-v1
       - feat/kee-m052-f7e-d-retention-cleanup-index-v1
       - feat/kee-m052-f7e-d-retention-maintenance-v1
