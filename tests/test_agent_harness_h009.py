@@ -100,6 +100,7 @@ def make_context():
         total_token_count=4,
         context_digest="b" * 64,
         request_digest="c" * 64,
+        truncated=False,
     )
 
 
