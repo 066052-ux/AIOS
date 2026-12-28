@@ -107,7 +107,9 @@ class PreparedCallRecoveryRecord:
     tool_version: str
     action: str
     resource_ref: str
+    tool_spec_digest: str
     argument_digest: str
+    idempotency_key_digest: str | None
     side_effect_class: str
     decision_ref: str
     decision_effect: str
@@ -127,11 +129,11 @@ class PreparedCallRecoveryRecord:
         for name in (
             "record_id", "run_id", "task_id", "plan_id", "step_id", "actor_ref",
             "scope", "tool_name", "tool_version", "action", "resource_ref",
-            "argument_digest", "side_effect_class", "decision_ref", "decision_effect",
+            "tool_spec_digest", "argument_digest", "side_effect_class", "decision_ref", "decision_effect",
             "decision_reason_code", "decision_request_digest", "policy_version", "reason_code",
         ):
             _required(getattr(self, name), name)
-        for name in ("approval_ref", "adapter_idempotency_ref"):
+        for name in ("approval_ref", "adapter_idempotency_ref", "idempotency_key_digest"):
             value = getattr(self, name)
             if value is not None:
                 _required(value, name)
@@ -167,8 +169,15 @@ class PreparedCallRecoveryRecord:
             _aware_iso(getattr(self, name), name)
         if datetime.fromisoformat(self.updated_at) < datetime.fromisoformat(self.created_at):
             raise ValueError("updated_at cannot precede created_at")
-        if len(self.argument_digest) != 64 or any(c not in "0123456789abcdef" for c in self.argument_digest):
-            raise ValueError("argument_digest must be a lowercase SHA-256 hex digest")
+        for name in ("tool_spec_digest", "argument_digest"):
+            digest = getattr(self, name)
+            if len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+                raise ValueError(f"{name} must be a lowercase SHA-256 hex digest")
+        if self.idempotency_key_digest is not None and (
+            len(self.idempotency_key_digest) != 64
+            or any(c not in "0123456789abcdef" for c in self.idempotency_key_digest)
+        ):
+            raise ValueError("idempotency_key_digest must be a lowercase SHA-256 hex digest")
 
 
 class PreparedCallRecordProtector(Protocol):
