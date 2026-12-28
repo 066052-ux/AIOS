@@ -501,7 +501,7 @@ class SQLitePreparedCallRecoveryStore:
     transition and its audit event are committed in one local transaction.
     """
 
-    SCHEMA_VERSION = 3
+    SCHEMA_VERSION = 4
 
     def __init__(
         self, database: str, *, protector: PreparedCallRecordProtector,
@@ -591,6 +591,9 @@ class SQLitePreparedCallRecoveryStore:
         if version < 3:
             self._migrate_v3()
         self._validate_schema_v3()
+        if version < 4:
+            self._migrate_v4()
+        self._validate_schema_v4()
 
     def _migrate_v2(self) -> None:
         """Add explicit audit-event integrity metadata without trusting legacy rows."""
@@ -961,6 +964,7 @@ class SQLitePreparedCallRecoveryStore:
                 self._protector.key_id, anchored_at, authenticator,
             ),
         )
+        self._insert_event_chain_head_from_anchor(record_id)
 
     def _load_row(self, row: sqlite3.Row) -> PreparedCallRecoveryRecord:
         raw = row["payload_json"]
@@ -1017,6 +1021,7 @@ class SQLitePreparedCallRecoveryStore:
             if row is None:
                 raise RecoveryRecordNotFound(record_id)
             self._verify_legacy_anchor(record_id)
+            self._verify_event_chain_head(record_id)
             return self._load_row(row)
 
     def transition(
@@ -1042,6 +1047,7 @@ class SQLitePreparedCallRecoveryStore:
                 if row is None:
                     raise RecoveryRecordNotFound(record_id)
                 self._verify_legacy_anchor(record_id)
+                self._verify_event_chain_head(record_id)
                 current = self._load_row(row)
                 if current.version != expected_version:
                     raise RecoveryVersionConflict(
@@ -1106,6 +1112,7 @@ class SQLitePreparedCallRecoveryStore:
             ).fetchone() is not None
             if parent_exists:
                 self._verify_legacy_anchor(record_id)
+                self._verify_event_chain_head(record_id)
             rows = self._db.execute(
                 "SELECT event_id, record_id, record_version, event_type, payload_json, created_at FROM prepared_call_recovery_events WHERE record_id=? AND event_id>? ORDER BY event_id LIMIT ?",
                 (record_id, after_event_id, limit),
