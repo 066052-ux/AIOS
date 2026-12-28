@@ -84,3 +84,34 @@ def test_prepared_authentication_artifact_rejects_empty_authentication_material(
             canonical_payload=b"canonical",
             authenticator=b"",
         )
+
+
+def test_static_local_verifier_registry_resolves_exact_key_without_fallback():
+    from aios_harness.authentication import StaticLocalPreparedCallVerifierResolver
+
+    class Verifier:
+        key_id = "kms:recovery:v1"
+
+        def verify(self, canonical_payload: bytes, authenticator: bytes) -> bool:
+            return canonical_payload == b"payload" and authenticator == b"signature"
+
+    verifier = Verifier()
+    resolver = StaticLocalPreparedCallVerifierResolver({verifier.key_id: verifier})
+
+    assert resolver.resolve_local(verifier.key_id) is verifier
+    assert resolver.resolve_local(verifier.key_id).verify(b"payload", b"signature")
+    with pytest.raises(KeyError, match="unavailable"):
+        resolver.resolve_local("kms:recovery:missing")
+
+
+def test_static_local_verifier_registry_rejects_key_identity_mismatch():
+    from aios_harness.authentication import StaticLocalPreparedCallVerifierResolver
+
+    class Verifier:
+        key_id = "kms:recovery:actual"
+
+        def verify(self, canonical_payload: bytes, authenticator: bytes) -> bool:
+            return False
+
+    with pytest.raises(ValueError, match="exact key identities"):
+        StaticLocalPreparedCallVerifierResolver({"kms:recovery:claimed": Verifier()})
