@@ -160,3 +160,24 @@ from .reconciliation import (
     RestartBindingError, RestartReconciliationError, RestartRecoveryClass,
     RestartRecoveryReconciler, RestartRecoveryResult,
 )
+
+
+from .migration import (
+    PreparedRecoveryMigrationArtifact,
+    PreparedRecoveryMigrationBundle,
+    RecoveryMigrationSnapshot,
+    capture_recovery_migration_snapshot,
+    prepare_recovery_migration_bundle,
+    prepare_recovery_migration_bundle_from_snapshot,
+    verify_prepared_recovery_migration_bundle,
+)
+
+__all__ += [
+    "PreparedRecoveryMigrationArtifact",
+    "PreparedRecoveryMigrationBundle",
+    "RecoveryMigrationSnapshot",
+    "capture_recovery_migration_snapshot",
+    "prepare_recovery_migration_bundle",
+    "prepare_recovery_migration_bundle_from_snapshot",
+    "verify_prepared_recovery_migration_bundle",
+]
