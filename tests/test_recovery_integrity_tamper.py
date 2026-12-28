@@ -16,6 +16,7 @@ from aios_harness.migration import (
     verify_complete_recovery_migration_bundle_for_snapshot,
     prepare_recovery_migration,
     verify_prepared_recovery_migration,
+    verified_recovery_migration_payloads,
 )
 from aios_harness.recovery import (
     HMACSHA256RecordProtector,
@@ -1907,6 +1908,42 @@ def test_prepared_recovery_migration_binds_plan_snapshot_and_complete_bundle(tmp
             for item in prepared.bundle.artifacts
         )
         verify_prepared_recovery_migration(prepared, protector)
+    finally:
+        store.close()
+
+
+def test_verified_recovery_migration_payloads_returns_exact_signed_inventory(tmp_path):
+    db_path = tmp_path / "verified-migration-payloads.db"
+    store = _store(db_path)
+    protector = HMACSHA256RecordProtector(_KEY)
+
+    class Signer:
+        def sign(self, key_id, canonical_payload):
+            assert key_id == protector.key_id
+            assert not store._db.in_transaction
+            return protector.protect(canonical_payload)
+
+    try:
+        store.create(_record())
+        with sqlite3.connect(db_path) as raw:
+            snapshot = capture_recovery_migration_snapshot(
+                raw, database_id="recovery-db:verified-payloads",
+            )
+        prepared = prepare_recovery_migration(
+            snapshot, target_schema_version=7,
+            key_id=protector.key_id, signer=Signer(),
+        )
+        payloads = verified_recovery_migration_payloads(prepared, protector)
+
+        assert payloads == tuple(sorted(payloads, key=lambda item: (item[0], item[1])))
+        assert len(payloads) == len(prepared.bundle.artifacts)
+        assert (
+            snapshot.database_id,
+            "snapshot:migration:plan",
+            next(payload for record_id, purpose, payload in payloads
+                 if purpose == "snapshot:migration:plan"),
+        ) in payloads
+        assert all(isinstance(payload, bytes) and payload for _, _, payload in payloads)
     finally:
         store.close()
 
