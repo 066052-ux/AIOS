@@ -1551,7 +1551,7 @@ def test_e4_approval_creation_failure_aborts_durable_record_and_discards_h003(tm
 
     durable = recovery.get(captured["record_id"])
     assert durable.state is PreparedCallState.ABORTED
-    assert durable.reason_code == "prepare_approval_binding_failed"
+    assert durable.reason_code == "prepare_approval_setup_failed"
     assert approval._store.list_events() == approval_events_before
     assert discarded == [(captured["prepared_ref"], True)]
     assert runtime._pending == pending_before
@@ -1609,7 +1609,7 @@ def test_e4_approval_binding_failure_aborts_durable_record_and_discards_h003(tmp
 
     durable = recovery.get(captured["record_id"])
     assert durable.state is PreparedCallState.ABORTED
-    assert durable.reason_code == "prepare_approval_binding_failed"
+    assert durable.reason_code == "prepare_approval_setup_failed"
     assert approval.get(captured["approval_ref"]).status is ApprovalStatus.PENDING
     assert discarded == [(captured["prepared_ref"], True)]
     # make_case already prepared a separate run; the failed preparation must
