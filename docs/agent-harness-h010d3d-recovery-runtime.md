@@ -19,7 +19,7 @@ This slice connects the H010-D3-B authenticated SQLite recovery record, the H003
 ## Failure and recovery semantics
 
 - The recovery store must use a host-managed HMAC key; the H004 approval service must use a durable `SQLiteApprovalStore` for restart continuity.
-- The ToolGateway must be constructed with both the same `ApprovalService` as its approval verifier and a `SQLitePreparedCallRestoreAuthorizer` configured with that service and the same recovery store.
+- The coordinator constructor enforces exact object identity: the ToolGateway approval verifier must be the same `ApprovalService`, and its restore authorizer must be the exact `SQLitePreparedCallRestoreAuthorizer` instance supplied to the coordinator; that authorizer must reference the same recovery store and approval service.
 - Restoration requires the caller to re-supply the original request arguments and idempotency key. Their digests must match the authenticated record. Raw arguments and raw keys are not persisted by this recovery layer.
 - A pending H004 approval may be restored for continued approval, but it cannot execute until both H004 and D3-B state are APPROVED.
 - CAS ensures only one process can transition APPROVED to EXECUTION_CLAIMED. If a process dies after the claim, the next process marks the record UNKNOWN and reconciles external state; it never replays the call.
