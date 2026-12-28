@@ -1336,8 +1336,20 @@ class SQLitePreparedCallRecoveryStore:
             maximum = self._db.execute(
                 "SELECT COALESCE(MAX(event_id), 0) FROM prepared_call_recovery_events"
             ).fetchone()[0]
-            if isinstance(maximum, bool) or not isinstance(maximum, int) or maximum < 0:
-                raise RecoveryIntegrityError("event-ID history maximum is invalid during v7 migration")
+            sequence_row = self._db.execute(
+                "SELECT seq FROM sqlite_sequence "
+                "WHERE name = 'prepared_call_recovery_events'"
+            ).fetchone()
+            sequence = 0 if sequence_row is None else sequence_row["seq"]
+            if (
+                isinstance(maximum, bool) or not isinstance(maximum, int) or maximum < 0
+                or isinstance(sequence, bool) or not isinstance(sequence, int) or sequence < 0
+            ):
+                raise RecoveryIntegrityError("event-ID history maximum or AUTOINCREMENT sequence is invalid during v7 migration")
+            if sequence != maximum:
+                raise RecoveryIntegrityError(
+                    "event-ID AUTOINCREMENT sequence does not match visible history during v7 migration"
+                )
             self._db.execute("COMMIT")
         except Exception:
             if self._db.in_transaction:
