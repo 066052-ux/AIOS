@@ -1324,6 +1324,47 @@ def test_recovery_v6_migration_signs_outside_write_transaction_and_rejects_stale
         ).fetchone() is None
 
 
+def test_recovery_v6_apply_primitive_preserves_verified_existing_head_table():
+    connection = sqlite3.connect(":memory:")
+    connection.row_factory = sqlite3.Row
+    connection.execute(
+        "CREATE TABLE prepared_call_recovery (record_id TEXT PRIMARY KEY)"
+    )
+    connection.execute("""
+        CREATE TABLE prepared_call_recovery_event_id_heads (
+            record_id TEXT PRIMARY KEY,
+            event_count INTEGER NOT NULL,
+            last_event_id INTEGER NOT NULL,
+            identity_digest TEXT NOT NULL,
+            key_id TEXT NOT NULL,
+            authenticator BLOB NOT NULL
+        )
+    """)
+    connection.execute(
+        "INSERT INTO prepared_call_recovery_event_id_heads "
+        "(record_id, event_count, last_event_id, identity_digest, key_id, authenticator) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        ("record:preserve", 2, 9, "digest", "key:original", b"original-signature"),
+    )
+    connection.commit()
+
+    connection.execute("BEGIN IMMEDIATE")
+    _apply_recovery_schema_v6(
+        connection, (), preserve_existing=True,
+    )
+    assert connection.in_transaction
+    assert connection.execute("PRAGMA user_version").fetchone()[0] == 6
+    preserved = connection.execute(
+        "SELECT key_id, authenticator FROM prepared_call_recovery_event_id_heads "
+        "WHERE record_id = ?",
+        ("record:preserve",),
+    ).fetchone()
+    assert preserved["key_id"] == "key:original"
+    assert preserved["authenticator"] == b"original-signature"
+    connection.execute("ROLLBACK")
+    connection.close()
+
+
 def test_recovery_v6_apply_primitive_preserves_caller_transaction_and_rolls_back():
     connection = sqlite3.connect(":memory:")
     connection.row_factory = sqlite3.Row
