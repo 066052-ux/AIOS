@@ -880,7 +880,7 @@ def test_recovery_store_different_records_transition_across_processes(tmp_path):
             assert reopened.get(record_id).version == 2
             events = reopened.list_events(record_id)
             assert len(events) == 2
-            assert events[-1]["reason_code"] == "cross_process_independent_abort"
+            assert events[-1]["payload"]["reason_code"] == "cross_process_independent_abort"
     finally:
         reopened.close()
 
