@@ -1333,3 +1333,21 @@ def test_recovery_v6_to_v7_migration_seeds_allocator_after_verified_history(tmp_
         assert migrated._reserve_event_id() == 2
     finally:
         migrated.close()
+
+
+def test_recovery_event_id_allocator_rollback_below_committed_history_fails_closed(tmp_path):
+    db_path = tmp_path / "event-id-allocator-rollback.db"
+    store = _store(db_path)
+    record = _record()
+    store.create(record)
+    store.close()
+
+    with sqlite3.connect(db_path) as raw:
+        raw.execute(
+            "UPDATE prepared_call_recovery_event_id_allocator "
+            "SET high_water = 0 WHERE singleton = 1"
+        )
+        raw.commit()
+
+    with pytest.raises(RecoveryIntegrityError, match="allocator state is inconsistent"):
+        _store(db_path)
