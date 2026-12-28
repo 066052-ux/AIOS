@@ -591,13 +591,18 @@ def test_reconciled_record_is_never_reopened_or_executed(tmp_path):
 
 def test_recovery_store_concurrent_cas_allows_only_one_transition(tmp_path):
     case = make_case(tmp_path)
-    recovery = case[4]
+    recovery_a = case[4]
+    recovery_b = SQLitePreparedCallRecoveryStore(
+        str(tmp_path / "recovery.db"),
+        protector=HMACSHA256RecordProtector(b"e" * 32),
+    )
     pending = case[7]
-    record = recovery.get(pending.recovery_record_id)
+    record = recovery_a.get(pending.recovery_record_id)
+    stores = (recovery_a, recovery_b)
 
-    def abort():
+    def abort(store):
         try:
-            return recovery.transition(
+            return store.transition(
                 record.record_id, expected_version=record.version,
                 new_state=PreparedCallState.ABORTED, reason_code="concurrent_abort",
             )
@@ -605,14 +610,14 @@ def test_recovery_store_concurrent_cas_allows_only_one_transition(tmp_path):
             return "version_conflict"
 
     with ThreadPoolExecutor(max_workers=2) as pool:
-        outcomes = list(pool.map(lambda _: abort(), range(2)))
+        outcomes = list(pool.map(abort, stores))
 
     assert sum(outcome == "version_conflict" for outcome in outcomes) == 1
     assert sum(not isinstance(outcome, str) for outcome in outcomes) == 1
-    final = recovery.get(record.record_id)
+    final = recovery_a.get(record.record_id)
     assert final.state is PreparedCallState.ABORTED
     assert final.version == record.version + 1
-    assert len(recovery.list_events(record.record_id)) == 3
+    assert len(recovery_a.list_events(record.record_id)) == 3
 
 
 def test_checkpoint_store_failure_does_not_replay_and_can_be_reconciled(tmp_path):
