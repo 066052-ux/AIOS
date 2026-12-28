@@ -278,8 +278,12 @@ def test_recovery_fresh_database_uses_v4_event_chain_head_schema(tmp_path):
                 "WHERE record_id = ?",
                 (record.record_id,),
             ).fetchone()
-        # Event signing is a later integration phase; do not mislabel unsigned rows.
-        assert status == ("legacy_unverified", None, None, None, None, None)
+        assert status[0] == "authenticated"
+        assert status[1] == 1
+        assert status[2] == HMACSHA256RecordProtector(_KEY).key_id
+        assert status[3] == _event_genesis_digest(record.record_id)
+        assert isinstance(status[4], bytes) and len(status[4]) == 32
+        assert isinstance(status[5], bytes) and status[5]
         anchor = raw.execute(
             "SELECT prefix_last_event_id, prefix_record_version, prefix_digest, "
             "key_id, protocol_version, anchored_at, authenticator "
@@ -849,6 +853,47 @@ def test_recovery_authenticated_chain_internal_history_tampering_fails_closed(tm
                 "UPDATE prepared_call_recovery_events SET event_id = ? "
                 "WHERE event_id = ?", (second_id, temporary_id),
             )
+
+    reopened = _store(db_path)
+    try:
+        with pytest.raises(RecoveryIntegrityError):
+            reopened.get(record.record_id)
+        with pytest.raises(RecoveryIntegrityError):
+            reopened.list_events(record.record_id)
+    finally:
+        reopened.close()
+
+
+def test_recovery_creation_event_is_authenticated_and_tampering_fails_closed(tmp_path):
+    db_path = tmp_path / "authenticated-create-event.db"
+    store = _store(db_path)
+    record = _record()
+    store.create(record)
+    store.close()
+
+    with sqlite3.connect(db_path) as raw:
+        event = raw.execute(
+            "SELECT integrity_status, previous_digest, event_digest, authenticator "
+            "FROM prepared_call_recovery_events WHERE record_id = ? AND record_version = 1",
+            (record.record_id,),
+        ).fetchone()
+        head = raw.execute(
+            "SELECT chain_digest FROM prepared_call_recovery_event_chain_heads WHERE record_id = ?",
+            (record.record_id,),
+        ).fetchone()
+    assert event[0] == "authenticated"
+    assert event[1] == _event_genesis_digest(record.record_id)
+    assert isinstance(event[2], bytes) and len(event[2]) == 32
+    assert isinstance(event[3], bytes) and event[3]
+    assert head[0] == event[2].hex()
+
+    with sqlite3.connect(db_path) as raw:
+        raw.execute("DROP TRIGGER prepared_call_recovery_events_no_update")
+        raw.execute(
+            "UPDATE prepared_call_recovery_events SET payload_json = ? "
+            "WHERE record_id = ? AND record_version = 1",
+            ('{"state":"aborted","reason_code":"tampered"}', record.record_id),
+        )
 
     reopened = _store(db_path)
     try:
