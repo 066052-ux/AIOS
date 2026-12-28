@@ -20,6 +20,7 @@ from aios_harness.recovery import (
     _audit_event_digest,
     _canonical_event_chain_head,
     _event_chain_head_authenticator,
+    _event_genesis_digest,
     _canonical,
     _canonical_event_envelope,
     _legacy_anchor_payload,
