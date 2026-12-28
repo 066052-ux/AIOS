@@ -15,7 +15,8 @@ from math import isfinite
 import sqlite3
 from pathlib import Path
 from threading import RLock
-from typing import Any, Protocol
+from types import MappingProxyType
+from typing import Any, Mapping, Protocol
 
 
 class RecoveryStoreError(RuntimeError):
@@ -214,8 +215,8 @@ class StaticPreparedCallRecordKeyResolver:
     should resolve immutable key versions from their KMS/HSM-backed registry.
     """
 
-    def __init__(self, verifiers: dict[str, PreparedCallRecordVerifier]) -> None:
-        if not isinstance(verifiers, dict) or not verifiers:
+    def __init__(self, verifiers: Mapping[str, PreparedCallRecordVerifier]) -> None:
+        if not isinstance(verifiers, Mapping) or not verifiers:
             raise RecoveryProtectionError("key resolver requires a non-empty verifier mapping")
         resolved: dict[str, PreparedCallRecordVerifier] = {}
         for key_id, verifier in verifiers.items():
@@ -227,7 +228,7 @@ class StaticPreparedCallRecordKeyResolver:
             ):
                 raise RecoveryProtectionError("key resolver entries must match exact verifier key IDs")
             resolved[key_id] = verifier
-        self._verifiers = resolved
+        self._verifiers = MappingProxyType(resolved)
 
     def resolve(self, key_id: str) -> PreparedCallRecordVerifier:
         if not isinstance(key_id, str) or not key_id.strip():
