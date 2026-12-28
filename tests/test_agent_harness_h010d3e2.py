@@ -328,10 +328,12 @@ def test_changed_tool_spec_or_policy_is_rejected(tmp_path, tool_spec_digest, pol
     _, _, adapter, _, _, _, request, pending, record, reconciler = case
 
     if tool_spec_digest is None:
-        tool_spec_digest = record.tool_spec_digest
-    if tool_spec_digest == "valid":
-        tool_spec_digest = record.tool_spec_digest
-    if policy_version == "policy:e2:other":
+        with pytest.raises(ValueError):
+            reconciler.reconcile(
+                pending.recovery_record_id, request.tool_request,
+                tool_spec_digest=tool_spec_digest, policy_version=policy_version,
+            )
+    elif policy_version == "policy:e2:other":
         with pytest.raises(RestartBindingError):
             reconciler.reconcile(
                 pending.recovery_record_id, request.tool_request,
