@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - feat/kee-m052-f7e-d-retention-health-recovery-v1
+      - feat/kee-m052-f7e-d-retention-operational-acceptance-v1
       - feat/kee-m052-durable-producer-registry
       - feat/kee-m052-https-e2e-v2
       - feat/kee-m052-https-e2e-v3
