@@ -576,7 +576,25 @@ def _snapshot_derived_migration_payloads(
         or set(table_names) != set(_MIGRATION_SNAPSHOT_TABLES)
     ):
         raise ValueError("snapshot table inventory does not match the migration allowlist")
-    if not isinstance(envelope.get("event_autoincrement_sequence", []), list):
+    schema_objects = envelope["schema_objects"]
+    if any(
+        not isinstance(item, list) or len(item) != 4
+        or any(value is not None and not isinstance(value, str) for value in item)
+        for item in schema_objects
+    ):
+        raise ValueError("snapshot schema-object inventory is malformed")
+    sequence = envelope.get("event_autoincrement_sequence", [])
+    if (
+        not isinstance(sequence, list)
+        or any(
+            not isinstance(item, list) or len(item) != 2
+            or item[0] != "prepared_call_recovery_events"
+            or isinstance(item[1], bool) or not isinstance(item[1], int)
+            or item[1] < 0
+            for item in sequence
+        )
+        or len(sequence) > 1
+    ):
         raise ValueError("snapshot event sequence inventory is malformed")
 
     database_record_id = f"database:{snapshot.database_id}"
@@ -613,6 +631,19 @@ def _snapshot_derived_migration_payloads(
             or not isinstance(table.get("present"), bool)
         ):
             raise ValueError("snapshot contains malformed table inventory")
+        if not table["present"] and (columns or rows):
+            raise ValueError("absent snapshot table cannot contain columns or rows")
+        if any(
+            not isinstance(column, list) or len(column) != 5
+            or not isinstance(column[0], str) or not column[0]
+            or isinstance(column[4], bool) or not isinstance(column[4], int)
+            or column[4] < 0
+            for column in columns
+        ):
+            raise ValueError(f"snapshot table {table_name} has malformed column metadata")
+        column_names = [column[0] for column in columns]
+        if len(column_names) != len(set(column_names)):
+            raise ValueError(f"snapshot table {table_name} has duplicate column names")
         payloads.append((
             database_record_id,
             f"snapshot:table:{table_name}:schema",
@@ -622,10 +653,6 @@ def _snapshot_derived_migration_payloads(
                 "columns": columns,
             }),
         ))
-        column_names = [
-            column[0] for column in columns
-            if isinstance(column, list) and len(column) >= 5
-        ]
         primary_key_columns = [
             (column[4], column[0])
             for column in columns
