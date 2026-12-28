@@ -478,6 +478,17 @@ class ToolGateway:
             self._prepared_calls[prepared.prepared_ref] = (prepared, spec, adapter)
         return prepared
 
+    def discard_prepared(self, prepared: PreparedToolCall) -> bool:
+        """Explicitly discard a pending in-process prepared call without execution."""
+        if not isinstance(prepared, PreparedToolCall):
+            raise ValueError("prepared must be a PreparedToolCall")
+        with self._lock:
+            stored = self._prepared_calls.get(prepared.prepared_ref)
+            if stored is None or stored[0] is not prepared:
+                return False
+            del self._prepared_calls[prepared.prepared_ref]
+            return True
+
     def invoke_prepared(
         self, prepared: PreparedToolCall, *, approval_ref: str | None = None
     ) -> GatewayResult:
@@ -573,7 +584,14 @@ class ToolGateway:
     def invoke(self, request: ToolRequest) -> GatewayResult:
         """Compatibility path: prepare and immediately invoke a tool request."""
         prepared = self.prepare(request)
-        return self.invoke_prepared(prepared, approval_ref=request.approval_ref)
+        if prepared.decision.effect is PermissionEffect.REQUIRE_APPROVAL and request.approval_ref is None:
+            self.discard_prepared(prepared)
+            raise ApprovalRequired("an action-scoped approval is required")
+        try:
+            return self.invoke_prepared(prepared, approval_ref=request.approval_ref)
+        except ApprovalRequired:
+            self.discard_prepared(prepared)
+            raise
 
     @staticmethod
     def _validate_decision(
