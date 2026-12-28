@@ -356,3 +356,57 @@ def test_snapshot_revalidation_detects_changes_before_final_commit():
 
     assert connection.in_transaction
     connection.rollback()
+
+
+
+def test_recovery_migration_snapshot_is_independent_of_row_insertion_order():
+    first = _snapshot_connection()
+    second = _snapshot_connection()
+    first.executemany(
+        "INSERT INTO prepared_call_recovery(record_id, payload) VALUES (?, ?)",
+        [("r2", b"two"), ("r3", b"three")],
+    )
+    second.executemany(
+        "INSERT INTO prepared_call_recovery(record_id, payload) VALUES (?, ?)",
+        [("r3", b"three"), ("r2", b"two")],
+    )
+    first.commit()
+    second.commit()
+
+    first_snapshot = capture_recovery_migration_snapshot(first, database_id="db:ordered")
+    second_snapshot = capture_recovery_migration_snapshot(second, database_id="db:ordered")
+
+    assert first_snapshot.digest == second_snapshot.digest
+
+
+def test_recovery_migration_snapshot_uses_one_consistent_wal_read_snapshot(tmp_path):
+    source = _snapshot_connection()
+    database_path = tmp_path / "migration-snapshot.sqlite"
+    seed = sqlite3.connect(database_path)
+    source.backup(seed)
+    seed.execute("PRAGMA journal_mode = WAL")
+    seed.close()
+    source.close()
+
+    reader = sqlite3.connect(database_path)
+    writer = sqlite3.connect(database_path)
+    try:
+        reader.execute("BEGIN")
+        reader.execute("SELECT payload FROM prepared_call_recovery WHERE record_id = 'r1'").fetchone()
+        writer.execute(
+            "UPDATE prepared_call_recovery SET payload = ? WHERE record_id = 'r1'",
+            (b"committed-by-writer",),
+        )
+        writer.commit()
+
+        during_read = capture_recovery_migration_snapshot(reader, database_id="db:wal")
+        after_read = capture_recovery_migration_snapshot(writer, database_id="db:wal")
+
+        assert reader.in_transaction
+        assert b"7265636f7264" in during_read.canonical_payload
+        assert b"636f6d6d69747465642d62792d777269746572" not in during_read.canonical_payload
+        assert during_read.digest != after_read.digest
+    finally:
+        reader.rollback()
+        reader.close()
+        writer.close()
