@@ -1567,3 +1567,366 @@ def apply_recovery_migration_v2_to_v3(
         if connection.in_transaction:
             connection.execute("ROLLBACK")
         raise
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedRecoveryEventChainHead:
+    """One signed per-record event-chain baseline prepared outside SQLite."""
+
+    record_id: str
+    last_event_id: int
+    last_record_version: int
+    chain_digest: str
+    key_id: str
+    authenticator: bytes
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.record_id, str) or not self.record_id:
+            raise ValueError("chain-head record_id must be non-empty")
+        for name in ("last_event_id", "last_record_version"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise ValueError(f"chain-head {name} must be a positive integer")
+        if (
+            not isinstance(self.chain_digest, str) or len(self.chain_digest) != 64
+            or any(ch not in "0123456789abcdef" for ch in self.chain_digest)
+        ):
+            raise ValueError("chain-head digest must be lowercase SHA-256 hex")
+        if not isinstance(self.key_id, str) or not self.key_id:
+            raise ValueError("chain-head key_id must be non-empty")
+        if not isinstance(self.authenticator, bytes) or not self.authenticator:
+            raise ValueError("chain-head authenticator must be non-empty bytes")
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedRecoveryV3ToV4:
+    """Snapshot-bound v3→v4 migration with complete typed chain-head inventory."""
+
+    migration: PreparedRecoveryMigration
+    legacy_anchor_verifiers: tuple[tuple[str, LocalPreparedCallVerifier], ...]
+    heads: tuple[PreparedRecoveryEventChainHead, ...]
+    manifest_payload: bytes
+    manifest_authenticator: bytes
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.migration, PreparedRecoveryMigration):
+            raise TypeError("migration must be a PreparedRecoveryMigration")
+        if not isinstance(self.legacy_anchor_verifiers, tuple):
+            raise ValueError("legacy_anchor_verifiers must be a tuple")
+        key_ids = [item[0] for item in self.legacy_anchor_verifiers]
+        if key_ids != sorted(key_ids) or len(key_ids) != len(set(key_ids)):
+            raise ValueError("legacy anchor verifiers must be unique and sorted by key_id")
+        if not isinstance(self.heads, tuple) or any(
+            not isinstance(item, PreparedRecoveryEventChainHead) for item in self.heads
+        ):
+            raise ValueError("heads must be a tuple of PreparedRecoveryEventChainHead")
+        record_ids = [item.record_id for item in self.heads]
+        if record_ids != sorted(record_ids) or len(record_ids) != len(set(record_ids)):
+            raise ValueError("chain heads must be unique and sorted by record_id")
+        if not isinstance(self.manifest_payload, bytes) or not self.manifest_payload:
+            raise ValueError("chain-head manifest payload must be non-empty bytes")
+        if not isinstance(self.manifest_authenticator, bytes) or not self.manifest_authenticator:
+            raise ValueError("chain-head manifest authenticator must be non-empty bytes")
+
+
+_V3_V4_HEAD_MANIFEST_DOMAIN = b"AIOS-H010-D3-V3-V4-HEAD-MANIFEST-v1\\0"
+
+
+def _snapshot_table_dicts(
+    snapshot: RecoveryMigrationSnapshot, table_name: str,
+) -> tuple[list[str], list[dict[str, object]]]:
+    try:
+        envelope = json.loads(snapshot.canonical_payload)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("migration snapshot payload is malformed") from exc
+    tables = envelope.get("tables")
+    if not isinstance(tables, list):
+        raise ValueError("migration snapshot table inventory is malformed")
+    matches = [item for item in tables if isinstance(item, dict) and item.get("name") == table_name]
+    if len(matches) != 1 or matches[0].get("present") is not True:
+        raise ValueError(f"schema snapshot is missing {table_name}")
+    item = matches[0]
+    columns, rows = item.get("columns"), item.get("rows")
+    if not isinstance(columns, list) or not isinstance(rows, list):
+        raise ValueError(f"schema snapshot table {table_name} is malformed")
+    names = [column[0] for column in columns if isinstance(column, list) and column]
+    if len(names) != len(columns) or len(names) != len(set(names)):
+        raise ValueError(f"schema snapshot table {table_name} has invalid columns")
+    result = []
+    for row in rows:
+        if not isinstance(row, list) or len(row) != len(names):
+            raise ValueError(f"schema snapshot table {table_name} has malformed row")
+        values = {}
+        for column, value in zip(names, row):
+            if isinstance(value, dict) and set(value) == {"$blob_hex"}:
+                try:
+                    value = bytes.fromhex(value["$blob_hex"])
+                except (TypeError, ValueError) as exc:
+                    raise ValueError(f"schema snapshot table {table_name} has malformed BLOB") from exc
+            values[column] = value
+        result.append(values)
+    return names, result
+
+
+def _snapshot_v3_v4_chain_head_expectations(
+    snapshot: RecoveryMigrationSnapshot,
+    anchor_verifiers: tuple[tuple[str, LocalPreparedCallVerifier], ...],
+    active_key_id: str,
+) -> tuple[tuple[str, int, int, str], ...]:
+    if snapshot.schema_version != 3:
+        raise ValueError("chain-head preparation requires a schema v3 snapshot")
+    verifier_map = dict(anchor_verifiers)
+    if len(verifier_map) != len(anchor_verifiers):
+        raise ValueError("duplicate legacy anchor verifier key IDs")
+    from .recovery import (
+        _audit_event_digest, _canonical_event_envelope, _event_genesis_digest,
+        _legacy_anchor_payload, _legacy_prefix_digest,
+    )
+    _, records = _snapshot_table_dicts(snapshot, "prepared_call_recovery")
+    _, events = _snapshot_table_dicts(snapshot, "prepared_call_recovery_events")
+    _, anchors = _snapshot_table_dicts(snapshot, "prepared_call_recovery_legacy_anchors")
+    records_by_id = {}
+    for row in records:
+        record_id = row.get("record_id")
+        if not isinstance(record_id, str) or not record_id or record_id in records_by_id:
+            raise ValueError("v3 recovery record identities are invalid or duplicated")
+        records_by_id[record_id] = row
+    events_by_record: dict[str, list[dict[str, object]]] = {}
+    seen_event_ids: set[int] = set()
+    for event in events:
+        event_id = event.get("event_id")
+        record_id = event.get("record_id")
+        if (
+            isinstance(event_id, bool) or not isinstance(event_id, int) or event_id < 1
+            or event_id in seen_event_ids or not isinstance(record_id, str) or not record_id
+        ):
+            raise ValueError("v3 recovery event identity is invalid or duplicated")
+        seen_event_ids.add(event_id)
+        events_by_record.setdefault(record_id, []).append(event)
+    anchors_by_id = {}
+    for anchor in anchors:
+        record_id = anchor.get("record_id")
+        if not isinstance(record_id, str) or not record_id or record_id in anchors_by_id:
+            raise ValueError("v3 legacy anchor identities are invalid or duplicated")
+        anchors_by_id[record_id] = anchor
+    if set(records_by_id) != set(anchors_by_id):
+        raise ValueError("v3 recovery records and legacy anchors do not have an exact inventory")
+
+    expectations = []
+    for record_id in sorted(records_by_id):
+        anchor = anchors_by_id[record_id]
+        last_id, version = anchor.get("prefix_last_event_id"), anchor.get("prefix_record_version")
+        digest, key_id = anchor.get("prefix_digest"), anchor.get("key_id")
+        protocol, anchored_at, authenticator = (
+            anchor.get("protocol_version"), anchor.get("anchored_at"), anchor.get("authenticator")
+        )
+        if (
+            isinstance(last_id, bool) or not isinstance(last_id, int) or last_id < 1
+            or isinstance(version, bool) or not isinstance(version, int) or version < 1
+            or not isinstance(digest, str) or len(digest) != 64
+            or not isinstance(key_id, str) or not key_id
+            or protocol != 1 or not isinstance(authenticator, bytes)
+            or not isinstance(anchored_at, str) or not anchored_at
+        ):
+            raise ValueError("v3 legacy anchor metadata is malformed")
+        verifier = verifier_map.get(key_id)
+        if verifier is None or getattr(verifier, "key_id", None) != key_id:
+            raise ValueError(f"legacy anchor verifier unavailable for key ID: {key_id}")
+        anchor_payload = _legacy_anchor_payload(
+            record_id=record_id, prefix_last_event_id=last_id,
+            prefix_record_version=version, prefix_digest=digest,
+            key_id=key_id, anchored_at=anchored_at, protocol_version=protocol,
+        )
+        if not verifier.verify(anchor_payload, authenticator):
+            raise ValueError(f"legacy anchor authentication failed: {record_id}")
+        record = records_by_id[record_id]
+        record_version = record.get("record_version")
+        if isinstance(record_version, bool) or not isinstance(record_version, int) or record_version != version:
+            raise ValueError("v3 record index version does not match legacy anchor")
+        prefix = sorted(
+            (event for event in events_by_record.pop(record_id, []) if event.get("event_id", 0) <= last_id),
+            key=lambda event: event["event_id"],
+        )
+        if (
+            len(prefix) != version or not prefix or prefix[-1].get("event_id") != last_id
+            or prefix[-1].get("record_version") != version
+            or _legacy_prefix_digest(prefix) != digest
+        ):
+            raise ValueError(f"legacy event prefix does not match anchor: {record_id}")
+        authenticated = [event for event in prefix if event.get("integrity_status") == "authenticated"]
+        chain_digest = digest
+        if authenticated:
+            if len(authenticated) != len(prefix):
+                raise ValueError("legacy anchor mixes authenticated and unverified events")
+            previous = _event_genesis_digest(record_id)
+            for event in prefix:
+                if (
+                    event.get("protocol_version") != 1
+                    or not isinstance(event.get("key_id"), str)
+                    or event.get("previous_digest") != previous
+                    or not isinstance(event.get("event_digest"), bytes)
+                ):
+                    raise ValueError("authenticated creation prefix linkage is invalid")
+                try:
+                    payload = json.loads(event["payload_json"])
+                except (TypeError, ValueError) as exc:
+                    raise ValueError("authenticated creation event payload is malformed") from exc
+                canonical = _canonical_event_envelope(
+                    record_id=record_id, record_version=event["record_version"],
+                    event_type=event["event_type"], payload=payload,
+                    created_at=event["created_at"], previous_digest=event["previous_digest"],
+                    key_id=event["key_id"], protocol_version=event["protocol_version"],
+                )
+                computed = _audit_event_digest(canonical)
+                if computed != event["event_digest"]:
+                    raise ValueError("authenticated creation event digest mismatch")
+                previous = computed.hex()
+            chain_digest = bytes(prefix[-1]["event_digest"]).hex()
+        expectations.append((record_id, last_id, version, chain_digest))
+    if events_by_record:
+        # Post-anchor events are not part of the v3 migration baseline. They remain
+        # in the source snapshot and will be verified by subsequent chain validation.
+        for record_id, remaining in events_by_record.items():
+            if record_id not in records_by_id:
+                raise ValueError("v3 events have no parent recovery record")
+            if any(event.get("event_id", 0) <= anchors_by_id[record_id]["prefix_last_event_id"] for event in remaining):
+                raise ValueError("legacy prefix contains unaccounted events")
+    return tuple(expectations)
+
+
+def _v3_v4_head_manifest_payload(
+    migration: PreparedRecoveryMigration,
+    heads: tuple[PreparedRecoveryEventChainHead, ...],
+    anchor_key_ids: tuple[str, ...],
+) -> bytes:
+    inventory = [
+        {
+            "authenticator_sha256": hashlib.sha256(item.authenticator).hexdigest(),
+            "chain_digest": item.chain_digest, "key_id": item.key_id,
+            "last_event_id": item.last_event_id,
+            "last_record_version": item.last_record_version, "record_id": item.record_id,
+        }
+        for item in heads
+    ]
+    material = {
+        "anchor_key_ids": list(anchor_key_ids), "database_id": migration.snapshot.database_id,
+        "heads": inventory, "migration_id": migration.plan.migration_id,
+        "protocol_version": 1, "snapshot_digest": migration.snapshot.digest.hex(),
+        "source_schema_version": 3, "target_schema_version": 4,
+        "signing_key_id": migration.bundle.key_id,
+    }
+    return _V3_V4_HEAD_MANIFEST_DOMAIN + json.dumps(
+        material, ensure_ascii=False, sort_keys=True,
+        separators=(",", ":"), allow_nan=False,
+    ).encode("utf-8")
+
+
+def prepare_recovery_migration_v3_to_v4(
+    snapshot: RecoveryMigrationSnapshot,
+    *,
+    anchor_verifiers: tuple[tuple[str, LocalPreparedCallVerifier], ...],
+    signing_key_id: str,
+    signer: RemotePreparedCallSigner,
+) -> PreparedRecoveryV3ToV4:
+    """Verify v3 anchors/history and pre-sign every chain head outside SQLite."""
+    expectations = _snapshot_v3_v4_chain_head_expectations(
+        snapshot, anchor_verifiers, signing_key_id,
+    )
+    migration = prepare_recovery_migration(
+        snapshot, target_schema_version=4, key_id=signing_key_id, signer=signer,
+    )
+    from .recovery import _canonical_event_chain_head, _event_chain_head_authenticator
+    heads = []
+    for record_id, last_id, version, digest in expectations:
+        canonical = _canonical_event_chain_head(
+            record_id=record_id, last_event_id=last_id, last_record_version=version,
+            chain_digest=digest, key_id=signing_key_id,
+        )
+        authenticator = _event_chain_head_authenticator(signer, canonical)
+        heads.append(PreparedRecoveryEventChainHead(
+            record_id, last_id, version, digest, signing_key_id, authenticator,
+        ))
+    head_tuple = tuple(heads)
+    key_ids = tuple(sorted(key_id for key_id, _ in anchor_verifiers))
+    manifest = _v3_v4_head_manifest_payload(migration, head_tuple, key_ids)
+    manifest_authenticator = signer.sign(signing_key_id, manifest)
+    if not isinstance(manifest_authenticator, bytes) or not manifest_authenticator:
+        raise ValueError("chain-head manifest signer must return non-empty bytes")
+    return PreparedRecoveryV3ToV4(
+        migration, anchor_verifiers, head_tuple, manifest, manifest_authenticator,
+    )
+
+
+def verify_prepared_recovery_migration_v3_to_v4(
+    prepared: PreparedRecoveryV3ToV4,
+    *, verifier: LocalPreparedCallVerifier,
+) -> None:
+    if not isinstance(prepared, PreparedRecoveryV3ToV4):
+        raise TypeError("prepared must be a PreparedRecoveryV3ToV4")
+    migration = prepared.migration
+    if (
+        migration.snapshot.schema_version != 3
+        or migration.plan.source_schema_version != 3
+        or migration.plan.target_schema_version != 4
+        or migration.bundle.key_id != getattr(verifier, "key_id", None)
+    ):
+        raise ValueError("prepared artifact is not a canonical v3→v4 migration for this key")
+    verify_prepared_recovery_migration(migration, verifier)
+    expectations = _snapshot_v3_v4_chain_head_expectations(
+        migration.snapshot, prepared.legacy_anchor_verifiers, verifier.key_id,
+    )
+    if len(expectations) != len(prepared.heads):
+        raise ValueError("prepared chain-head inventory is incomplete")
+    from .recovery import _canonical_event_chain_head, _verify_event_chain_head_authenticator
+    for expected, head in zip(expectations, prepared.heads):
+        record_id, last_id, version, digest = expected
+        if (
+            head.record_id != record_id or head.last_event_id != last_id
+            or head.last_record_version != version or head.chain_digest != digest
+            or head.key_id != verifier.key_id
+        ):
+            raise ValueError("prepared chain head does not match snapshot-derived history")
+        canonical = _canonical_event_chain_head(
+            record_id=head.record_id, last_event_id=head.last_event_id,
+            last_record_version=head.last_record_version, chain_digest=head.chain_digest,
+            key_id=head.key_id,
+        )
+        if not _verify_event_chain_head_authenticator(verifier, canonical, head.authenticator):
+            raise ValueError("prepared chain-head signature verification failed")
+    key_ids = tuple(sorted(key_id for key_id, _ in prepared.legacy_anchor_verifiers))
+    expected_manifest = _v3_v4_head_manifest_payload(migration, prepared.heads, key_ids)
+    if (
+        expected_manifest != prepared.manifest_payload
+        or not verifier.verify(expected_manifest, prepared.manifest_authenticator)
+    ):
+        raise ValueError("prepared chain-head manifest verification failed")
+
+
+def apply_recovery_migration_v3_to_v4(
+    connection: sqlite3.Connection,
+    prepared: PreparedRecoveryV3ToV4,
+    *, verifier: LocalPreparedCallVerifier,
+) -> None:
+    """Atomically verify the v3 snapshot and install all authenticated chain heads."""
+    if not isinstance(connection, sqlite3.Connection):
+        raise TypeError("connection must be a sqlite3.Connection")
+    if not isinstance(prepared, PreparedRecoveryV3ToV4):
+        raise TypeError("prepared must be a PreparedRecoveryV3ToV4")
+    if connection.in_transaction:
+        raise RuntimeError("v3→v4 migration requires an idle connection")
+    try:
+        connection.execute("BEGIN IMMEDIATE")
+        assert_recovery_migration_snapshot_unchanged(connection, prepared.migration.snapshot)
+        verify_prepared_recovery_migration_v3_to_v4(prepared, verifier=verifier)
+        from .recovery import _apply_recovery_schema_v4
+        rows = tuple(
+            (head.record_id, head.last_event_id, head.last_record_version,
+             head.chain_digest, head.key_id, head.authenticator)
+            for head in prepared.heads
+        )
+        _apply_recovery_schema_v4(connection, rows)
+        connection.execute("COMMIT")
+    except Exception:
+        if connection.in_transaction:
+            connection.execute("ROLLBACK")
+        raise
