@@ -951,23 +951,26 @@ def test_recovery_store_same_record_cas_race_across_processes_has_one_winner(tmp
 def test_recovery_store_different_records_transition_across_processes(tmp_path):
     case = make_case(tmp_path)
     recovery = case[4]
-    original = recovery.get(case[7].recovery_record_id)
-    independent = replace(
-        original,
-        record_id="recovery:cross-process-independent",
-        state=PreparedCallState.PREPARED,
-        version=1,
-        reason_code="created",
-        approval_ref=None,
+    template = recovery.get(case[7].recovery_record_id)
+    record_ids = (
+        "recovery:cross-process-independent-a",
+        "recovery:cross-process-independent-b",
     )
-    recovery.create(independent)
+    for record_id in record_ids:
+        recovery.create(replace(
+            template,
+            record_id=record_id,
+            state=PreparedCallState.PREPARED,
+            version=1,
+            reason_code="created",
+            approval_ref=None,
+        ))
     db_path = str(tmp_path / "recovery.db")
     recovery.close()
 
     context = multiprocessing.get_context("spawn")
     start_event = context.Event()
     result_queue = context.Queue()
-    record_ids = (original.record_id, independent.record_id)
     processes = [
         context.Process(
             target=_transition_recovery_record_in_process,
@@ -1005,7 +1008,6 @@ def test_recovery_store_different_records_transition_across_processes(tmp_path):
             assert events[-1]["payload"]["reason_code"] == "cross_process_independent_abort"
     finally:
         reopened.close()
-
 
 def test_recovery_store_independent_records_transition_concurrently_without_cross_conflict(tmp_path):
     case = make_case(tmp_path)
