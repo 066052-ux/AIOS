@@ -1,8 +1,9 @@
-"""H010-D2 approval-gated, single-step tool orchestration.
+"""H010-D2 approval-gated tool orchestration with opt-in D3-E1 recovery bridging.
 
-This slice deliberately keeps prepared-call capabilities in process memory.
-A persisted AWAITING_APPROVAL checkpoint is not sufficient to resume after a
-process restart; the runtime refuses to reconstruct or replay such a call.
+The default path remains process-local. When a durable recovery coordinator is
+injected, preparation and same-process approval execution are mirrored into the
+authenticated recovery store. Restart continuation is intentionally not enabled
+in this slice.
 """
 from __future__ import annotations
 
@@ -80,6 +81,7 @@ class _PendingTool:
     request: ToolRunRequest
     prepared: PreparedToolCall
     approval: ApprovalRecord
+    recovery_record_id: str | None = None
 
 
 class ApprovalGatedToolRuntime:
@@ -98,6 +100,8 @@ class ApprovalGatedToolRuntime:
         checkpoint_store: CheckpointStore | None = None,
         evaluator: DeterministicEvaluator | None = None,
         recovery_planner: RecoveryPlanner | None = None,
+        recovery_coordinator: Any | None = None,
+        recovery_policy_version: str | None = None,
     ) -> None:
         if not callable(getattr(tool_gateway, "prepare", None)) or not callable(
             getattr(tool_gateway, "invoke_prepared", None)
@@ -114,6 +118,16 @@ class ApprovalGatedToolRuntime:
             raise ValueError("checkpoint_store must implement load and save")
         self.evaluator = evaluator or DeterministicEvaluator()
         self.recovery_planner = recovery_planner or RecoveryPlanner()
+        if recovery_coordinator is not None:
+            required = ("create_record", "bind_approval", "synchronize_approval", "execute_approved")
+            if not all(callable(getattr(recovery_coordinator, name, None)) for name in required):
+                raise ValueError("recovery_coordinator does not implement the D3-E1 bridge contract")
+            if not isinstance(recovery_policy_version, str) or not recovery_policy_version.strip():
+                raise ValueError("recovery_policy_version is required with a durable recovery coordinator")
+        elif recovery_policy_version is not None:
+            raise ValueError("recovery_policy_version requires recovery_coordinator")
+        self.recovery_coordinator = recovery_coordinator
+        self.recovery_policy_version = recovery_policy_version
         self._pending: dict[str, _PendingTool] = {}
         self._lock = RLock()
 
@@ -153,9 +167,23 @@ class ApprovalGatedToolRuntime:
         if prepared.permission_decision.effect is not PermissionEffect.REQUIRE_APPROVAL or not prepared.requires_approval:
             raise ToolRuntimePolicyError("all side-effecting H010-D2 calls must require explicit approval")
 
-        approval = self.approval_service.create_request(
-            permission, prepared.permission_decision, requested_by=task.actor_ref,
-        )
+        recovery_record = None
+        if self.recovery_coordinator is not None:
+            recovery_record = self.recovery_coordinator.create_record(
+                run_id=request.run_id, prepared=prepared,
+                policy_version=self.recovery_policy_version,
+            )
+        try:
+            approval = self.approval_service.create_request(
+                permission, prepared.permission_decision, requested_by=task.actor_ref,
+            )
+            if recovery_record is not None:
+                self.recovery_coordinator.bind_approval(
+                    recovery_record.record_id, approval.approval_ref,
+                )
+        except Exception:
+            self.tool_gateway.discard_prepared(prepared.prepared_call_ref)
+            raise
         now = datetime.now(timezone.utc)
         run = RunRecord(request.run_id, task.task_id, state=RunState.PLANNING, updated_at=now)
         step_record = StepRecord(step.step_id, request.run_id, updated_at=now)
@@ -180,9 +208,16 @@ class ApprovalGatedToolRuntime:
             usage=ExecutionUsage(), checkpoint_version=1, budget=request.budget,
         )
         # Persist the approval wait before returning a user-visible approval reference.
-        self.checkpoint_store.save(checkpoint, expected_version=None)
+        try:
+            self.checkpoint_store.save(checkpoint, expected_version=None)
+        except Exception:
+            self.tool_gateway.discard_prepared(prepared.prepared_call_ref)
+            raise
         with self._lock:
-            self._pending[request.run_id] = _PendingTool(request, prepared, approval)
+            self._pending[request.run_id] = _PendingTool(
+                request, prepared, approval,
+                recovery_record.record_id if recovery_record is not None else None,
+            )
         return ToolRunResult(
             run_id=request.run_id, checkpoint=checkpoint, pending_approval=True,
             approval_ref=approval.approval_ref,
@@ -203,6 +238,12 @@ class ApprovalGatedToolRuntime:
             or record.requested_by != pending.request.task.actor_ref):
             raise ToolRuntimeIdentityError("approval binding differs from the prepared tool call")
         self.approval_service.approve(approval_ref, approver_ref=approver_ref)
+        if self.recovery_coordinator is not None:
+            if pending.recovery_record_id is None:
+                raise ToolRuntimePolicyError("durable recovery record is missing for this run")
+            # H004 is authoritative. Synchronize its committed decision before
+            # writing RUNNING or asking the recovery coordinator to claim execution.
+            self.recovery_coordinator.synchronize_approval(pending.recovery_record_id)
 
         checkpoint = self.checkpoint_store.load(run_id)
         if checkpoint is None or checkpoint.run.state is not RunState.AWAITING_APPROVAL:
@@ -231,13 +272,27 @@ class ApprovalGatedToolRuntime:
         # Write-ahead checkpoint: if this save fails, the adapter is never invoked.
         self.checkpoint_store.save(running, expected_version=checkpoint.checkpoint_version)
 
-        try:
-            result = self.tool_gateway.invoke_prepared(
-                pending.prepared.prepared_call_ref, approval_ref=approval_ref,
-            )
-        except Exception as exc:
-            # The approval may already have been consumed. Never retry an uncertain side effect.
-            return self._finish_uncertain(pending, running, type(exc).__name__)
+        if self.recovery_coordinator is not None:
+            from .recovery_runtime import RecoveryExecutionUncertain
+
+            # The original D2 handle is no longer needed: D3-D restores a fresh
+            # process-local capability from the authenticated durable record.
+            self.tool_gateway.discard_prepared(pending.prepared.prepared_call_ref)
+            try:
+                recovered = self.recovery_coordinator.execute_approved(
+                    pending.recovery_record_id, pending.request.tool_request,
+                )
+            except RecoveryExecutionUncertain as exc:
+                return self._finish_uncertain(pending, running, type(exc).__name__)
+            result = recovered.gateway_result
+        else:
+            try:
+                result = self.tool_gateway.invoke_prepared(
+                    pending.prepared.prepared_call_ref, approval_ref=approval_ref,
+                )
+            except Exception as exc:
+                # The approval may already have been consumed. Never retry an uncertain side effect.
+                return self._finish_uncertain(pending, running, type(exc).__name__)
 
         return self._finish_result(pending, running, result)
 
@@ -247,6 +302,10 @@ class ApprovalGatedToolRuntime:
         if pending is None or pending.approval.approval_ref != approval_ref:
             raise ToolRuntimeIdentityError("approval does not match an in-process pending run")
         self.approval_service.reject(approval_ref, approver_ref=approver_ref)
+        if self.recovery_coordinator is not None:
+            if pending.recovery_record_id is None:
+                raise ToolRuntimePolicyError("durable recovery record is missing for this run")
+            self.recovery_coordinator.synchronize_approval(pending.recovery_record_id)
         checkpoint = self.checkpoint_store.load(run_id)
         if checkpoint is None or checkpoint.run.state is not RunState.AWAITING_APPROVAL:
             raise ToolRuntimePolicyError("approval-wait checkpoint is missing or invalid")
