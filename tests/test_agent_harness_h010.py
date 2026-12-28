@@ -5,6 +5,9 @@ from aios_harness.contracts import (
     Plan, PlanStep, RiskTier, SideEffectClass, TaskClass, TaskEnvelope,
 )
 from aios_harness.kernel import ExecutionBudget, ExecutionControl, LocalExecutionKernel, StepExecutionResult
+from aios_harness.model_gateway import (
+    MessageRole, ModelMessage, ModelRequest, ResponseFormat, TrustBoundary,
+)
 from aios_harness.runtime import (
     AgentHarnessRuntime, RunRequest, RuntimeIdentityError, RuntimePolicyError,
 )
@@ -122,4 +125,24 @@ def test_preflight_validates_persisted_checkpoint_identity_and_budget():
         AgentHarnessRuntime().preflight(
             RunRequest(task, plan, "r1", ExecutionBudget(max_steps=2),
                        checkpoint=execution.checkpoint)
+        )
+
+
+def test_model_request_must_match_task_run_plan_actor_scope_and_step():
+    task = make_task()
+    plan = make_plan(PlanStep("s1", "local"))
+    messages = (
+        ModelMessage(MessageRole.SYSTEM, "Follow policy", TrustBoundary.TRUSTED_INSTRUCTION, "policy:1"),
+        ModelMessage(MessageRole.USER, "Answer this", TrustBoundary.UNTRUSTED_DATA, "user:1"),
+    )
+    model = ModelRequest(
+        task_id="task-1", run_id="wrong-run", plan_id="plan-1", plan_version=1,
+        step_id="s1", actor_ref="actor:1", scope="scope:1",
+        provider_ref="provider:1", model_ref="model:1", messages=messages,
+        response_format=ResponseFormat.TEXT, estimated_input_tokens=10,
+        max_output_tokens=100,
+    )
+    with pytest.raises(RuntimeIdentityError, match="ModelRequest"):
+        AgentHarnessRuntime().preflight(
+            RunRequest(task, plan, "run-1", model_request=model)
         )
