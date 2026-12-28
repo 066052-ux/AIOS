@@ -95,3 +95,30 @@ class PreparedAuthenticationBundle:
             if artifact.purpose in purposes:
                 raise ValueError("bundle artifact purposes must be unique")
             purposes.add(artifact.purpose)
+
+class StaticLocalPreparedCallVerifierResolver:
+    """Immutable in-process registry; never performs network or KMS lookups."""
+
+    def __init__(self, verifiers: dict[str, LocalPreparedCallVerifier]) -> None:
+        if not isinstance(verifiers, dict) or not verifiers:
+            raise ValueError("local verifier registry must be a non-empty mapping")
+        resolved: dict[str, LocalPreparedCallVerifier] = {}
+        for key_id, verifier in verifiers.items():
+            if (
+                not isinstance(key_id, str) or not key_id.strip()
+                or getattr(verifier, "key_id", None) != key_id
+                or not callable(getattr(verifier, "verify", None))
+            ):
+                raise ValueError("local verifier registry entries must match exact key identities")
+            resolved[key_id] = verifier
+        self._verifiers = resolved
+
+    def resolve_local(self, key_id: str) -> LocalPreparedCallVerifier:
+        if not isinstance(key_id, str) or not key_id.strip():
+            raise KeyError("local verifier key ID is invalid")
+        verifier = self._verifiers.get(key_id)
+        if verifier is None:
+            raise KeyError(f"local verifier key is unavailable: {key_id}")
+        if verifier.key_id != key_id:
+            raise KeyError("local verifier key identity mismatch")
+        return verifier
