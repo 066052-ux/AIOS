@@ -76,6 +76,9 @@ on:
       - feat/kee-m052-f7e-c-rfc6962-property-tests
       - feat/kee-m052-f7e-c-arca-epoch-two
       - feat/kee-m052-f7e-c-verifier-context-records
+      - feat/aios-agent-harness-h001-contract-state-v1
+      - feat/aios-agent-harness-h002-local-kernel-v1
+      - feat/aios-agent-harness-h003-tool-gateway-v1
   pull_request:
     branches:
       - perf/kee-m052-f7e-d-index-replay-retention-v1
@@ -131,6 +134,8 @@ on:
       - feat/kee-m052-f7e-d-replay-pending-retention-v1
       - feat/aios-agent-harness-architecture-v1
       - feat/aios-agent-harness-h001-contract-state-v1
+      - feat/aios-agent-harness-h002-local-kernel-v1
+      - feat/aios-agent-harness-h003-tool-gateway-v1
 
 jobs:
   test:
