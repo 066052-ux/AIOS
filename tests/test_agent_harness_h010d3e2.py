@@ -1009,7 +1009,7 @@ class _ProcessMarkerAdapter:
 
     def invoke(self, call, *, timeout_seconds):
         with open(self.marker_path, "a", encoding="utf-8") as marker:
-            marker.write("invoked\\n")
+            marker.write("invoked\n")
             marker.flush()
             os.fsync(marker.fileno())
         return AdapterResult(ToolOutcome.SUCCEEDED, normalized_output_ref="result:process-crash")
