@@ -467,6 +467,8 @@ def test_reconciler_reads_checkpoint_after_store_reopen(tmp_path):
 def _consume_approval_for_case(case):
     _, approval, _, _, _, _, _, pending, record, _ = case
     approval_record = approval.get(pending.approval_ref)
+    if approval_record.status.value == "pending":
+        approval_record = approval.approve(pending.approval_ref, approver_ref="approver:1")
     decision = PermissionDecision(
         decision_ref=record.decision_ref, effect=PermissionEffect.REQUIRE_APPROVAL,
         reason_code=record.decision_reason_code,
