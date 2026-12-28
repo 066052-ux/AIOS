@@ -499,3 +499,32 @@ def prepare_recovery_migration_bundle_from_snapshot(
         signer=signer,
         payloads=payloads,
     )
+
+
+class RecoveryMigrationSnapshotConflict(RuntimeError):
+    """The live recovery database no longer matches a prepared migration snapshot."""
+
+
+def assert_recovery_migration_snapshot_unchanged(
+    connection: sqlite3.Connection,
+    snapshot: RecoveryMigrationSnapshot,
+) -> None:
+    """Recheck a prepared snapshot inside the caller's final SQLite transaction.
+
+    The caller must first acquire its final write reservation with BEGIN IMMEDIATE.
+    This function requires an active transaction and never commits or rolls it back.
+    It does not itself apply migration writes or provide a cross-database transaction.
+    """
+    if not isinstance(snapshot, RecoveryMigrationSnapshot):
+        raise TypeError("snapshot must be a RecoveryMigrationSnapshot")
+    if not connection.in_transaction:
+        raise RuntimeError(
+            "snapshot revalidation requires an active caller-owned SQLite transaction"
+        )
+    current = capture_recovery_migration_snapshot(
+        connection, database_id=snapshot.database_id,
+    )
+    if current.digest != snapshot.digest:
+        raise RecoveryMigrationSnapshotConflict(
+            "recovery database changed after migration snapshot preparation"
+        )
