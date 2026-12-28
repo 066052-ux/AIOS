@@ -222,7 +222,7 @@ def test_recovery_v1_database_migrates_legacy_events_as_unverified(tmp_path):
                 "FROM prepared_call_recovery_legacy_anchors WHERE record_id = ?",
                 ("recovery:legacy",),
             ).fetchone()
-        assert version == 3
+        assert version == 4
         assert {
             "integrity_status", "protocol_version", "key_id",
             "previous_digest", "event_digest", "authenticator",
@@ -255,7 +255,7 @@ def test_recovery_v1_database_migrates_legacy_events_as_unverified(tmp_path):
     reopened = _store(db_path)
     try:
         with sqlite3.connect(db_path) as raw:
-            assert raw.execute("PRAGMA user_version").fetchone()[0] == 3
+            assert raw.execute("PRAGMA user_version").fetchone()[0] == 4
             assert raw.execute(
                 "SELECT integrity_status FROM prepared_call_recovery_events "
                 "WHERE record_id = 'recovery:legacy'"
@@ -264,8 +264,8 @@ def test_recovery_v1_database_migrates_legacy_events_as_unverified(tmp_path):
         reopened.close()
 
 
-def test_recovery_fresh_database_uses_v3_event_integrity_schema(tmp_path):
-    db_path = tmp_path / "fresh-v3.db"
+def test_recovery_fresh_database_uses_v4_event_chain_head_schema(tmp_path):
+    db_path = tmp_path / "fresh-v4.db"
     store = _store(db_path)
     try:
         record = _record()
@@ -318,6 +318,7 @@ def test_recovery_v3_migration_rejects_inconsistent_legacy_prefix_atomically(
 
     with sqlite3.connect(db_path) as raw:
         raw.execute("DROP TRIGGER prepared_call_recovery_events_no_update")
+        raw.execute("DROP TABLE prepared_call_recovery_event_chain_heads")
         raw.execute("DROP TABLE prepared_call_recovery_legacy_anchors")
         raw.execute("PRAGMA user_version = 2")
         raw.execute(
@@ -336,6 +337,76 @@ def test_recovery_v3_migration_rejects_inconsistent_legacy_prefix_atomically(
             )
         }
         assert "prepared_call_recovery_legacy_anchors" not in tables
+
+
+
+def test_recovery_v4_initializes_authenticated_chain_head_from_legacy_anchor(tmp_path):
+    db_path = tmp_path / "chain-head-baseline.db"
+    store = _store(db_path)
+    record = _record()
+    try:
+        store.create(record)
+        with sqlite3.connect(db_path) as raw:
+            head = raw.execute(
+                "SELECT last_event_id, last_record_version, chain_digest, key_id, "
+                "protocol_version, authenticator FROM prepared_call_recovery_event_chain_heads "
+                "WHERE record_id = ?",
+                (record.record_id,),
+            ).fetchone()
+            anchor = raw.execute(
+                "SELECT prefix_last_event_id, prefix_record_version, prefix_digest, key_id "
+                "FROM prepared_call_recovery_legacy_anchors WHERE record_id = ?",
+                (record.record_id,),
+            ).fetchone()
+        assert head[:4] == anchor
+        assert head[4] == 1
+        canonical = _canonical_event_chain_head(
+            record_id=record.record_id,
+            last_event_id=head[0],
+            last_record_version=head[1],
+            chain_digest=head[2],
+            key_id=head[3],
+            protocol_version=head[4],
+        )
+        assert _verify_event_chain_head_authenticator(
+            HMACSHA256RecordProtector(_KEY), canonical, head[5],
+        )
+        assert store.get(record.record_id) == record
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize("tamper", ["digest", "authenticator", "delete"])
+def test_recovery_v4_chain_head_tampering_fails_closed(tmp_path, tamper):
+    db_path = tmp_path / f"chain-head-{tamper}.db"
+    store = _store(db_path)
+    record = _record()
+    store.create(record)
+    store.close()
+    with sqlite3.connect(db_path) as raw:
+        if tamper == "digest":
+            raw.execute(
+                "UPDATE prepared_call_recovery_event_chain_heads SET chain_digest = ? "
+                "WHERE record_id = ?",
+                ("0" * 64, record.record_id),
+            )
+        elif tamper == "authenticator":
+            raw.execute(
+                "UPDATE prepared_call_recovery_event_chain_heads SET authenticator = ? "
+                "WHERE record_id = ?",
+                (b"tampered", record.record_id),
+            )
+        else:
+            raw.execute(
+                "DELETE FROM prepared_call_recovery_event_chain_heads WHERE record_id = ?",
+                (record.record_id,),
+            )
+    reopened = _store(db_path)
+    try:
+        with pytest.raises(RecoveryIntegrityError, match="chain-head"):
+            reopened.get(record.record_id)
+    finally:
+        reopened.close()
 
 
 
