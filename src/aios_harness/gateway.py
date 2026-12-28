@@ -234,6 +234,26 @@ class GatewayResult:
     call: ToolCall
     result: ToolResult
 
+@dataclass(frozen=True)
+class PreparedToolCall:
+    """Permission decision bound to one tool request and its argument digest."""
+
+    request: ToolRequest
+    permission_request: PermissionRequest
+    decision: PermissionDecision
+    call_id: str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.request, ToolRequest):
+            raise ValueError("request must be a ToolRequest")
+        if not isinstance(self.permission_request, PermissionRequest):
+            raise ValueError("permission_request must be a PermissionRequest")
+        if not isinstance(self.decision, PermissionDecision):
+            raise ValueError("decision must be a PermissionDecision")
+        if not isinstance(self.call_id, str) or not self.call_id.strip():
+            raise ValueError("call_id must be a non-empty string")
+
+
 
 class ToolAdapter(Protocol):
     def invoke(self, call: ToolCall, *, timeout_seconds: float) -> AdapterResult: ...
@@ -386,32 +406,19 @@ class ToolGateway:
         self._permission_evaluator = permission_evaluator
         self._approval_verifier = approval_verifier
 
-    def invoke(self, request: ToolRequest) -> GatewayResult:
+    def prepare(self, request: ToolRequest) -> PreparedToolCall:
+        """Validate and authorize a request without invoking its adapter."""
         if not isinstance(request, ToolRequest):
             raise ValueError("request must be a ToolRequest")
-        spec, adapter = self._registry.resolve(
-            request.tool_name, request.tool_version, request.action
-        )
+        spec, _adapter = self._registry.resolve(request.tool_name, request.tool_version, request.action)
         _validate_arguments(request.arguments, spec.argument_schema)
-        if (
-            spec.side_effect_class is not SideEffectClass.NONE
-            and spec.idempotency_supported
-            and request.idempotency_key is None
-        ):
+        if spec.side_effect_class is not SideEffectClass.NONE and spec.idempotency_supported and request.idempotency_key is None:
             raise ToolSchemaError("this adapter supports idempotency and requires an idempotency_key")
-
         permission_request = PermissionRequest(
-            task_id=request.task_id,
-            plan_id=request.plan_id,
-            plan_version=request.plan_version,
-            step_id=request.step_id,
-            actor_ref=request.actor_ref,
-            scope=request.scope,
-            tool_name=request.tool_name,
-            tool_version=request.tool_version,
-            action=request.action,
-            resource_ref=request.resource_ref,
-            side_effect_class=spec.side_effect_class,
+            task_id=request.task_id, plan_id=request.plan_id, plan_version=request.plan_version,
+            step_id=request.step_id, actor_ref=request.actor_ref, scope=request.scope,
+            tool_name=request.tool_name, tool_version=request.tool_version, action=request.action,
+            resource_ref=request.resource_ref, side_effect_class=spec.side_effect_class,
             arguments_digest=_json_digest(request.arguments),
         )
         try:
@@ -419,37 +426,55 @@ class ToolGateway:
         except Exception as exc:
             raise PermissionUnavailable("permission evaluation unavailable; tool call blocked") from exc
         self._validate_decision(decision, permission_request)
-
         if decision.effect is PermissionEffect.DENY:
             raise PermissionDenied(decision.reason_code)
-        if (
-            spec.side_effect_class is SideEffectClass.CONSEQUENTIAL
-            and decision.effect is not PermissionEffect.REQUIRE_APPROVAL
-        ):
+        if spec.side_effect_class is SideEffectClass.CONSEQUENTIAL and decision.effect is not PermissionEffect.REQUIRE_APPROVAL:
             raise PermissionDecisionInvalid("consequential side effects must require explicit approval")
-        if decision.effect is PermissionEffect.REQUIRE_APPROVAL:
-            if request.approval_ref is None or self._approval_verifier is None:
+        return PreparedToolCall(request, permission_request, decision, uuid.uuid4().hex)
+
+    def invoke_prepared(
+        self, prepared: PreparedToolCall, *, approval_ref: str | None = None,
+    ) -> GatewayResult:
+        """Execute the exact prepared request after binding revalidation and approval."""
+        if not isinstance(prepared, PreparedToolCall):
+            raise ValueError("prepared must be a PreparedToolCall")
+        request = prepared.request
+        spec, adapter = self._registry.resolve(request.tool_name, request.tool_version, request.action)
+        _validate_arguments(request.arguments, spec.argument_schema)
+        current_digest = _json_digest(request.arguments)
+        expected = PermissionRequest(
+            task_id=request.task_id, plan_id=request.plan_id, plan_version=request.plan_version,
+            step_id=request.step_id, actor_ref=request.actor_ref, scope=request.scope,
+            tool_name=request.tool_name, tool_version=request.tool_version, action=request.action,
+            resource_ref=request.resource_ref, side_effect_class=spec.side_effect_class,
+            arguments_digest=current_digest,
+        )
+        if current_digest != prepared.permission_request.arguments_digest or expected != prepared.permission_request:
+            raise PermissionDecisionInvalid("prepared request changed after permission evaluation")
+        self._validate_decision(prepared.decision, prepared.permission_request)
+        if prepared.decision.effect is PermissionEffect.DENY:
+            raise PermissionDenied(prepared.decision.reason_code)
+        if spec.side_effect_class is SideEffectClass.CONSEQUENTIAL and prepared.decision.effect is not PermissionEffect.REQUIRE_APPROVAL:
+            raise PermissionDecisionInvalid("consequential side effects must require explicit approval")
+        effective_approval_ref = approval_ref or request.approval_ref
+        if prepared.decision.effect is PermissionEffect.REQUIRE_APPROVAL:
+            if effective_approval_ref is None or self._approval_verifier is None:
                 raise ApprovalRequired("an action-scoped approval is required")
             try:
-                approved = self._approval_verifier.verify(
-                    request.approval_ref, permission_request, decision
-                )
+                approved = self._approval_verifier.verify(effective_approval_ref, prepared.permission_request, prepared.decision)
             except Exception as exc:
                 raise ApprovalRequired("approval verification unavailable; tool call blocked") from exc
             if approved is not True:
                 raise ApprovalRequired("approval is missing, expired, or does not match this action")
+        elif effective_approval_ref is not None:
+            raise PermissionDecisionInvalid("an approval reference cannot alter an ALLOW decision")
 
         call = ToolCall(
-            call_id=uuid.uuid4().hex,
-            task_id=request.task_id,
-            step_id=request.step_id,
-            tool_name=request.tool_name,
-            tool_version=request.tool_version,
-            action=request.action,
-            arguments=dict(request.arguments),
-            permission_decision_ref=decision.decision_ref,
+            call_id=prepared.call_id, task_id=request.task_id, step_id=request.step_id,
+            tool_name=request.tool_name, tool_version=request.tool_version, action=request.action,
+            arguments=dict(request.arguments), permission_decision_ref=prepared.decision.decision_ref,
             idempotency_key=request.idempotency_key,
-            approval_ref=request.approval_ref if decision.effect is PermissionEffect.REQUIRE_APPROVAL else None,
+            approval_ref=effective_approval_ref if prepared.decision.effect is PermissionEffect.REQUIRE_APPROVAL else None,
         )
         started = datetime.now(timezone.utc)
         try:
@@ -458,17 +483,13 @@ class ToolGateway:
             if not isinstance(adapter_result, AdapterResult):
                 raise GatewayError("adapter returned an invalid result contract")
             retryable = (
-                adapter_result.retryable
-                and adapter_result.outcome is ToolOutcome.FAILED
+                adapter_result.retryable and adapter_result.outcome is ToolOutcome.FAILED
                 and spec.side_effect_class is SideEffectClass.NONE
                 and adapter_result.outcome not in {ToolOutcome.UNKNOWN, ToolOutcome.PARTIAL}
             )
             normalized = ToolResult(
-                call_id=call.call_id,
-                outcome=adapter_result.outcome,
-                started_at=started,
-                completed_at=completed,
-                retryable=retryable,
+                call_id=call.call_id, outcome=adapter_result.outcome,
+                started_at=started, completed_at=completed, retryable=retryable,
                 error_code=adapter_result.error_code,
                 normalized_output_ref=adapter_result.normalized_output_ref,
                 provider_operation_ref=adapter_result.provider_operation_ref,
@@ -476,33 +497,25 @@ class ToolGateway:
             return GatewayResult(call, normalized)
         except AdapterTimeout:
             completed = datetime.now(timezone.utc)
-            outcome = (
-                ToolOutcome.UNKNOWN
-                if spec.side_effect_class is not SideEffectClass.NONE
-                else ToolOutcome.FAILED
-            )
-            normalized = ToolResult(
+            outcome = ToolOutcome.UNKNOWN if spec.side_effect_class is not SideEffectClass.NONE else ToolOutcome.FAILED
+            return GatewayResult(call, ToolResult(
                 call_id=call.call_id, outcome=outcome, started_at=started,
                 completed_at=completed, retryable=False, error_code="TOOL_TIMEOUT",
-            )
-            return GatewayResult(call, normalized)
+            ))
         except Exception as exc:
             completed = datetime.now(timezone.utc)
-            if spec.side_effect_class is not SideEffectClass.NONE:
-                outcome = ToolOutcome.UNKNOWN
-            else:
-                outcome = ToolOutcome.FAILED
-            retryable = (
-                isinstance(exc, AdapterFailure)
-                and exc.retryable
-                and spec.side_effect_class is SideEffectClass.NONE
-            )
+            outcome = ToolOutcome.UNKNOWN if spec.side_effect_class is not SideEffectClass.NONE else ToolOutcome.FAILED
+            retryable = isinstance(exc, AdapterFailure) and exc.retryable and spec.side_effect_class is SideEffectClass.NONE
             error_code = exc.error_code if isinstance(exc, AdapterFailure) else "ADAPTER_ERROR"
-            normalized = ToolResult(
+            return GatewayResult(call, ToolResult(
                 call_id=call.call_id, outcome=outcome, started_at=started,
                 completed_at=completed, retryable=retryable, error_code=error_code,
-            )
-            return GatewayResult(call, normalized)
+            ))
+
+    def invoke(self, request: ToolRequest) -> GatewayResult:
+        """Backward-compatible one-shot path built on prepare + invoke_prepared."""
+        prepared = self.prepare(request)
+        return self.invoke_prepared(prepared, approval_ref=request.approval_ref)
 
     @staticmethod
     def _validate_decision(
