@@ -444,3 +444,10 @@ Regression tests cover repeatability, database identity binding, record/allocato
 `assert_recovery_migration_snapshot_unchanged()` is the final compare-and-swap precondition primitive. It requires an active caller-owned SQLite transaction, captures the live logical snapshot again, and raises `RecoveryMigrationSnapshotConflict` if its digest differs from the prepared snapshot. It neither commits nor rolls back the caller's transaction.
 
 The eventual migration coordinator must call this guard only after acquiring `BEGIN IMMEDIATE`, then perform local signature verification and all schema/data writes before committing. The helper checks that a transaction exists; it cannot independently prove that the caller acquired an immediate write reservation. It is a guard primitive, not yet a complete migration executor.
+
+
+### 18.14 Snapshot-bound bundle verification
+
+`verify_prepared_recovery_migration_bundle_for_snapshot()` checks that the bundle's database identity, source schema version, and digest exactly match the supplied immutable snapshot before performing manifest and artifact signature verification. A valid signature over a different snapshot is rejected with `RecoveryMigrationSnapshotConflict`.
+
+This prevents a correctly signed but stale or cross-database bundle from being accepted by a caller that has the current snapshot available. The final transactional revalidation guard remains separately required immediately before writes.
