@@ -387,9 +387,20 @@ class ApprovalGatedToolRuntime:
             )
             raise ToolRuntimeIdentityError("checkpoint binding changed after durable claim")
 
+        step_record = checkpoint_steps[0]
+        if step_record.state not in {StepState.AWAITING_APPROVAL, StepState.READY}:
+            self.tool_gateway.discard_prepared(restored.prepared.prepared_call_ref)
+            self.recovery_coordinator.recovery_store.transition(
+                recovery_record_id, expected_version=claimed.version,
+                new_state=PreparedCallState.UNKNOWN,
+                reason_code="restart_checkpoint_step_state_not_executable",
+            )
+            raise ToolRuntimePolicyError(
+                "checkpoint step is not in an approval-waiting or ready state"
+            )
+
         now = datetime.now(timezone.utc)
         run = checkpoint.run
-        step_record = checkpoint_steps[0]
         if run.state is RunState.AWAITING_APPROVAL:
             run = transition_run(run, RunState.READY, actor="h010d3e3", reason="restart_approval_confirmed", expected_version=run.version, at=now)
         if step_record.state is StepState.AWAITING_APPROVAL:
