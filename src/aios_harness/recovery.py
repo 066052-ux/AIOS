@@ -721,7 +721,17 @@ class SQLitePreparedCallRecoveryStore:
             for row in self._db.execute(
                 "SELECT record_id FROM prepared_call_recovery ORDER BY record_id"
             ).fetchall():
-                self._refresh_event_id_head(row["record_id"])
+                record_id = row["record_id"]
+                self._verify_legacy_anchor(record_id)
+                self._verify_event_chain_head(record_id)
+                record_row = self._db.execute(
+                    "SELECT * FROM prepared_call_recovery WHERE record_id = ?",
+                    (record_id,),
+                ).fetchone()
+                if record_row is None:
+                    raise RecoveryIntegrityError("recovery record disappeared during v6 migration")
+                self._load_row(record_row)
+                self._refresh_event_id_head(record_id)
             self._db.execute("PRAGMA user_version = 6")
             self._db.execute("COMMIT")
         except Exception:
