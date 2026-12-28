@@ -294,7 +294,7 @@ def test_remote_transition_signs_outside_transaction_and_commits_snapshot_cas(tm
             "SELECT record_version, state, key_id FROM prepared_call_recovery WHERE record_id=?",
             (record.record_id,),
         ).fetchone()
-        assert tuple(row) == (2, "AWAITING_APPROVAL", KEY_ID)
+        assert tuple(row) == (2, "awaiting_approval", KEY_ID)
         events = db._db.execute(
             "SELECT event_id, record_version, event_type FROM prepared_call_recovery_events "
             "WHERE record_id=? ORDER BY record_version", (record.record_id,)
@@ -334,7 +334,7 @@ def test_remote_transition_signing_failure_preserves_prior_state_and_heads(tmp_p
             "SELECT record_version, state FROM prepared_call_recovery WHERE record_id=?",
             (record.record_id,),
         ).fetchone()
-        assert tuple(row) == (1, "PREPARED")
+        assert tuple(row) == (1, "prepared")
         assert db._db.execute(
             "SELECT COUNT(*) FROM prepared_call_recovery_events WHERE record_id=?",
             (record.record_id,),
