@@ -227,3 +227,13 @@ This closes the tested expiry-at-reconciliation boundary. Expiry occurring stric
 - Test evidence: exact PR head `c12594241026bbe5aa30c552fb8a3257e384e0e2`, CI [#1531](https://github.com/066052-ux/AIOS/actions/runs/52288183027): **1101 passed in 47.32s**.
 - The test demonstrates safe concurrent transitions across distinct records using two connections in one process. It does not establish parallel write execution inside SQLite (SQLite serializes writers), nor does it establish cross-process behavior for this distinct-record scenario.
 - Two earlier iterations exposed fixture issues (request-binding digest, then incorrect initial version/state expectations); those were corrected. The final exact-head run passed.
+
+
+## Protector and SQLite transaction-start fault injection (2026-12-28)
+
+- Added `test_recovery_protector_failure_rolls_back_state_and_audit`: injected protector failure during a state transition; after restoring the verifier, the durable record and audit event stream remain unchanged. The exact-head CI for code commit `c20af76cc8f573caca3e13cc7faa04321739399a`, CI [#1534](https://github.com/066052-ux/AIOS/actions/runs/52288771334), passed **1102 tests in 31.42s**.
+- Fault injection exposed a transaction-start edge: `BEGIN IMMEDIATE` may fail before a transaction exists, so unconditional `ROLLBACK` can mask the original SQLite lock error.
+- Updated create/transition exception paths to rollback only when `Connection.in_transaction` is true.
+- Added `test_recovery_begin_immediate_lock_failure_preserves_original_store_error`: a second SQLite connection holds a write lock; the transition surfaces `RecoveryStoreError` with the original `sqlite3.OperationalError: database is locked` as its cause, and the record plus audit events remain unchanged.
+- Exact code HEAD `e1b6b566e3f08af3cd7d37aa8e03a2098aa41632`, CI [#1536](https://github.com/066052-ux/AIOS/actions/runs/52288998478): **1103 passed in 47.63s**.
+- Scope: verifies transaction-start lock handling and in-process SQLite connection contention. It does not claim cross-process lock behavior or concurrent parallel SQLite writes.
