@@ -10,6 +10,7 @@
 - RetentionPolicy and RetentionPlanner that classify KEEP, EXPIRED, and LEGAL_HOLD records.
 - AuditReviewer for approval event sequence, binding digest, state transition, event ID, timestamp, and version integrity.
 - OperationalAcceptanceSuite for sequential, isolated failure-injection cases with sanitized outcomes, a maximum case count, and a per-case elapsed-time ceiling.
+- Cross-layer governed end-to-end acceptance covering H003 tool invocation, H004 approval consumption/audit, H005 KEE context, H006 evaluation, and H007 readiness/telemetry/retention.
 - Tests for metrics, readiness, retention, audit tampering, and failure-injection acceptance.
 
 ## Operational boundaries
@@ -44,4 +45,4 @@ python -m pip install -e ".[dev]"
 pytest -q tests/test_agent_harness_h001.py tests/test_agent_harness_h002.py tests/test_agent_harness_h003.py tests/test_agent_harness_h004.py tests/test_agent_harness_h005.py tests/test_agent_harness_h006.py tests/test_agent_harness_h007.py
 ```
 
-Full-repository GitHub Actions CI is required before acceptance.
+Full-repository GitHub Actions CI is required before acceptance. The H007 integration test exercises the full governed path with fake local adapters and no external network or real-world side effects.
