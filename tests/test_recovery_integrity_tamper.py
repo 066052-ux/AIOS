@@ -2737,7 +2737,7 @@ def test_atomic_v4_to_v5_migration_persists_verified_record_key_ids(tmp_path):
             "SELECT key_id FROM prepared_call_recovery WHERE record_id = ?",
             (_record().record_id,),
         ).fetchone()
-        assert row["key_id"] == protector.key_id
+        assert row[0] == protector.key_id
         assert connection.execute("PRAGMA user_version").fetchone()[0] == 5
         assert not connection.in_transaction
     finally:
@@ -2819,7 +2819,7 @@ def test_atomic_v4_to_v5_snapshot_conflict_leaves_schema_unchanged(tmp_path):
         with pytest.raises(RecoveryMigrationSnapshotConflict):
             apply_recovery_migration_v4_to_v5(connection, prepared, verifier=protector)
         columns = {
-            row["name"] for row in connection.execute(
+            row[1] for row in connection.execute(
                 "PRAGMA table_info(prepared_call_recovery)"
             ).fetchall()
         }
