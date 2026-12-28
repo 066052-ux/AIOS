@@ -21,6 +21,21 @@ _MIGRATION_ARTIFACT_DOMAIN = b"AIOS-H010-D3-MIGRATION-ARTIFACT-v1\\0"
 _MIGRATION_ID_DOMAIN = b"AIOS-H010-D3-MIGRATION-ID-v1\\0"
 
 
+def _migration_identity(
+    database_id: str,
+    source_schema_version: int,
+    target_schema_version: int,
+    snapshot_digest: bytes,
+) -> str:
+    material = json.dumps({
+        "database_id": database_id,
+        "snapshot_digest": snapshot_digest.hex(),
+        "source_schema_version": source_schema_version,
+        "target_schema_version": target_schema_version,
+    }, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(_MIGRATION_ID_DOMAIN + material).hexdigest()
+
+
 @dataclass(frozen=True, slots=True)
 class PreparedRecoveryMigrationArtifact:
     record_id: str
@@ -69,6 +84,11 @@ class PreparedRecoveryMigrationBundle:
             raise ValueError("target schema version must exceed source schema version")
         if not isinstance(self.snapshot_digest, bytes) or len(self.snapshot_digest) != 32:
             raise ValueError("snapshot_digest must be exactly 32 bytes")
+        if self.migration_id != _migration_identity(
+            self.database_id, self.source_schema_version,
+            self.target_schema_version, self.snapshot_digest,
+        ):
+            raise ValueError("migration_id does not match database/schema/snapshot identity")
         if not isinstance(self.key_id, str) or not self.key_id.strip():
             raise ValueError("migration key_id must be non-empty")
         if not isinstance(self.artifacts, tuple) or not self.artifacts:
@@ -165,13 +185,9 @@ def prepare_recovery_migration_bundle(
         identities.add(identity)
         normalized.append((record_id, purpose, payload))
 
-    migration_material = json.dumps({
-        "database_id": database_id,
-        "snapshot_digest": snapshot_digest.hex(),
-        "source_schema_version": source_schema_version,
-        "target_schema_version": target_schema_version,
-    }, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    migration_id = hashlib.sha256(_MIGRATION_ID_DOMAIN + migration_material).hexdigest()
+    migration_id = _migration_identity(
+        database_id, source_schema_version, target_schema_version, snapshot_digest,
+    )
 
     artifacts: list[PreparedRecoveryMigrationArtifact] = []
     for record_id, purpose, payload in normalized:
@@ -218,6 +234,31 @@ def verify_prepared_recovery_migration_bundle(
     ):
         raise ValueError("local verifier key identity does not match migration bundle")
     for artifact in bundle.artifacts:
+        if not artifact.canonical_payload.startswith(_MIGRATION_ARTIFACT_DOMAIN):
+            raise ValueError("prepared migration artifact has an unsupported canonical domain")
+        try:
+            envelope = json.loads(
+                artifact.canonical_payload[len(_MIGRATION_ARTIFACT_DOMAIN):].decode("utf-8")
+            )
+            payload_hex = envelope["payload_hex"]
+            if not isinstance(payload_hex, str):
+                raise ValueError("payload_hex must be a string")
+            payload = bytes.fromhex(payload_hex)
+        except (UnicodeDecodeError, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
+            raise ValueError("prepared migration artifact envelope is malformed") from exc
+        expected = _canonical_migration_artifact(
+            database_id=bundle.database_id,
+            migration_id=bundle.migration_id,
+            source_schema_version=bundle.source_schema_version,
+            target_schema_version=bundle.target_schema_version,
+            snapshot_digest=bundle.snapshot_digest,
+            record_id=artifact.record_id,
+            purpose=artifact.purpose,
+            key_id=bundle.key_id,
+            payload=payload,
+        )
+        if artifact.key_id != bundle.key_id or artifact.canonical_payload != expected:
+            raise ValueError("prepared migration artifact metadata does not match its bundle")
         if not verifier.verify(artifact.canonical_payload, artifact.authenticator):
             raise ValueError(
                 f"prepared migration artifact verification failed: {artifact.record_id}:{artifact.purpose}"
