@@ -22,7 +22,7 @@ from aios_harness.kernel import ExecutionBudget
 from aios_harness.persistence import SQLiteCheckpointStore
 from aios_harness.recovery import (
     HMACSHA256RecordProtector, PreparedCallState, RecoveryIntegrityError,
-    RecoveryStoreError, RecoveryVersionConflict,
+    RecoveryStoreError, RecoveryVersionConflict, StaticPreparedCallRecordKeyResolver,
     SQLitePreparedCallRecoveryStore,
 )
 from aios_harness.recovery_runtime import (
@@ -2190,3 +2190,75 @@ def test_e4_approval_binding_failure_aborts_durable_record_and_discards_h003(tmp
     assert runtime._pending == pending_before
     assert adapter.calls == []
     assert policy.calls == policy_calls_before + 1
+
+
+
+def test_recovery_store_verifies_mixed_historical_and_active_key_versions(tmp_path):
+    case = make_case(tmp_path)
+    recovery_a = case[4]
+    record = case[8]
+    recovery_a.close()
+
+    key_a = HMACSHA256RecordProtector(b"e" * 32)
+    key_b = HMACSHA256RecordProtector(b"b" * 32, key_id="recovery:key-b")
+    resolver = StaticPreparedCallRecordKeyResolver({
+        key_a.key_id: key_a,
+        key_b.key_id: key_b,
+    })
+    recovery_b = SQLitePreparedCallRecoveryStore(
+        str(tmp_path / "recovery.db"),
+        protector=key_b,
+        key_resolver=resolver,
+    )
+
+    assert recovery_b.get(record.record_id) == record
+    updated = recovery_b.transition(
+        record.record_id,
+        expected_version=1,
+        new_state=PreparedCallState.AWAITING_APPROVAL,
+        reason_code="rotate_to_key_b",
+        approval_ref="approval:rotation-test",
+    )
+    assert updated.version == 2
+    assert recovery_b.get(record.record_id) == updated
+
+    events = recovery_b.list_events(record.record_id)
+    assert [event["record_version"] for event in events] == [1, 2]
+
+    rows = recovery_b._db.execute(
+        "SELECT record_version, key_id FROM prepared_call_recovery_events "
+        "WHERE record_id = ? ORDER BY record_version",
+        (record.record_id,),
+    ).fetchall()
+    assert [row["key_id"] for row in rows] == [key_a.key_id, key_b.key_id]
+
+    record_row = recovery_b._db.execute(
+        "SELECT key_id FROM prepared_call_recovery WHERE record_id = ?",
+        (record.record_id,),
+    ).fetchone()
+    head_row = recovery_b._db.execute(
+        "SELECT key_id FROM prepared_call_recovery_event_chain_heads WHERE record_id = ?",
+        (record.record_id,),
+    ).fetchone()
+    assert record_row["key_id"] == key_b.key_id
+    assert head_row["key_id"] == key_b.key_id
+    recovery_b.close()
+
+
+def test_recovery_store_unknown_historical_key_fails_closed(tmp_path):
+    case = make_case(tmp_path)
+    recovery_a = case[4]
+    record = case[8]
+    recovery_a.close()
+
+    key_b = HMACSHA256RecordProtector(b"b" * 32, key_id="recovery:key-b")
+    recovery_b = SQLitePreparedCallRecoveryStore(
+        str(tmp_path / "recovery.db"),
+        protector=key_b,
+        key_resolver=StaticPreparedCallRecordKeyResolver({key_b.key_id: key_b}),
+    )
+    from aios_harness.recovery import RecoveryKeyUnavailable
+
+    with pytest.raises(RecoveryKeyUnavailable):
+        recovery_b.get(record.record_id)
+    recovery_b.close()
