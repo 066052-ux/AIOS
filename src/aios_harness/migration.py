@@ -1056,3 +1056,87 @@ def verify_prepared_recovery_migration(
         prepared.bundle, prepared.snapshot, verifier,
     )
 
+
+
+def _snapshot_event_id_high_water(snapshot: RecoveryMigrationSnapshot) -> int:
+    """Derive the v7 allocator seed from the signed v6 event inventory."""
+    try:
+        envelope = json.loads(snapshot.canonical_payload)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("migration snapshot payload is malformed") from exc
+    if envelope.get("schema_version") != 6:
+        raise ValueError("event-ID allocator preparation requires schema v6")
+    tables = envelope.get("tables")
+    if not isinstance(tables, list):
+        raise ValueError("migration snapshot table inventory is malformed")
+    matches = [
+        table for table in tables
+        if isinstance(table, dict)
+        and table.get("name") == "prepared_call_recovery_events"
+    ]
+    if len(matches) != 1:
+        raise ValueError("migration snapshot must contain exactly one event table entry")
+    table = matches[0]
+    columns, rows = table.get("columns"), table.get("rows")
+    if table.get("present") is not True or not isinstance(columns, list) or not isinstance(rows, list):
+        raise ValueError("schema v6 snapshot is missing its recovery event table")
+    names = [column[0] for column in columns if isinstance(column, list) and column]
+    if len(names) != len(columns) or names.count("event_id") != 1:
+        raise ValueError("recovery event table has invalid event_id column metadata")
+    event_index = names.index("event_id")
+    event_ids: list[int] = []
+    for row in rows:
+        if not isinstance(row, list) or len(row) != len(names):
+            raise ValueError("recovery event snapshot row has invalid cardinality")
+        event_id = row[event_index]
+        if isinstance(event_id, bool) or not isinstance(event_id, int) or event_id <= 0:
+            raise ValueError("recovery event snapshot contains an invalid event_id")
+        event_ids.append(event_id)
+    if len(event_ids) != len(set(event_ids)):
+        raise ValueError("recovery event snapshot contains duplicate event IDs")
+    return max(event_ids, default=0)
+
+
+def apply_recovery_migration_v6_to_v7(
+    connection: sqlite3.Connection,
+    prepared: PreparedRecoveryMigration,
+    verifier: LocalPreparedCallVerifier,
+) -> int:
+    """Atomically apply the supported v6→v7 allocator migration.
+
+    The complete v6 logical snapshot and migration plan are authenticated before
+    this call. This function owns its transaction, rechecks the snapshot after
+    BEGIN IMMEDIATE, verifies locally while the write reservation is held, and
+    applies the allocator DDL plus user_version update in one commit. No remote
+    signer or network-capable operation is invoked here.
+    """
+    if not isinstance(connection, sqlite3.Connection):
+        raise TypeError("connection must be a sqlite3.Connection")
+    if not isinstance(prepared, PreparedRecoveryMigration):
+        raise TypeError("prepared must be a PreparedRecoveryMigration")
+    if prepared.snapshot.schema_version != 6 or (
+        prepared.plan.source_schema_version != 6
+        or prepared.plan.target_schema_version != 7
+        or len(prepared.plan.steps) != 1
+        or prepared.plan.steps[0].step_id != "schema-v7-monotonic-event-id-allocator"
+    ):
+        raise ValueError("only the canonical schema v6→v7 migration is supported")
+    if connection.in_transaction:
+        raise RuntimeError("v6→v7 migration requires an idle connection and owns its transaction")
+
+    high_water = _snapshot_event_id_high_water(prepared.snapshot)
+    try:
+        connection.execute("BEGIN IMMEDIATE")
+        assert_recovery_migration_snapshot_unchanged(connection, prepared.snapshot)
+        verify_prepared_recovery_migration(prepared, verifier)
+        # Import lazily to keep the preparation module independent of recovery
+        # store initialization and to reuse the exact transaction-neutral DDL.
+        from .recovery import _apply_recovery_schema_v7
+
+        _apply_recovery_schema_v7(connection, high_water)
+        connection.execute("COMMIT")
+        return high_water
+    except Exception:
+        if connection.in_transaction:
+            connection.execute("ROLLBACK")
+        raise
