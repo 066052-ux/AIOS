@@ -1681,6 +1681,7 @@ def _snapshot_v3_v4_chain_head_expectations(
     from .recovery import (
         _audit_event_digest, _canonical_event_envelope, _event_genesis_digest,
         _legacy_anchor_payload, _legacy_prefix_digest,
+        _verify_audit_event_authenticator,
     )
     _, records = _snapshot_table_dicts(snapshot, "prepared_call_recovery")
     _, events = _snapshot_table_dicts(snapshot, "prepared_call_recovery_events")
@@ -1778,8 +1779,17 @@ def _snapshot_v3_v4_chain_head_expectations(
                     key_id=event["key_id"], protocol_version=event["protocol_version"],
                 )
                 computed = _audit_event_digest(canonical)
-                if computed != event["event_digest"]:
-                    raise ValueError("authenticated creation event digest mismatch")
+                event_key_id = event.get("key_id")
+                event_verifier = verifier_map.get(event_key_id)
+                if (
+                    computed != event["event_digest"]
+                    or event_verifier is None
+                    or getattr(event_verifier, "key_id", None) != event_key_id
+                    or not _verify_audit_event_authenticator(
+                        event_verifier, canonical, computed, event.get("authenticator"),
+                    )
+                ):
+                    raise ValueError("authenticated creation event digest or signature mismatch")
                 previous = computed.hex()
             chain_digest = bytes(prefix[-1]["event_digest"]).hex()
         expectations.append((record_id, last_id, version, chain_digest))
@@ -1835,14 +1845,18 @@ def prepare_recovery_migration_v3_to_v4(
     migration = prepare_recovery_migration(
         snapshot, target_schema_version=4, key_id=signing_key_id, signer=signer,
     )
-    from .recovery import _canonical_event_chain_head, _event_chain_head_authenticator
+    from .recovery import (
+        _EVENT_CHAIN_HEAD_AUTH_DOMAIN, _canonical_event_chain_head,
+    )
     heads = []
     for record_id, last_id, version, digest in expectations:
         canonical = _canonical_event_chain_head(
             record_id=record_id, last_event_id=last_id, last_record_version=version,
             chain_digest=digest, key_id=signing_key_id,
         )
-        authenticator = _event_chain_head_authenticator(signer, canonical)
+        authenticator = signer.sign(
+            signing_key_id, _EVENT_CHAIN_HEAD_AUTH_DOMAIN + canonical,
+        )
         heads.append(PreparedRecoveryEventChainHead(
             record_id, last_id, version, digest, signing_key_id, authenticator,
         ))
