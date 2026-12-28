@@ -47,7 +47,7 @@ from .context import (
     KEEContextResponse,
     KnowledgeItem,
 )
-from .gateway import PreparedToolCall
+from .gateway import PreparedCallRestoreAuthorizer, PreparedToolCall
 from .approval import (
     ApprovalEvent,
     ApprovalEventType,
@@ -111,7 +111,7 @@ __all__ = [
     "ToolExecutionObservation",
     "ContextEnvelope", "ContextGateway", "ContextRequest", "DataSensitivity",
     "EvidenceReference", "KEEContextResponse", "KnowledgeItem",
-    "PreparedToolCall", "ApprovalEvent", "ApprovalEventType", "ApprovalRecord", "ApprovalService",
+    "PreparedCallRestoreAuthorizer", "PreparedToolCall", "ApprovalEvent", "ApprovalEventType", "ApprovalRecord", "ApprovalService",
     "ApprovalStatus", "InMemoryApprovalStore", "SQLiteApprovalStore",
     "EvidenceItem", "EvidenceStatus", "Plan", "PlanStep", "RiskTier",
     "SideEffectClass", "TaskClass", "TaskEnvelope", "ToolCall",
