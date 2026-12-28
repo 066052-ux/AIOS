@@ -243,6 +243,8 @@ class PreparedToolCall:
     permission_request: PermissionRequest
     permission_decision: PermissionDecision
     requires_approval: bool
+    tool_spec_digest: str
+    idempotency_key_digest: str | None
 
 
 @dataclass(frozen=True)
@@ -447,6 +449,16 @@ class ToolGateway:
         self._prepared: dict[str, _PreparedState] = {}
         self._prepared_lock = RLock()
 
+    def uses_approval_verifier(self, verifier: ApprovalVerifier) -> bool:
+        """Return whether this gateway is wired to the exact approval service instance."""
+        return self._approval_verifier is verifier
+
+    def uses_prepared_call_restore_authorizer(
+        self, authorizer: PreparedCallRestoreAuthorizer,
+    ) -> bool:
+        """Return whether this gateway is wired to the exact recovery authorizer instance."""
+        return self._prepared_call_restore_authorizer is authorizer
+
     def prepare(self, request: ToolRequest) -> PreparedToolCall:
         """Validate and authorize once; never invoke an adapter in this phase."""
         if not isinstance(request, ToolRequest):
@@ -517,6 +529,11 @@ class ToolGateway:
             permission_request=permission_request,
             permission_decision=decision,
             requires_approval=decision.effect is PermissionEffect.REQUIRE_APPROVAL,
+            tool_spec_digest=_tool_spec_digest(spec),
+            idempotency_key_digest=(
+                hashlib.sha256(request.idempotency_key.encode("utf-8")).hexdigest()
+                if request.idempotency_key is not None else None
+            ),
         )
 
     def restore_prepared(
@@ -602,6 +619,8 @@ class ToolGateway:
         return PreparedToolCall(
             prepared_call_ref=prepared_ref, permission_request=permission_request,
             permission_decision=decision, requires_approval=True,
+            tool_spec_digest=spec_digest,
+            idempotency_key_digest=idempotency_digest,
         )
 
     def discard_prepared(self, prepared_call_ref: str) -> bool:
