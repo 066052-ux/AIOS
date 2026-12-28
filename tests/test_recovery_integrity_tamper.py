@@ -2968,3 +2968,39 @@ def test_atomic_v5_to_v6_snapshot_conflict_leaves_schema_unchanged(tmp_path):
         assert not connection.in_transaction
     finally:
         connection.close()
+
+
+def test_atomic_v5_to_v6_rolls_back_ddl_and_version_on_injected_apply_failure(
+    tmp_path, monkeypatch,
+):
+    import aios_harness.recovery as recovery_module
+
+    protector = HMACSHA256RecordProtector(_KEY)
+    connection = _schema_v2_migration_fixture(
+        tmp_path / "atomic-v5-v6-rollback.db", protector,
+    )
+    original_apply = recovery_module._apply_recovery_schema_v6
+
+    def fail_after_apply(conn, prepared_heads, *, preserve_existing):
+        original_apply(conn, prepared_heads, preserve_existing=preserve_existing)
+        raise RuntimeError("injected v6 apply failure")
+
+    try:
+        prepared = _prepare_v5_to_v6_fixture(
+            connection, protector, "recovery-db:atomic-v5-v6-rollback",
+        )
+        monkeypatch.setattr(
+            recovery_module, "_apply_recovery_schema_v6", fail_after_apply,
+        )
+        with pytest.raises(RuntimeError, match="injected v6 apply failure"):
+            apply_recovery_migration_v5_to_v6(
+                connection, prepared, verifier=protector,
+            )
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 5
+        assert connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' "
+            "AND name='prepared_call_recovery_event_id_heads'"
+        ).fetchone() is None
+        assert not connection.in_transaction
+    finally:
+        connection.close()
