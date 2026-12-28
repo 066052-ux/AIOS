@@ -22,6 +22,7 @@ from aios_harness.migration import (
     prepare_recovery_migration_v2_to_v3,
     prepare_recovery_migration_v3_to_v4,
     prepare_recovery_migration_sequence,
+    verify_prepared_recovery_migration_sequence,
     verify_prepared_recovery_migration_v4_to_v5,
     verify_prepared_recovery_migration_v5_to_v6,
     prepare_recovery_migration_v3_to_v4,
