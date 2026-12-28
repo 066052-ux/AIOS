@@ -1728,8 +1728,8 @@ def _snapshot_v3_v4_chain_head_expectations(
         if not isinstance(record_id, str) or not record_id or record_id in heads_by_id:
             raise ValueError("event chain-head identities are invalid or duplicated")
         heads_by_id[record_id] = head
-    if snapshot.schema_version == 4 and set(heads_by_id) != set(records_by_id):
-        raise ValueError("v4 event chain heads and recovery records do not have an exact inventory")
+    if snapshot.schema_version in {4, 5} and set(heads_by_id) != set(records_by_id):
+        raise ValueError("event chain heads and recovery records do not have an exact inventory")
 
     expectations = []
     for record_id in sorted(records_by_id):
