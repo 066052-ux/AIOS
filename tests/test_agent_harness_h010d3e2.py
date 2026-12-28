@@ -674,3 +674,32 @@ def test_checkpoint_store_failure_does_not_replay_and_can_be_reconciled(tmp_path
     assert checkpoints.load(request.run_id).run.state is RunState.SUCCEEDED
     assert adapter.calls == []
 
+
+def test_missing_checkpoint_fails_closed_without_recovery_or_tool_execution(tmp_path):
+    case = make_case(tmp_path)
+    _, approval, adapter, policy, recovery, _, request, pending, record, _ = case
+
+    class MissingCheckpointStore:
+        def load(self, run_id):
+            return None
+
+        def save(self, checkpoint, *, expected_version):
+            raise AssertionError("E2 must not create a missing checkpoint")
+
+    reconciler = RestartRecoveryReconciler(
+        recovery_store=recovery, approval_service=approval,
+        checkpoint_store=MissingCheckpointStore(),
+    )
+    before = recovery.get(pending.recovery_record_id)
+    result = reconciler.reconcile(
+        pending.recovery_record_id, request.tool_request,
+        tool_spec_digest=record.tool_spec_digest, policy_version="policy:e2:v1",
+    )
+
+    assert result.classification is RestartRecoveryClass.CONFLICT
+    assert result.reason_code == "checkpoint_missing_no_plan_reconstruction"
+    assert result.checkpoint_state is None
+    assert recovery.get(pending.recovery_record_id) == before
+    assert adapter.calls == []
+    assert policy.calls == 1
+
