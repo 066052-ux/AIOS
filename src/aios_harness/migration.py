@@ -2877,7 +2877,9 @@ def prepare_full_recovery_migration_sequence(
             or not callable(getattr(verifier, "verify", None))
         ):
             raise ValueError("each verifier must match its exact key_id")
-    legacy_key_id = legacy_record_key_id or signing_key_id
+    legacy_key_id = signing_key_id if legacy_record_key_id is None else legacy_record_key_id
+    if not isinstance(legacy_key_id, str) or not legacy_key_id:
+        raise ValueError("legacy_record_key_id must be non-empty when explicitly supplied")
     if legacy_key_id != signing_key_id:
         raise ValueError(
             "schema v3 stores one key_id for legacy records and anchors; "
