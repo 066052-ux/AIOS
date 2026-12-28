@@ -259,3 +259,13 @@ Therefore:
 - Audit-event tamper detection against direct database-file modification: **UNVERIFIED / NOT IMPLEMENTED**.
 
 A future audit-integrity change requires an explicit schema migration and a separately designed event authentication format (including canonical serialization, per-record ordering/chain rules, key rotation/versioning, and fail-closed verification). Do not silently imply that the recovery-record HMAC protects the audit table.
+
+## Audit-event canonicalization and schema migration groundwork (2026-12-28)
+
+- Fixed the canonical-envelope test fixture to use a deterministic timezone-aware timestamp. The previous test compared independently generated current timestamps and failed nondeterministically.
+- Exact PR head `f03bce66790a19b27f1f51a60d5e760858a07ace`, CI [#1553](https://github.com/066052-ux/AIOS/actions/runs/52293602086): **1119 passed in 51.55s**.
+- Added schema version 2 migration for `prepared_call_recovery_events`. New nullable metadata columns are `protocol_version`, `key_id`, `previous_digest`, `event_digest`, and `authenticator`; `integrity_status` defaults to `legacy_unverified`.
+- Migration runs under `BEGIN IMMEDIATE`, checks the current table columns after acquiring the write lock, adds only missing columns, and updates `PRAGMA user_version` in the same transaction. This makes concurrent migration inspection serialized and makes an interrupted migration safely retryable.
+- Added tests for a version-1 database with an existing event, preservation of its original fields, explicit unverified status, schema version, reopen/idempotence, and fresh version-2 databases.
+- **Scope boundary:** this is schema scaffolding only. Existing and newly appended events remain `legacy_unverified` until the later write-path integration is implemented. No migration anchor, authenticated chain head, event verification, or tamper detection is claimed by this change. The current event write path still does not populate authentication metadata.
+- The migration test run for the latest code head must complete before this stage is considered validated.
