@@ -1,4 +1,3 @@
-from dataclasses import replace
 from datetime import datetime, timezone
 import sqlite3
 
@@ -46,6 +45,14 @@ def test_protector_requires_host_key_of_at_least_32_bytes():
 def test_store_requires_explicit_protector(tmp_path):
     with pytest.raises(RecoveryProtectionError):
         SQLitePreparedCallRecoveryStore(str(tmp_path / "x.db"), protector=None)
+
+
+def test_create_cannot_skip_prepared_and_approval_states(tmp_path):
+    with store(tmp_path) as db:
+        with pytest.raises(ValueError):
+            db.create(record(state=PreparedCallState.APPROVED))
+        with pytest.raises(ValueError):
+            db.create(record(state=PreparedCallState.EXECUTION_CLAIMED))
 
 
 def test_create_get_and_transition_are_authenticated_and_versioned(tmp_path):
