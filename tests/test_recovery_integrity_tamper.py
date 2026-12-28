@@ -14,6 +14,8 @@ from aios_harness.migration import (
     capture_recovery_migration_snapshot,
     prepare_complete_recovery_migration_bundle_from_snapshot,
     verify_complete_recovery_migration_bundle_for_snapshot,
+    prepare_recovery_migration,
+    verify_prepared_recovery_migration,
 )
 from aios_harness.recovery import (
     HMACSHA256RecordProtector,
@@ -1871,3 +1873,69 @@ def test_complete_migration_inventory_is_derived_from_real_v7_store(tmp_path):
         )
     finally:
         store.close()
+
+def test_prepared_recovery_migration_binds_plan_snapshot_and_complete_bundle(tmp_path):
+    db_path = tmp_path / "prepared-migration-workflow.db"
+    store = _store(db_path)
+    protector = HMACSHA256RecordProtector(_KEY)
+
+    class Signer:
+        def sign(self, key_id, canonical_payload):
+            assert key_id == protector.key_id
+            assert not store._db.in_transaction
+            return protector.protect(canonical_payload)
+
+    try:
+        store.create(_record())
+        with sqlite3.connect(db_path) as raw:
+            snapshot = capture_recovery_migration_snapshot(
+                raw, database_id="recovery-db:prepared-workflow",
+            )
+
+        prepared = prepare_recovery_migration(
+            snapshot,
+            target_schema_version=7,
+            key_id=protector.key_id,
+            signer=Signer(),
+        )
+        assert prepared.snapshot == snapshot
+        assert prepared.plan.migration_id == prepared.bundle.migration_id
+        assert prepared.plan.steps[0].source_schema_version == snapshot.schema_version
+        assert prepared.plan.target_schema_version == 7
+        assert any(
+            item.purpose == "snapshot:migration:plan"
+            for item in prepared.bundle.artifacts
+        )
+        verify_prepared_recovery_migration(prepared, protector)
+    finally:
+        store.close()
+
+
+def test_prepared_recovery_migration_rejects_bundle_for_another_snapshot():
+    connection = sqlite3.connect(":memory:")
+    connection.execute("PRAGMA user_version = 1")
+    snapshot = capture_recovery_migration_snapshot(
+        connection, database_id="recovery-db:prepared-mismatch",
+    )
+    connection.close()
+
+    protector = HMACSHA256RecordProtector(_KEY)
+
+    class Signer:
+        def sign(self, key_id, canonical_payload):
+            return protector.protect(canonical_payload)
+
+    prepared = prepare_recovery_migration(
+        snapshot,
+        target_schema_version=1,
+        key_id=protector.key_id,
+        signer=Signer(),
+    )
+    altered_snapshot = replace(
+        snapshot,
+        canonical_payload=snapshot.canonical_payload + b" ",
+        digest=hashlib.sha256(snapshot.canonical_payload + b" ").digest(),
+    )
+    with pytest.raises(ValueError, match="does not match its snapshot"):
+        replace(prepared, snapshot=altered_snapshot)
+
