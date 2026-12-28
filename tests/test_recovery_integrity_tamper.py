@@ -292,6 +292,46 @@ def test_recovery_fresh_database_uses_v2_event_integrity_schema(tmp_path):
         store.close()
 
 
+
+@pytest.mark.parametrize(
+    ("column", "value"),
+    [
+        ("payload_json", "{malformed"),
+        ("record_version", 2),
+    ],
+)
+def test_recovery_v3_migration_rejects_inconsistent_legacy_prefix_atomically(
+    tmp_path, column, value,
+):
+    db_path = tmp_path / "legacy-inconsistent.db"
+    store = _store(db_path)
+    record = _record()
+    store.create(record)
+    store.close()
+
+    with sqlite3.connect(db_path) as raw:
+        raw.execute("DROP TRIGGER prepared_call_recovery_events_no_update")
+        raw.execute("DROP TABLE prepared_call_recovery_legacy_anchors")
+        raw.execute("PRAGMA user_version = 2")
+        raw.execute(
+            f"UPDATE prepared_call_recovery_events SET {column} = ? WHERE record_id = ?",
+            (value, record.record_id),
+        )
+
+    with pytest.raises(RecoveryIntegrityError):
+        _store(db_path)
+
+    with sqlite3.connect(db_path) as raw:
+        assert raw.execute("PRAGMA user_version").fetchone()[0] == 2
+        tables = {
+            row[0] for row in raw.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            )
+        }
+        assert "prepared_call_recovery_legacy_anchors" not in tables
+
+
+
 def test_recovery_uncommitted_wal_transaction_rolls_back_after_process_termination(tmp_path):
     db_path = tmp_path / "recovery.db"
     store = _store(db_path)
