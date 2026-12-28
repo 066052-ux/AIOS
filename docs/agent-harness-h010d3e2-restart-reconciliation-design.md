@@ -2,126 +2,81 @@
 
 ## Status
 
-Implementation contract for the E2 slice. E2 discovers and reconciles durable state after process restart. It MUST NOT invoke a tool adapter, restore an executable prepared capability, consume an approval, or claim a call for execution.
+E2 implementation slice. The current implementation is deliberately narrower than the complete recovery design: it performs read-only inspection plus a limited set of authenticated D3 state transitions and H002 checkpoint repairs. It does not resume execution.
 
-## 1. Scope
+## Implemented contract
 
-E1 connects the in-process H010-D2 flow to the D3-D recovery coordinator. E1 still depends on the process-local pending map. E2 introduces a read-only restart entry point that independently reads:
+`RestartRecoveryReconciler.reconcile(recovery_record_id, ToolRequest, tool_spec_digest, policy_version)`:
 
-- H002 checkpoint state;
-- H004 approval state;
-- authenticated D3-B prepared-call recovery state.
+1. Loads and authenticates the D3 recovery record before trusting its fields.
+2. Recomputes the canonical argument and idempotency-key digests and verifies task, plan/version, step, actor, scope, tool/version, action, resource, ToolSpec fingerprint, policy version, decision and approval binding.
+3. Loads H002 checkpoint and verifies run/task/plan/version/step identity.
+4. Reads H004 approval status and verifies its complete permission-request binding.
+5. Applies only the explicitly listed safe transitions and repairs below. Unlisted or mismatched combinations fail closed.
 
-The three stores are independent. E2 must not assume a cross-store transaction or infer a successful write from an exception boundary.
+## Implemented state handling
 
-E2 may perform only narrowly defined durable state repairs that do not authorize execution:
-- synchronize an H004 approval decision into an existing D3 recovery record when exact binding is proven;
-- repair a stale H002 checkpoint from an authenticated D3 terminal outcome;
-- mark an interrupted execution claim UNKNOWN, because a process restart cannot establish whether the adapter ran.
-
-No adapter method may be reachable from the E2 API.
-
-## 2. API contract
-
-Introduce an explicit read-only recovery result, e.g. `RestartRecoveryResult`, containing:
-- recovery record ID and observed record version/state;
-- H002 checkpoint identity/version/state;
-- H004 approval reference/status when present;
-- reconciliation classification and stable reason code;
-- whether a safe metadata/checkpoint repair was committed;
-- whether explicit human/business reconciliation is required.
-
-Introduce a coordinator entry point such as `inspect_and_reconcile(recovery_record_id, request_binding)`. Exact names may follow repository conventions, but the contract is mandatory.
-
-The caller must provide the original typed request binding. E2 recomputes canonical digests and verifies task/run/plan/version/step/actor/scope/tool/version/action/resource, argument digest, ToolSpec fingerprint, policy version, permission-decision binding, approval reference, and H002 checkpoint identity. Never derive these from prose or model output.
-
-E2 must use only read APIs and explicit state-transition/CAS methods for the limited repairs below. It must not call H003 `restore_prepared`, `invoke_prepared`, or any adapter.
-
-## 3. Closed state-combination table
-
-Any combination not listed below is UNKNOWN/CONFLICT and fails closed. Implement this as a closed classifier, not a permissive collection of conditionals.
-
-| D3 recovery state | H004 approval state | H002 checkpoint state | E2 action |
+| D3 state | H004 state | H002 state | Current E2 behavior |
 |---|---|---|---|
-| PREPARED, no approval_ref | missing | missing or pre-approval | Report ORPHAN_PREPARED; no execution; require expiry/abort policy outside E2 |
-| PREPARED | missing | any | CONFLICT; preserve evidence; no execution |
-| PREPARED | PENDING | missing | Verify exact binding, bind approval only if the durable record has a provably matching decision reference; otherwise CONFLICT |
-| AWAITING_APPROVAL | PENDING | AWAITING_APPROVAL | WAITING; no write and no execution |
-| AWAITING_APPROVAL | PENDING | missing | Repair only a missing approval-wait checkpoint after complete identity validation and CAS; no execution |
-| AWAITING_APPROVAL | APPROVED | AWAITING_APPROVAL or READY | Synchronize authoritative H004 approval into D3 using versioned transition; remain non-executable in E2 |
-| AWAITING_APPROVAL | REJECTED | AWAITING_APPROVAL | Synchronize rejection and cancel H002 checkpoint with CAS; no execution |
-| APPROVED | APPROVED | AWAITING_APPROVAL or READY | APPROVED_WAITING_EXECUTION; may repair stale checkpoint metadata only; E2 does not claim or execute |
-| APPROVED | PENDING | any | CONFLICT; never infer approval from D3 alone |
-| APPROVED | REJECTED, EXPIRED, REVOKED, CONSUMED | any | CONFLICT/RECONCILE; no execution |
-| EXECUTION_CLAIMED | CONSUMED or APPROVED or missing | any | Mark D3 UNKNOWN with CAS; repair H002 to UNKNOWN where safe; never replay |
-| SUCCEEDED | CONSUMED or APPROVED (if adapter result proves terminal) | RUNNING or stale nonterminal | Repair H002 terminal checkpoint from authenticated D3 outcome; no adapter |
-| FAILED | CONSUMED or APPROVED | RUNNING or stale nonterminal | Repair H002 failed checkpoint from authenticated D3 outcome; no adapter |
-| UNKNOWN | any | any | RECONCILE_REQUIRED; no replay and no automatic state promotion |
-| RECONCILED | any matching immutable approval history | stale or matching terminal | Repair/read H002 from recorded reconciliation outcome only; never reopen original approval |
-| REJECTED, EXPIRED, REVOKED, ABORTED | matching terminal H004 state or no approval where valid | stale nonterminal | Repair H002 cancellation/terminal state only when exact evidence supports it |
-| any state | missing approval_ref target | any | APPROVAL_MISSING; fail closed |
-| any state | request/decision/actor/digest mismatch | any | BINDING_MISMATCH; fail closed |
-| any unlisted combination | any | any | UNKNOWN_CONFLICT; fail closed |
+| PREPARED without approval reference | missing | not read | Report ORPHAN_PREPARED; no execution |
+| PREPARED with approval reference | missing or mismatched | any | CONFLICT; no execution |
+| AWAITING_APPROVAL | PENDING | AWAITING_APPROVAL | WAITING; no mutation |
+| AWAITING_APPROVAL | APPROVED | AWAITING_APPROVAL or READY | Synchronize D3 to APPROVED; return APPROVED_WAITING_EXECUTION |
+| AWAITING_APPROVAL | REJECTED / REVOKED / EXPIRED | AWAITING_APPROVAL | Synchronize D3 and repair H002 cancellation/expiry state with checkpoint CAS |
+| APPROVED | APPROVED | AWAITING_APPROVAL or READY | APPROVED_WAITING_EXECUTION; no execution |
+| EXECUTION_CLAIMED | matching, missing, or absent H004 record | valid checkpoint | Transition D3 to UNKNOWN; repair H002 to FAILED/UNKNOWN only when both run and step are RUNNING |
+| UNKNOWN | any | valid checkpoint | UNKNOWN_RECONCILE; explicit business reconciliation required |
+| RECONCILED | CONSUMED | valid checkpoint | Report terminal RECONCILED; do not invent a checkpoint outcome |
+| SUCCEEDED / FAILED | CONSUMED | RUNNING run and step | Repair H002 terminal state from authenticated D3 record using CAS |
+| REJECTED / REVOKED / EXPIRED | matching H004 terminal state | AWAITING_APPROVAL run and step | Repair H002 cancellation/expiry state using CAS |
+| ABORTED | missing approval allowed | matching waiting checkpoint | Repair H002 cancellation state |
+| Any state | checkpoint missing | missing | Return CONFLICT; do not reconstruct or create a checkpoint |
+| Any state | binding mismatch or unlisted combination | any | Fail closed; no execution |
 
-Notes:
-- H004 CONSUMED is expected only after a claim has been committed and the adapter invocation path may have started. It is not evidence of adapter success.
-- H004 APPROVED with D3 AWAITING_APPROVAL is a recoverable synchronization lag, not execution authority.
-- D3 APPROVED with H004 not APPROVED is never executable.
-- An EXECUTION_CLAIMED record observed after restart is always non-replayable, even if H004 still appears APPROVED.
-- A D3 terminal outcome is authoritative for checkpoint repair only after record authentication and complete binding verification.
+A checkpoint repair is state-only. E2 does not invent tool output references, usage accounting, or evidence of external business completion.
 
-## 4. Repair ordering and concurrency
+## Safety boundary
 
-1. Load checkpoint, approval, and recovery records independently.
-2. Authenticate the recovery record before trusting any field.
-3. Verify the full identity and digest binding across all available records.
-4. Classify the tuple using the closed table.
-5. Apply at most one safe repair at a time using the target store's expected version/CAS.
-6. Re-read all affected records and return the observed post-repair state.
-7. If a repair races or a store is unavailable, return a stable conflict/retry-later classification. Do not continue to a later repair based on stale reads.
+- E2 does not call H003 `restore_prepared`, `invoke_prepared`, or `discard_prepared`.
+- E2 does not invoke an adapter, consume an H004 approval, or rerun the permission evaluator.
+- Current ToolSpec fingerprint and policy version come from trusted host configuration.
+- An `EXECUTION_CLAIMED` record observed after restart is never replayed. It becomes UNKNOWN because the external effect may or may not have occurred.
+- D3 recovery, H004 approval, and H002 checkpoint stores are independent. There is no cross-store transaction or exactly-once external-side-effect guarantee.
+- HMAC authenticates recovery records; it does not encrypt them.
 
-A repair is idempotent: repeating E2 after a successful repair must return the same durable state without creating a second approval, consuming approval, or invoking a tool.
+## Tests currently present
 
-E2 must never change EXECUTION_CLAIMED back to APPROVED, never reopen terminal records, and never erase append-only audit history.
+The E2 test suite exercises:
 
-## 5. Security constraints
+- pending approval and approved-but-not-executable recovery;
+- rejected, revoked and expired approval synchronization;
+- interrupted claim with missing or matching H004 approval;
+- terminal success and failure checkpoint repair;
+- terminal RECONCILED handling;
+- orphan PREPARED and approval-less ABORTED handling;
+- missing checkpoint fail-closed behavior;
+- request, ToolSpec and policy mismatch;
+- wrong HMAC key;
+- SQLite checkpoint store reopen;
+- concurrent recovery-record CAS from independent SQLite connections;
+- injected checkpoint-store write failure followed by safe state-only repair;
+- no adapter invocation across the exercised E2 paths.
 
-- Recovery record authentication must be verified before using its identity fields.
-- H004 remains authoritative for approval status; D3 cannot manufacture an H004 approval.
-- No permission evaluator rerun; the original decision is bound and checked, not recomputed.
-- No model output or plan prose may supply recovery identity, approval status, arguments, or authorization.
-- Do not log raw arguments, credentials, raw idempotency keys, or full prompts.
-- Missing stores, malformed records, unknown enum values, mismatched versions, tampering, and ambiguous outcomes fail closed.
-- No H003 prepared-handle restoration in E2. A future E3 execution path must independently restore a fresh capability after its own authorization and claim checks.
+The failure-injection test verifies that a failed H002 write does not roll back the authenticated D3 terminal record and that a later E2 pass can repair the checkpoint without replaying the adapter.
 
-## 6. Required tests
+## Explicitly deferred
 
-1. Matching pending approval + AWAITING_APPROVAL checkpoint returns WAITING without mutation.
-2. Missing checkpoint can be reconstructed only from matching authenticated pending records.
-3. H004 APPROVED + D3 AWAITING_APPROVAL synchronizes D3, but does not execute.
-4. D3 APPROVED + H004 PENDING/REJECTED/EXPIRED/REVOKED/CONSUMED fails closed.
-5. D3 terminal success repairs stale H002 checkpoint without adapter invocation.
-6. D3 terminal failure repairs stale H002 checkpoint without adapter invocation.
-7. EXECUTION_CLAIMED after restart becomes UNKNOWN and cannot be reopened.
-8. UNKNOWN remains non-replayable.
-9. RECONCILED remains terminal and does not reopen the original approval.
-10. Missing H004 record, missing recovery record, or unavailable checkpoint store yields a stable non-executable result.
-11. Tampered recovery record and wrong authentication key fail closed.
-12. Mismatch in every identity/digest dimension fails closed.
-13. Concurrent E2 attempts use CAS and converge without duplicate transitions.
-14. Repeated E2 calls are idempotent.
-15. A spy ToolGateway proves restore_prepared/invoke_prepared/discard_prepared are never called.
-16. A spy adapter proves adapter invocation count remains zero for all E2 paths.
-17. No permission evaluator is invoked during restart inspection.
-18. Failure injection at each store read/write boundary preserves a non-executable state.
+The following are not claimed as implemented or fully tested:
 
-## 7. Non-goals
+- recovery of PREPARED records that already have a durable approval reference but whose D3/H004/checkpoint writes stopped at intermediate boundaries;
+- reconstruction of a missing H002 checkpoint;
+- comprehensive CAS race coverage for every H002/H004/D3 transition and concurrent E2 reconciliation;
+- failure injection at every read/write boundary across all three independent stores;
+- a dedicated spy proving every H003 restore/invoke/discard method is untouched (current tests assert no adapter calls and the E2 implementation has no H003 dependency);
+- restart continuation into approved execution (future E3 scope).
 
-- No approved execution continuation; that belongs to E3.
-- No scheduler, daemon, distributed transaction, cross-host coordination, automatic approval, automatic side-effect retry, or exactly-once external effects.
-- No automatic external business-system reconciliation.
-- No encryption claim from HMAC authentication.
+## Non-goals
 
-## 8. Exit criteria
+No scheduler, daemon, distributed transaction, cross-host coordination, automatic approval, automatic side-effect retry, automatic external business reconciliation, or exactly-once external effects.
 
-E2 is complete only when the read-only API, closed state classifier, safe CAS repairs, identity/authentication checks, and all required no-adapter/no-approval-consumption tests are implemented and CI passes on the E2 head commit.
+E2 remains a non-executing restart inspection/reconciliation layer. E3 must independently define authorization, fresh capability restoration, claim semantics, approval consumption, crash windows, and explicit UNKNOWN handling before any restart continuation is enabled.
