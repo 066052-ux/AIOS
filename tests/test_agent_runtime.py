@@ -1,0 +1,326 @@
+
+import asyncio
+from datetime import datetime, timedelta, timezone
+import json
+import sqlite3
+
+import pytest
+
+from kee.agent_runtime import (
+    AgentRuntime, Capability, RuntimeDenied, SQLiteRuntimeAuditStore, TaskLifecycleApprovalStore,
+    ToolDefinition, ToolRegistry,
+)
+from kee.task_executor import task_fingerprint
+from kee.task_lifecycle import TaskLifecycleStore
+
+
+@pytest.fixture
+def anyio_backend():
+    return "asyncio"
+
+
+def make_task():
+    return {
+        "task_id": "task-1", "action": "inspect", "status": "proposed",
+        "execution": "not_executed", "input": {"target": "record-1"},
+    }
+
+
+class Approvals:
+    def __init__(self, approval):
+        self.approval = approval
+    def get_approval(self, task_id):
+        return self.approval if self.approval.get("task_id") == task_id else None
+
+
+class Policy:
+    version = "policy-v1"
+    def __init__(self, allowed=True):
+        self.allowed = allowed
+        self.calls = 0
+    def authorize(self, **kwargs):
+        self.calls += 1
+        return self.allowed
+
+
+def build_runtime(tmp_path, task, handler, *, allowed=True, approval_changes=None, timeout=1):
+    expires = (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat()
+    approval = {
+        "task_id": task["task_id"], "approved": True, "approver": "reviewer",
+        "task_sha256": task_fingerprint(task), "expires_at": expires,
+        "policy_version": "policy-v1", "idempotency_key": "idem-1",
+    }
+    if approval_changes:
+        approval.update(approval_changes)
+    registry = ToolRegistry()
+    registry.register(ToolDefinition(
+        name="inspect",
+        input_schema={"type": "object", "required": ["target"],
+                      "properties": {"target": {"type": "string", "maxLength": 100}},
+                      "additionalProperties": False},
+        capability=Capability.READ, handler=handler, timeout_seconds=timeout,
+    ))
+    policy = Policy(allowed)
+    audit = SQLiteRuntimeAuditStore(tmp_path / "audit.sqlite")
+    runtime = AgentRuntime(registry=registry, approval_store=Approvals(approval),
+                           policy=policy, audit_store=audit)
+    now = datetime.now(timezone.utc).isoformat()
+    return runtime, policy, audit, now
+
+
+@pytest.mark.anyio
+async def test_registered_approved_and_authorized_tool_executes(tmp_path):
+    calls = []
+    async def handler(task):
+        calls.append(task)
+        return {"ok": True}
+    task = make_task()
+    runtime, policy, audit, now = build_runtime(tmp_path, task, handler)
+    result = await runtime.execute(task, actor="authenticated-user", request_id="r1", now=now)
+    assert result["status"] == "executed"
+    assert calls == [task]
+    assert policy.calls == 2
+    assert audit.verify_chain()["valid"] is True
+
+
+@pytest.mark.anyio
+async def test_unknown_tool_denied_without_handler_call(tmp_path):
+    calls = []
+    async def handler(task):
+        calls.append(task)
+    task = make_task()
+    task["action"] = "not-registered"
+    runtime, _, _, now = build_runtime(tmp_path, task, handler)
+    with pytest.raises(RuntimeDenied, match="not registered"):
+        await runtime.execute(task, actor="u", request_id="r", now=now)
+    assert not calls
+
+
+@pytest.mark.anyio
+async def test_missing_or_stale_approval_denied(tmp_path):
+    calls = []
+    async def handler(task):
+        calls.append(task)
+    task = make_task()
+    runtime, _, _, now = build_runtime(tmp_path, task, handler, approval_changes={"task_sha256": "0" * 64})
+    with pytest.raises(RuntimeDenied, match="fingerprint"):
+        await runtime.execute(task, actor="u", request_id="r", now=now)
+    assert not calls
+
+
+@pytest.mark.anyio
+async def test_policy_denial_and_revocation_block_handler(tmp_path):
+    calls = []
+    async def handler(task):
+        calls.append(task)
+    task = make_task()
+    runtime, policy, audit, now = build_runtime(tmp_path, task, handler)
+    policy.authorize = lambda **kwargs: False
+    with pytest.raises(RuntimeDenied, match="authorization"):
+        await runtime.execute(task, actor="u", request_id="r", now=now)
+    assert not calls
+
+
+@pytest.mark.anyio
+async def test_expired_approval_denied(tmp_path):
+    calls = []
+    async def handler(task):
+        calls.append(task)
+    task = make_task()
+    runtime, _, _, now = build_runtime(
+        tmp_path, task, handler,
+        approval_changes={"expires_at": "2000-01-01T00:00:00Z"},
+    )
+    with pytest.raises(RuntimeDenied, match="expired"):
+        await runtime.execute(task, actor="u", request_id="r", now=now)
+    assert not calls
+
+
+@pytest.mark.anyio
+async def test_duplicate_idempotency_key_prevents_second_dispatch(tmp_path):
+    calls = []
+    async def handler(task):
+        calls.append(task)
+        return {"ok": True}
+    task = make_task()
+    runtime, _, _, now = build_runtime(tmp_path, task, handler)
+    await runtime.execute(task, actor="u", request_id="r1", now=now)
+    with pytest.raises(RuntimeDenied, match="duplicate"):
+        await runtime.execute(task, actor="u", request_id="r2", now=now)
+    assert len(calls) == 1
+
+
+@pytest.mark.anyio
+async def test_timeout_is_reported_and_not_retried(tmp_path):
+    calls = []
+    async def handler(task):
+        calls.append(task)
+        await asyncio.sleep(0.1)
+        return {"ok": True}
+    task = make_task()
+    runtime, _, audit, now = build_runtime(tmp_path, task, handler, timeout=0.01)
+    result = await runtime.execute(task, actor="u", request_id="r", now=now)
+    assert result["status"] == "timed_out"
+    assert len(calls) == 1
+    assert audit.verify_chain()["valid"] is True
+
+
+@pytest.mark.anyio
+async def test_handler_exception_message_is_not_exposed(tmp_path):
+    async def handler(task):
+        raise RuntimeError("secret-token-should-not-leak")
+    task = make_task()
+    runtime, _, _, now = build_runtime(tmp_path, task, handler)
+    result = await runtime.execute(task, actor="u", request_id="r", now=now)
+    assert result["status"] == "failed"
+    assert "secret-token" not in json.dumps(result)
+
+
+@pytest.mark.anyio
+async def test_invalid_tool_input_rejected(tmp_path):
+    calls = []
+    async def handler(task):
+        calls.append(task)
+    task = make_task()
+    task["input"]["extra"] = "no"
+    runtime, _, _, now = build_runtime(tmp_path, task, handler)
+    with pytest.raises(RuntimeDenied, match="unknown fields"):
+        await runtime.execute(task, actor="u", request_id="r", now=now)
+    assert not calls
+
+
+def test_audit_chain_detects_tampering(tmp_path):
+    store = SQLiteRuntimeAuditStore(tmp_path / "audit.sqlite")
+    store.append({"event": "one"})
+    with sqlite3.connect(store.database) as db:
+        db.execute("UPDATE kee_runtime_audit SET event_json='{}' WHERE event_id=1")
+    assert store.verify_chain()["valid"] is False
+
+
+def test_registry_rejects_sync_handlers_and_duplicate_names():
+    registry = ToolRegistry()
+    def sync_handler(task):
+        return {}
+    spec = ToolDefinition("inspect", {"type": "object"}, Capability.READ, sync_handler)
+    with pytest.raises(ValueError, match="async"):
+        registry.register(spec)
+
+    async def handler(task):
+        return {}
+    registry.register(ToolDefinition("inspect", {"type": "object"}, Capability.READ, handler))
+    with pytest.raises(ValueError, match="already registered"):
+        registry.register(ToolDefinition("inspect", {"type": "object"}, Capability.READ, handler))
+
+@pytest.mark.anyio
+async def test_policy_revocation_between_checks_prevents_dispatch(tmp_path):
+    calls = []
+    async def handler(task):
+        calls.append(task)
+    task = make_task()
+    runtime, policy, audit, now = build_runtime(tmp_path, task, handler)
+    decisions = iter([True, False])
+    policy.authorize = lambda **kwargs: next(decisions)
+    result = await runtime.execute(task, actor="u", request_id="r", now=now)
+    assert result["status"] == "blocked"
+    assert not calls
+    assert audit.verify_chain()["valid"] is True
+
+
+@pytest.mark.anyio
+async def test_denied_request_is_audited_without_task_payload(tmp_path):
+    calls = []
+    async def handler(task):
+        calls.append(task)
+    task = make_task()
+    runtime, _, audit, now = build_runtime(tmp_path, task, handler, allowed=False)
+    with pytest.raises(RuntimeDenied):
+        await runtime.execute(task, actor="u", request_id="r", now=now)
+    with sqlite3.connect(audit.database) as db:
+        events = [json.loads(row[0]) for row in db.execute(
+            "SELECT event_json FROM kee_runtime_audit ORDER BY event_id"
+        )]
+    assert events[-1]["event"] == "tool_denied"
+    assert "input" not in events[-1]
+    assert not calls
+
+@pytest.mark.anyio
+async def test_missing_idempotency_key_is_denied_before_handler(tmp_path):
+    calls = []
+    async def handler(task):
+        calls.append(task)
+    task = make_task()
+    runtime, _, audit, now = build_runtime(
+        tmp_path, task, handler, approval_changes={"idempotency_key": None}
+    )
+    with pytest.raises(RuntimeDenied, match="idempotency key"):
+        await runtime.execute(task, actor="u", request_id="r", now=now)
+    assert not calls
+    assert audit.verify_chain()["valid"] is True
+
+@pytest.mark.anyio
+async def test_stale_policy_version_is_denied(tmp_path):
+    calls = []
+    async def handler(task):
+        calls.append(task)
+    task = make_task()
+    runtime, _, audit, now = build_runtime(
+        tmp_path, task, handler, approval_changes={"policy_version": "old-policy"}
+    )
+    with pytest.raises(RuntimeDenied, match="policy version"):
+        await runtime.execute(task, actor="u", request_id="r", now=now)
+    assert not calls
+    assert audit.verify_chain()["valid"] is True
+
+@pytest.mark.anyio
+async def test_missing_task_id_is_denied_before_approval_lookup(tmp_path):
+    calls = []
+    async def handler(task):
+        calls.append(task)
+    task = make_task()
+    task.pop("task_id")
+    runtime, _, audit, now = build_runtime(tmp_path, make_task(), handler)
+    with pytest.raises(RuntimeDenied, match="task_id"):
+        await runtime.execute(task, actor="u", request_id="r", now=now)
+    assert not calls
+    assert audit.verify_chain()["valid"] is True
+
+
+def _approved_lifecycle_store(tmp_path):
+    task = make_task()
+    store = TaskLifecycleStore(tmp_path / "approval-store.sqlite")
+    store.submit_task(task, actor="submitter", occurred_at="2026-12-25T00:00:00Z")
+    from kee.scheduler import KnowledgeEvolutionScheduler
+    scheduler = KnowledgeEvolutionScheduler(store)
+    scheduler.approve_task(
+        task["task_id"],
+        expected_task_sha256=task_fingerprint(task),
+        approver="reviewer",
+        approved_at="2026-12-25T00:01:00Z",
+        expires_at="2026-12-26T00:00:00Z",
+        policy_version="policy-v1",
+        idempotency_key="approval-key",
+    )
+    return store, task
+
+
+def test_lifecycle_approval_adapter_requires_valid_event_chain(tmp_path):
+    store, task = _approved_lifecycle_store(tmp_path)
+    adapter = TaskLifecycleApprovalStore(store)
+    approval = adapter.get_approval(task["task_id"])
+    assert approval["task_sha256"] == task_fingerprint(task)
+
+    with sqlite3.connect(store.database) as db:
+        db.execute(
+            "UPDATE kee_task_events SET payload_json='{}' WHERE task_id=? AND event_type='approved'",
+            (task["task_id"],),
+        )
+    assert TaskLifecycleApprovalStore(store).get_approval(task["task_id"]) is None
+
+
+def test_lifecycle_approval_adapter_rejects_terminal_task_state(tmp_path):
+    store, task = _approved_lifecycle_store(tmp_path)
+    store.transition_task(
+        task["task_id"], expected_state="approved", new_state="rejected",
+        actor="reviewer", occurred_at="2026-12-25T00:02:00Z",
+    )
+    assert TaskLifecycleApprovalStore(store).get_approval(task["task_id"]) is None

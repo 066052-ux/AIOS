@@ -1,6 +1,7 @@
 """Durable orchestration facade for KEE plan, approval, execution and feedback (M040)."""
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Any, Iterable
 
 from .feedback import record_task_feedback
@@ -53,7 +54,8 @@ class KnowledgeEvolutionScheduler:
         }
 
     def approve_task(self, task_id: str, *, expected_task_sha256: str,
-                     approver: str, approved_at: str) -> dict[str, Any]:
+                     approver: str, approved_at: str, expires_at: str,
+                     policy_version: str, idempotency_key: str) -> dict[str, Any]:
         """Approve the exact immutable task payload, never a mutable task ID alone."""
         item = self.store.get_task(task_id)
         if item is None:
@@ -66,12 +68,30 @@ class KnowledgeEvolutionScheduler:
             raise ValueError("approver is required")
         if not isinstance(approved_at, str) or not approved_at.strip():
             raise ValueError("approved_at is required")
+        if not isinstance(expires_at, str) or not expires_at.strip():
+            raise ValueError("expires_at is required")
+        if not isinstance(policy_version, str) or not policy_version.strip():
+            raise ValueError("policy_version is required")
+        if not isinstance(idempotency_key, str) or not idempotency_key.strip():
+            raise ValueError("idempotency_key is required")
+        try:
+            approved_time = datetime.fromisoformat(approved_at.replace("Z", "+00:00"))
+            expiry_time = datetime.fromisoformat(expires_at.replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise ValueError("approval timestamps must be ISO-8601") from exc
+        if approved_time.tzinfo is None or expiry_time.tzinfo is None:
+            raise ValueError("approval timestamps must include timezone")
+        if expiry_time.astimezone(timezone.utc) <= approved_time.astimezone(timezone.utc):
+            raise ValueError("expires_at must be later than approved_at")
         return self.store.transition_task(
             task_id, expected_state="proposed", new_state="approved",
             actor=approver, occurred_at=approved_at,
             expected_version=item["version"],
             payload={"approved": True, "approver": approver,
                      "approved_at": approved_at,
+                     "expires_at": expires_at,
+                     "policy_version": policy_version,
+                     "idempotency_key": idempotency_key,
                      "task_sha256": expected_task_sha256},
         )
 
