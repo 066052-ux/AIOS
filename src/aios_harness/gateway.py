@@ -512,7 +512,7 @@ class ToolGateway:
             raise PermissionDecisionInvalid("permission evaluator returned an invalid decision")
         expected = (
             request.plan_id, request.plan_version, request.actor_ref, request.scope,
-            request.tool_name, request.action, request.resource_ref, request.arguments_digest,
+            request.tool_name, request.action, request.resource_ref, request.request_digest,
         )
         actual = (
             decision.plan_id, decision.plan_version, decision.actor_ref, decision.scope,
