@@ -1514,6 +1514,7 @@ class SQLitePreparedCallRecoveryStore:
                     raise RecoveryRecordNotFound(record_id)
                 self._verify_legacy_anchor(record_id)
                 self._verify_event_chain_head(record_id)
+                self._verify_event_id_head(record_id)
                 current = self._load_row(row)
                 if current.version != expected_version:
                     raise RecoveryVersionConflict(
@@ -1590,6 +1591,7 @@ class SQLitePreparedCallRecoveryStore:
                 self._load_row(parent_row)
                 self._verify_legacy_anchor(record_id)
                 self._verify_event_chain_head(record_id)
+                self._verify_event_id_head(record_id)
             rows = self._db.execute(
                 "SELECT event_id, record_id, record_version, event_type, payload_json, created_at FROM prepared_call_recovery_events WHERE record_id=? AND event_id>? ORDER BY event_id LIMIT ?",
                 (record_id, after_event_id, limit),
