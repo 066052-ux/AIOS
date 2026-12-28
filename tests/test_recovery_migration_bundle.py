@@ -461,12 +461,13 @@ def test_complete_migration_bundle_derives_every_table_schema_and_row():
         snapshot, target_schema_version=7, key_id=signer.key_id, signer=signer,
     )
 
-    # One database metadata artifact, six table-schema artifacts, six row artifacts.
-    assert len(bundle.artifacts) == 13
+    # Metadata, six table schemas, six rows, and the authenticated migration plan.
+    assert len(bundle.artifacts) == 14
     purposes = [artifact.purpose for artifact in bundle.artifacts]
     assert "snapshot:database:metadata" in purposes
     assert sum(purpose.endswith(":schema") for purpose in purposes) == 6
     assert sum(":row:" in purpose for purpose in purposes) == 6
+    assert "snapshot:migration:plan" in purposes
     verify_complete_recovery_migration_bundle_for_snapshot(
         bundle, snapshot, signer.protector,
     )
