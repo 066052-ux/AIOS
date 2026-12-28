@@ -70,3 +70,18 @@ def test_unknown_task_raises_key_error(tmp_path):
     with pytest.raises(KeyError):
         store.transition_task("missing", expected_state="proposed", new_state="approved",
                               actor="reviewer", occurred_at="now")
+
+
+
+def test_task_lifecycle_schema_migration_is_recorded(tmp_path):
+    path = tmp_path / "tasks.db"
+    store = TaskLifecycleStore(path)
+    store.submit_task(task(), actor="user", occurred_at="t0")
+    reopened = TaskLifecycleStore(path)
+    assert reopened.get_task("t1")["state"] == "proposed"
+    import sqlite3
+    with sqlite3.connect(path) as db:
+        versions = db.execute(
+            "SELECT version FROM kee_task_schema_migrations ORDER BY version"
+        ).fetchall()
+    assert versions == [(1,)]
