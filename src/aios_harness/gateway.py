@@ -269,6 +269,15 @@ class ApprovalVerifier(Protocol):
     ) -> bool: ...
 
 
+class PreparedCallRestoreAuthorizer(Protocol):
+    """Trust boundary that validates an authenticated durable recovery record."""
+
+    def authorize_restore(
+        self, recovery_record_id: str, request: ToolRequest,
+        permission_request: PermissionRequest, decision: PermissionDecision,
+    ) -> bool: ...
+
+
 class ToolRegistry:
     """Versioned adapter registry. A tool/action/version tuple is unique."""
 
@@ -394,6 +403,7 @@ class ToolGateway:
         permission_evaluator: PermissionEvaluator,
         *,
         approval_verifier: ApprovalVerifier | None = None,
+        prepared_call_restore_authorizer: PreparedCallRestoreAuthorizer | None = None,
         max_prepared_calls: int = 1024,
     ) -> None:
         if not isinstance(registry, ToolRegistry):
@@ -407,7 +417,12 @@ class ToolGateway:
         self._max_prepared_calls = max_prepared_calls
         self._registry = registry
         self._permission_evaluator = permission_evaluator
+        if prepared_call_restore_authorizer is not None and not callable(
+            getattr(prepared_call_restore_authorizer, "authorize_restore", None)
+        ):
+            raise ValueError("prepared_call_restore_authorizer must implement authorize_restore")
         self._approval_verifier = approval_verifier
+        self._prepared_call_restore_authorizer = prepared_call_restore_authorizer
         self._prepared: dict[str, _PreparedState] = {}
         self._prepared_lock = RLock()
 
@@ -482,6 +497,89 @@ class ToolGateway:
             permission_decision=decision,
             requires_approval=decision.effect is PermissionEffect.REQUIRE_APPROVAL,
         )
+
+    def restore_prepared(
+        self, request: ToolRequest, decision: PermissionDecision, *,
+        recovery_record_id: str,
+    ) -> PreparedToolCall:
+        """Rebuild an in-memory handle only after a trusted recovery authorizer approves.
+
+        The permission evaluator is deliberately not re-run: the original decision
+        is restored from authenticated durable metadata and must bind to the exact
+        reconstructed request. This method never invokes an adapter.
+        """
+        if not isinstance(request, ToolRequest) or not isinstance(decision, PermissionDecision):
+            raise ValueError("request and decision must be typed contracts")
+        if not isinstance(recovery_record_id, str) or not recovery_record_id.strip():
+            raise ValueError("recovery_record_id must be a non-empty string")
+        authorizer = self._prepared_call_restore_authorizer
+        if authorizer is None:
+            raise PermissionUnavailable("durable prepared-call restoration is not configured")
+        spec, adapter = self._registry.resolve(
+            request.tool_name, request.tool_version, request.action
+        )
+        try:
+            arguments_snapshot = json.loads(json.dumps(
+                request.arguments, sort_keys=True, separators=(",", ":"),
+                ensure_ascii=False, allow_nan=False,
+            ))
+        except (TypeError, ValueError) as exc:
+            raise ToolSchemaError("tool arguments must be JSON-compatible values") from exc
+        arguments_digest = _json_digest(arguments_snapshot)
+        _validate_arguments(arguments_snapshot, spec.argument_schema)
+        if spec.side_effect_class is SideEffectClass.NONE:
+            raise PermissionDecisionInvalid("durable restoration is restricted to side-effecting calls")
+        if (
+            spec.idempotency_supported
+            and request.idempotency_key is None
+        ):
+            raise ToolSchemaError("this adapter supports idempotency and requires an idempotency_key")
+        permission_request = PermissionRequest(
+            task_id=request.task_id, plan_id=request.plan_id,
+            plan_version=request.plan_version, step_id=request.step_id,
+            actor_ref=request.actor_ref, scope=request.scope,
+            tool_name=request.tool_name, tool_version=request.tool_version,
+            action=request.action, resource_ref=request.resource_ref,
+            side_effect_class=spec.side_effect_class,
+            arguments_digest=arguments_digest,
+        )
+        self._validate_decision(decision, permission_request)
+        if decision.effect is not PermissionEffect.REQUIRE_APPROVAL:
+            raise PermissionDecisionInvalid("restored side-effecting calls require the original REQUIRE_APPROVAL decision")
+        try:
+            authorized = authorizer.authorize_restore(
+                recovery_record_id, request, permission_request, decision,
+            )
+        except Exception as exc:
+            raise PermissionUnavailable("durable recovery authorization unavailable; restore blocked") from exc
+        if authorized is not True:
+            raise PermissionDecisionInvalid("recovery record does not authorize this exact prepared call")
+        snapshot = ToolRequest(
+            task_id=request.task_id, plan_id=request.plan_id,
+            plan_version=request.plan_version, step_id=request.step_id,
+            actor_ref=request.actor_ref, scope=request.scope,
+            tool_name=request.tool_name, tool_version=request.tool_version,
+            action=request.action, arguments=arguments_snapshot,
+            resource_ref=request.resource_ref, idempotency_key=request.idempotency_key,
+            approval_ref=None,
+        )
+        prepared_ref = f"prepared:{uuid.uuid4().hex}"
+        state = _PreparedState(snapshot, spec, adapter, permission_request, decision)
+        with self._prepared_lock:
+            if len(self._prepared) >= self._max_prepared_calls:
+                raise GatewayError("prepared tool call capacity reached; restore blocked")
+            self._prepared[prepared_ref] = state
+        return PreparedToolCall(
+            prepared_call_ref=prepared_ref, permission_request=permission_request,
+            permission_decision=decision, requires_approval=True,
+        )
+
+    def discard_prepared(self, prepared_call_ref: str) -> bool:
+        """Destroy an unused in-memory prepared capability without adapter invocation."""
+        if not isinstance(prepared_call_ref, str) or not prepared_call_ref.strip():
+            raise ValueError("prepared_call_ref must be a non-empty string")
+        with self._prepared_lock:
+            return self._prepared.pop(prepared_call_ref, None) is not None
 
     def invoke_prepared(
         self, prepared_call_ref: str, *, approval_ref: str | None = None
