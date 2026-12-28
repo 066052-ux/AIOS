@@ -68,3 +68,22 @@ def test_resolver_contract_supports_read_only_verifiers():
 
     assert verifier.verify(b"payload", b"valid")
     assert not hasattr(verifier, "protect")
+
+def test_static_resolver_is_immutable_and_detached_from_caller_mapping():
+    key_a = HMACSHA256RecordProtector(
+        b"recovery-key-version-a-material-32!!", key_id="recovery:a"
+    )
+    key_b = HMACSHA256RecordProtector(
+        b"recovery-key-version-b-material-32!!", key_id="recovery:b"
+    )
+    supplied = {key_a.key_id: key_a}
+    resolver = StaticPreparedCallRecordKeyResolver(supplied)
+
+    supplied[key_b.key_id] = key_b
+    supplied[key_a.key_id] = key_b
+
+    assert resolver.resolve(key_a.key_id) is key_a
+    with pytest.raises(RecoveryKeyUnavailable, match="recovery:b"):
+        resolver.resolve(key_b.key_id)
+    with pytest.raises(TypeError):
+        resolver._verifiers[key_b.key_id] = key_b
