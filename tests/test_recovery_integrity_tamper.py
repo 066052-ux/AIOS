@@ -388,7 +388,10 @@ def test_recovery_v4_initializes_authenticated_chain_head_from_legacy_anchor(tmp
         store.close()
 
 
-@pytest.mark.parametrize("tamper", ["digest", "authenticator", "delete"])
+@pytest.mark.parametrize(
+    "tamper",
+    ["digest", "authenticator", "last_event_id", "last_record_version", "delete"],
+)
 def test_recovery_v4_chain_head_tampering_fails_closed(tmp_path, tamper):
     db_path = tmp_path / f"chain-head-{tamper}.db"
     store = _store(db_path)
@@ -407,6 +410,16 @@ def test_recovery_v4_chain_head_tampering_fails_closed(tmp_path, tamper):
                 "UPDATE prepared_call_recovery_event_chain_heads SET authenticator = ? "
                 "WHERE record_id = ?",
                 (b"tampered", record.record_id),
+            )
+        elif tamper == "last_event_id":
+            raw.execute(
+                "UPDATE prepared_call_recovery_event_chain_heads SET last_event_id = last_event_id + 1 "
+                "WHERE record_id = ?", (record.record_id,),
+            )
+        elif tamper == "last_record_version":
+            raw.execute(
+                "UPDATE prepared_call_recovery_event_chain_heads SET last_record_version = last_record_version + 1 "
+                "WHERE record_id = ?", (record.record_id,),
             )
         else:
             raw.execute(
