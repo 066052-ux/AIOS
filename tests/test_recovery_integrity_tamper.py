@@ -1901,7 +1901,9 @@ def test_prepared_recovery_migration_binds_plan_snapshot_and_complete_bundle(tmp
         )
         assert prepared.snapshot == snapshot
         assert prepared.plan.migration_id == prepared.bundle.migration_id
-        assert prepared.plan.steps[0].source_schema_version == snapshot.schema_version
+        # A v7 -> v7 bundle is a zero-step attestation, not a schema migration.
+        assert prepared.plan.steps == ()
+        assert prepared.plan.source_schema_version == snapshot.schema_version
         assert prepared.plan.target_schema_version == 7
         assert any(
             item.purpose == "snapshot:migration:plan"
