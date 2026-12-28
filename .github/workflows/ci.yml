@@ -100,6 +100,8 @@ on:
       - feat/aios-agent-harness-h010d3e3-approved-restart-execution-design
       - feat/aios-agent-harness-h010d3e3-checkpoint-state-guard
       - feat/aios-agent-harness-h010d3e3-approved-restart-execution
+      - feat/aios-agent-harness-h010d3e3-approved-restart-execution
+      - feat/aios-agent-harness-h010d3e3-checkpoint-state-guard
   pull_request:
     branches:
       - perf/kee-m052-f7e-d-index-replay-retention-v1
