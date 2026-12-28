@@ -1556,7 +1556,7 @@ def test_e4_approval_binding_failure_aborts_durable_record_and_discards_h003(tmp
     coordinator.bind_approval = fail_binding
 
     with pytest.raises(RuntimeError, match="injected H004-D3 approval binding failure"):
-        runtime.prepare(request)
+        runtime.prepare(replace(request, run_id="run:approval-binding-failure"))
 
     durable = recovery.get(captured["record_id"])
     assert durable.state is PreparedCallState.ABORTED
