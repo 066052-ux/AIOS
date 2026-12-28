@@ -290,7 +290,7 @@ def test_recovery_migration_snapshot_preserves_callers_existing_transaction():
     snapshot = capture_recovery_migration_snapshot(connection, database_id="db:test")
 
     assert connection.in_transaction
-    assert b"uncommitted" in snapshot.canonical_payload
+    assert b"756e636f6d6d6974746564" in snapshot.canonical_payload
     connection.rollback()
 
 
