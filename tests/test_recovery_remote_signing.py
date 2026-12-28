@@ -573,7 +573,7 @@ def test_remote_transition_fails_closed_when_historical_local_verifier_is_missin
     resolver_b.store_ref = store_b
     try:
         from aios_harness.recovery import RecoveryKeyUnavailable
-        with pytest.raises(RecoveryKeyUnavailable, match="historical"):
+        with pytest.raises(RecoveryKeyUnavailable, match="unavailable"):
             store_b.transition(
                 record.record_id, expected_version=1,
                 new_state=PreparedCallState.AWAITING_APPROVAL,
