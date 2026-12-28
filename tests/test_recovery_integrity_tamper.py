@@ -11,6 +11,7 @@ import time
 import pytest
 
 from aios_harness.migration import (
+    apply_recovery_migration_v1_to_v2,
     apply_recovery_migration_v6_to_v7,
     RecoveryMigrationSnapshotConflict,
     capture_recovery_migration_snapshot,
@@ -2198,3 +2199,112 @@ def test_recovery_v6_to_v7_migration_rejects_autoincrement_sequence_ahead_of_his
             "SELECT 1 FROM sqlite_master WHERE type='table' "
             "AND name='prepared_call_recovery_event_id_allocator'"
         ).fetchone() is None
+
+
+def _schema_v1_migration_fixture(path):
+    connection = sqlite3.connect(path)
+    connection.execute("PRAGMA user_version = 1")
+    connection.execute(
+        "CREATE TABLE prepared_call_recovery (record_id TEXT PRIMARY KEY)"
+    )
+    connection.execute(
+        "CREATE TABLE prepared_call_recovery_events ("
+        "event_id INTEGER PRIMARY KEY AUTOINCREMENT, "
+        "record_id TEXT NOT NULL, record_version INTEGER NOT NULL, "
+        "event_type TEXT NOT NULL, payload_json TEXT NOT NULL, created_at TEXT NOT NULL)"
+    )
+    connection.commit()
+    return connection
+
+
+def _prepare_v1_to_v2_fixture(connection, protector, database_id):
+    database_path = connection.execute("PRAGMA database_list").fetchone()[2]
+    with sqlite3.connect(database_path) as raw:
+        snapshot = capture_recovery_migration_snapshot(raw, database_id=database_id)
+
+    class Signer:
+        def sign(self, key_id, canonical_payload):
+            assert key_id == protector.key_id
+            return protector.protect(canonical_payload)
+
+    return prepare_recovery_migration(
+        snapshot, target_schema_version=2,
+        key_id=protector.key_id, signer=Signer(),
+    )
+
+
+def test_atomic_v1_to_v2_migration_adds_legacy_unverified_metadata(tmp_path):
+    connection = _schema_v1_migration_fixture(tmp_path / "atomic-v1-v2.db")
+    protector = HMACSHA256RecordProtector(_KEY)
+    try:
+        prepared = _prepare_v1_to_v2_fixture(
+            connection, protector, "recovery-db:atomic-v1-v2",
+        )
+        apply_recovery_migration_v1_to_v2(connection, prepared, protector)
+        columns = {
+            row[1] for row in connection.execute(
+                "PRAGMA table_info(prepared_call_recovery_events)"
+            ).fetchall()
+        }
+        assert {
+            "integrity_status", "protocol_version", "key_id",
+            "previous_digest", "event_digest", "authenticator",
+        }.issubset(columns)
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert not connection.in_transaction
+    finally:
+        connection.close()
+
+
+def test_atomic_v1_to_v2_rejects_snapshot_conflict_without_partial_ddl(tmp_path):
+    connection = _schema_v1_migration_fixture(tmp_path / "atomic-v1-v2-conflict.db")
+    protector = HMACSHA256RecordProtector(_KEY)
+    try:
+        prepared = _prepare_v1_to_v2_fixture(
+            connection, protector, "recovery-db:atomic-v1-v2-conflict",
+        )
+        connection.execute(
+            "INSERT INTO prepared_call_recovery (record_id) VALUES ('late-write')"
+        )
+        connection.commit()
+        with pytest.raises(RecoveryMigrationSnapshotConflict):
+            apply_recovery_migration_v1_to_v2(connection, prepared, protector)
+        columns = {
+            row[1] for row in connection.execute(
+                "PRAGMA table_info(prepared_call_recovery_events)"
+            ).fetchall()
+        }
+        assert "integrity_status" not in columns
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 1
+    finally:
+        connection.close()
+
+
+def test_atomic_v1_to_v2_rolls_back_ddl_and_version_on_injected_failure(tmp_path, monkeypatch):
+    connection = _schema_v1_migration_fixture(tmp_path / "atomic-v1-v2-failure.db")
+    protector = HMACSHA256RecordProtector(_KEY)
+    try:
+        prepared = _prepare_v1_to_v2_fixture(
+            connection, protector, "recovery-db:atomic-v1-v2-failure",
+        )
+
+        def fail_after_apply(target):
+            from aios_harness.recovery import _apply_recovery_schema_v2 as original
+            original(target)
+            raise RuntimeError("injected v2 apply failure")
+
+        monkeypatch.setattr(
+            "aios_harness.recovery._apply_recovery_schema_v2", fail_after_apply,
+        )
+        with pytest.raises(RuntimeError, match="injected v2 apply failure"):
+            apply_recovery_migration_v1_to_v2(connection, prepared, protector)
+        columns = {
+            row[1] for row in connection.execute(
+                "PRAGMA table_info(prepared_call_recovery_events)"
+            ).fetchall()
+        }
+        assert "integrity_status" not in columns
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 1
+        assert not connection.in_transaction
+    finally:
+        connection.close()
