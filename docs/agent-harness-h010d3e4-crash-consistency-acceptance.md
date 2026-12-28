@@ -2,7 +2,7 @@
 
 ## Status
 
-Design and acceptance contract only. This document does not claim that the matrix is implemented or passed. Implementation must be delivered in a separate Draft PR after the relevant H002, H003, H004, D3, and H006 contracts are re-read.
+Acceptance contract for Draft PR #170. The branch now contains partial H002, H003, H004, D3, and H006 runtime hardening and executable failure-injection tests. This document does not claim that the full matrix is implemented or passed. Each row remains unaccepted until its deterministic test, durable-store assertions, capability/adapter spies, and exact-head CI evidence are recorded. Missing evidence is UNVERIFIED, not PASS.
 
 ## Objective
 
