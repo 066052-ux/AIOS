@@ -1379,8 +1379,8 @@ def test_e4_two_independent_runtime_instances_race_claim_once(tmp_path):
 
     successful = [item for item in results if not isinstance(item, Exception)]
     failures = [item for item in results if isinstance(item, Exception)]
-    assert len(successful) == 1
-    assert len(failures) == 1
+    assert len(successful) == 1, f"expected one successful resume; results={results!r}"
+    assert len(failures) == 1, f"expected one losing resume; results={results!r}"
     assert successful[0].completed is True
     # Depending on scheduling, the losing runtime may observe the durable
     # EXECUTION_CLAIMED state before restoring H003, or it may restore first
