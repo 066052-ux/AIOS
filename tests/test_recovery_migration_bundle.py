@@ -57,7 +57,9 @@ def test_migration_bundle_signs_each_artifact_with_database_schema_and_snapshot_
 
 
 def test_migration_bundle_changes_identity_when_database_or_snapshot_changes():
-    signer = _HMACSignerAdapter(HMACSHA256RecordProtector(b"migration-key-material-32-bytes!!", key_id="kms:migration:v1"))
+    signer = _HMACSignerAdapter(HMACSHA256RecordProtector(
+        b"migration-key-material-32-bytes!!", key_id="kms:migration:v1",
+    ))
 
     def prepare(database_id: str, snapshot: bytes):
         return prepare_recovery_migration_bundle(
@@ -104,7 +106,9 @@ def test_migration_bundle_signing_failure_returns_no_partial_bundle():
 
 
 def test_migration_bundle_verification_requires_exact_local_key_identity():
-    signer = HMACSHA256RecordProtector(b"migration-key-material-32-bytes!!", key_id="kms:migration:v1")
+    signer = _HMACSignerAdapter(HMACSHA256RecordProtector(
+        b"migration-key-material-32-bytes!!", key_id="kms:migration:v1",
+    ))
     bundle = prepare_recovery_migration_bundle(
         database_id="recovery-db:test", source_schema_version=1, target_schema_version=7,
         snapshot_digest=b"S" * 32, key_id=signer.key_id, signer=signer,
