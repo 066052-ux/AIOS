@@ -141,7 +141,7 @@ class RestartRecoveryReconciler:
             repaired = self._repair_unknown_checkpoint(checkpoint, updated)
             fresh = self.checkpoint_store.load(record.run_id)
             return self._result(
-                updated, approval.status, fresh,
+                updated, None if approval is None else approval.status, fresh,
                 RestartRecoveryClass.UNKNOWN_RECONCILE,
                 "interrupted_claim_marked_unknown_no_replay", repaired,
             )
