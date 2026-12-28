@@ -102,7 +102,7 @@ No scheduler, daemon, background worker, distributed queue, multi-host coordinat
 ## Implementation staging
 
 - H010-A: integration contract and workflow wiring (this change).
-- H010-B: runtime façade and identity/policy validation.
+- H010-B: runtime façade, identity/policy validation, and fail-closed preflight tests (implemented in this PR).
 - H010-C: read-only end-to-end model/context/kernel/evaluator path with fake providers.
 - H010-D: approval-gated tool path and uncertainty/reconciliation tests.
 - H010-E: SQLite restart/CAS, usage idempotency, and operational acceptance tests.
