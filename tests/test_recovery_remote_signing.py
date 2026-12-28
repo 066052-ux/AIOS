@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 import hashlib
 import hmac
 import json
+import sqlite3
 
 import pytest
 
@@ -12,6 +13,7 @@ from aios_harness.recovery import (
     PreparedCallRecoveryRecord,
     PreparedCallState,
     RecoveryProtectionError,
+    RecoveryStoreError,
     RecoveryVersionConflict,
     SQLitePreparedCallRecoveryStore,
     StaticPreparedCallRecordKeyResolver,
@@ -594,3 +596,41 @@ def test_remote_transition_fails_closed_when_historical_local_verifier_is_missin
         ).fetchone()[0] == 2
     finally:
         store_b.close()
+
+
+def test_remote_signing_refuses_to_run_populated_schema_migrations(tmp_path):
+    database = str(tmp_path / "remote-migration-guard.db")
+    local = SQLitePreparedCallRecoveryStore(
+        database, protector=HMACSHA256RecordProtector(b"legacy" * 6),
+    )
+    record = _record("prepared:remote-migration-guard")
+    local.create(record)
+    local.close()
+
+    connection = sqlite3.connect(database)
+    try:
+        connection.execute("DROP TABLE prepared_call_recovery_event_id_allocator")
+        connection.execute("PRAGMA user_version = 6")
+        connection.commit()
+    finally:
+        connection.close()
+
+    signer = _Signer()
+    verifier = _Verifier()
+    with pytest.raises(RecoveryStoreError, match="dedicated local migration workflow"):
+        _open_store(tmp_path, name="remote-migration-guard.db", signer=signer, verifier=verifier)
+
+    assert signer.calls == []
+    connection = sqlite3.connect(database)
+    try:
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 6
+        assert connection.execute(
+            "SELECT COUNT(*) FROM prepared_call_recovery WHERE record_id=?",
+            (record.record_id,),
+        ).fetchone()[0] == 1
+        assert connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' "
+            "AND name='prepared_call_recovery_event_id_allocator'"
+        ).fetchone() is None
+    finally:
+        connection.close()
