@@ -328,3 +328,21 @@ The event and chain-head verification helpers now consume the `PreparedCallRecor
 Regression coverage includes closing a remotely signed store and reopening it with only a local verifier, with all five historical authentication checks resolving outside a write transaction.
 
 **Remaining boundary:** `transition()` is not yet Gate 1-safe. Its current verification calls still resolve historical verifiers from within the SQLite write transaction, and its record/event/head signing remains on the legacy protector path. The local resolver contract forbids network access, but the stricter prepare/resolve-before-transaction requirement has not yet been applied to transitions. Migration signing also remains unchanged.
+
+
+### 18.7 Remote-signing integration for state transitions
+
+The opt-in remote-signing path now covers `transition()` as well as `create()`. The transition path is deliberately snapshot-bound:
+
+1. Reserve a database-wide event ID before signing. A failed attempt may leave a permanent allocator gap.
+2. Discover the record, legacy-anchor, event-chain-head, event-ID-head, and authenticated event key IDs. Resolve every required verifier through `resolve_local()` before opening a SQLite transaction. Missing historical verification material fails closed.
+3. Open a read transaction, install only the pre-resolved verifier cache, authenticate the legacy anchor, full event chain, event-ID mapping, and current record, then capture the complete record/anchor/head/event snapshot. Commit the read transaction before remote signing.
+4. Construct the next record payload, transition event envelope, event-chain-head payload, and event-ID identity-head payload from that authenticated snapshot. Sign the four purpose-bound artifacts outside SQLite transactions.
+5. Open `BEGIN IMMEDIATE`, re-read and compare the complete snapshot (including all event rows and all three integrity metadata rows), locally verify all prepared artifacts, then perform the record-version CAS and update the event, chain head, and event-ID head in one transaction.
+6. If another writer changes any snapshot component during signing, the transition aborts with a version conflict. Prepared signatures are discarded; the reserved event ID is not reused.
+
+The implementation does not re-sign the legacy migration anchor during transitions. It preserves that anchor and advances the authenticated event-chain and event-ID heads using the newly signed transition event.
+
+Regression tests cover successful remote transitions, signer calls outside transactions, local verifier resolution outside transactions, local verification during transaction-scoped snapshot validation and final commit, and signing failure without partial state/event/head updates.
+
+**Scope boundary:** remote-signing mode for `create()` and `transition()` is now implemented, but this is not a claim that all store operations are KMS-safe. Schema migrations still use their existing local-protector path. Read APIs continue to use the configured verifier resolution behavior outside this transition-specific cache. Production KMS integration still requires a concrete host signer and a strictly local public-key verifier implementation, plus separate migration refactoring and operational key lifecycle validation.
