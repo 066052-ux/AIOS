@@ -853,6 +853,8 @@ def test_e3_restart_rejects_checkpoint_step_bound_to_another_run(tmp_path):
             authorize_restart=lambda submitted: True,
         )
 
-    assert recovery.get(pending.recovery_record_id).state is PreparedCallState.UNKNOWN
+    failed_record = recovery.get(pending.recovery_record_id)
+    assert failed_record.state is PreparedCallState.UNKNOWN
+    assert failed_record.reason_code == "restart_checkpoint_binding_changed_after_claim"
     assert approval.get(pending.approval_ref).status is ApprovalStatus.APPROVED
     assert adapter.calls == []
