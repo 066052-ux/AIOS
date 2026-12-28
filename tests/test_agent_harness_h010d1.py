@@ -127,7 +127,7 @@ def test_prepared_idempotency_key_mutation_is_rejected():
     gateway, adapter = make_gateway(make_approvals())
     request = make_request()
     prepared = gateway.prepare(request)
-    request.idempotency_key = "idem:changed"
+    object.__setattr__(request, "idempotency_key", "idem:changed")
     with pytest.raises(PermissionDecisionInvalid, match="changed"):
         gateway.invoke_prepared(prepared, approval_ref="approval:unused")
     assert adapter.calls == []
