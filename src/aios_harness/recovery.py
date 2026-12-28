@@ -1642,7 +1642,7 @@ class SQLitePreparedCallRecoveryStore:
             separators=(",", ":"), allow_nan=False,
         ).encode("utf-8")
         identity_digest = hashlib.sha256(
-            b"AIOS-H010-D3-EVENT-ID-MAP-v1\\\\0"
+            b"AIOS-H010-D3-EVENT-ID-MAP-v1\\0"
             + record.record_id.encode("utf-8") + identity_encoded
         ).hexdigest()
         identity_head_envelope = json.dumps({
@@ -1654,7 +1654,7 @@ class SQLitePreparedCallRecoveryStore:
             "protocol_version": 1,
         }, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
         identity_head_auth_payload = (
-            b"AIOS-H010-D3-EVENT-ID-HEAD-AUTH-v1\\\\0" + identity_head_envelope
+            b"AIOS-H010-D3-EVENT-ID-HEAD-AUTH-v1\\0" + identity_head_envelope
         )
 
         bundle = prepare_authentication_bundle(
