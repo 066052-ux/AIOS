@@ -14,7 +14,7 @@ from aios_harness.contracts import (
     Plan, PlanStep, RiskTier, SideEffectClass, TaskClass, TaskEnvelope, ToolOutcome,
 )
 from aios_harness.gateway import (
-    AdapterResult, ApprovalRequired, PermissionDecision, PermissionEffect, ToolGateway,
+    AdapterResult, ApprovalRequired, PermissionDecision, PermissionEffect, PermissionUnavailable, ToolGateway,
     ToolRegistry, ToolRequest, ToolSpec,
 )
 from aios_harness.kernel import ExecutionBudget
@@ -1554,6 +1554,30 @@ def test_e4_restart_discards_restored_h003_capability_when_h004_read_fails(tmp_p
 
     assert calls == 2
     assert recovery.get(pending.recovery_record_id).state is PreparedCallState.APPROVED
+    assert set(runtime.tool_gateway._prepared) == prepared_before
+    assert adapter.calls == []
+
+
+def test_e4_restart_restore_authorization_failure_never_registers_h003(tmp_path, monkeypatch):
+    case = make_case(tmp_path)
+    runtime, approval, adapter, _, recovery, _, request, pending, record, _ = case
+    approval.approve(pending.approval_ref, approver_ref="approver:1")
+    prepared_before = set(runtime.tool_gateway._prepared)
+    restore_authorizer = runtime.tool_gateway._prepared_call_restore_authorizer
+
+    def fail_authorization(*args, **kwargs):
+        raise RuntimeError("injected H003 restore authorization backend failure")
+
+    monkeypatch.setattr(restore_authorizer, "authorize_restore", fail_authorization)
+    with pytest.raises(PermissionUnavailable, match="durable recovery authorization unavailable"):
+        runtime.resume_approved(
+            request, recovery_record_id=pending.recovery_record_id,
+            tool_spec_digest=record.tool_spec_digest, policy_version="policy:e2:v1",
+            authorize_restart=lambda submitted: True,
+        )
+
+    assert recovery.get(pending.recovery_record_id).state is PreparedCallState.APPROVED
+    assert approval.get(pending.approval_ref).status is ApprovalStatus.APPROVED
     assert set(runtime.tool_gateway._prepared) == prepared_before
     assert adapter.calls == []
 
