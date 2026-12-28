@@ -1679,8 +1679,8 @@ def _snapshot_v3_v4_chain_head_expectations(
     active_key_id: str,
 ) -> tuple[tuple[str, int, int, str], ...]:
     """Derive and verify the complete chain-head state for schema v3 or v4."""
-    if snapshot.schema_version not in {3, 4}:
-        raise ValueError("chain-head verification requires a schema v3 or v4 snapshot")
+    if snapshot.schema_version not in {3, 4, 5}:
+        raise ValueError("chain-head verification requires a schema v3, v4, or v5 snapshot")
     verifier_map = dict(anchor_verifiers)
     if len(verifier_map) != len(anchor_verifiers):
         raise ValueError("duplicate recovery verifier key IDs")
@@ -1693,7 +1693,7 @@ def _snapshot_v3_v4_chain_head_expectations(
     _, events = _snapshot_table_dicts(snapshot, "prepared_call_recovery_events")
     _, anchors = _snapshot_table_dicts(snapshot, "prepared_call_recovery_legacy_anchors")
     chain_heads = []
-    if snapshot.schema_version == 4:
+    if snapshot.schema_version in {4, 5}:
         _, chain_heads = _snapshot_table_dicts(
             snapshot, "prepared_call_recovery_event_chain_heads",
         )
@@ -1760,6 +1760,8 @@ def _snapshot_v3_v4_chain_head_expectations(
             raise ValueError(f"legacy anchor authentication failed: {record_id}")
 
         record = records_by_id[record_id]
+        if snapshot.schema_version == 5 and record.get("key_id") != key_id:
+            raise ValueError("v5 record key identity does not match its legacy anchor")
         raw, record_auth = record.get("payload_json"), record.get("authenticator")
         if not isinstance(raw, str) or not isinstance(record_auth, bytes):
             raise ValueError("recovery record authentication fields are malformed")
@@ -1873,7 +1875,7 @@ def _snapshot_v3_v4_chain_head_expectations(
         ):
             raise ValueError("record index version does not match legacy anchor or authenticated event history")
 
-        if snapshot.schema_version == 4:
+        if snapshot.schema_version in {4, 5}:
             head = heads_by_id[record_id]
             head_key_id = head.get("key_id")
             head_verifier = verifier_map.get(head_key_id)
