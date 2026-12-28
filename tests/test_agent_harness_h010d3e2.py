@@ -14,7 +14,8 @@ from aios_harness.gateway import (
 )
 from aios_harness.kernel import ExecutionBudget, InMemoryCheckpointStore
 from aios_harness.recovery import (
-    HMACSHA256RecordProtector, PreparedCallState, SQLitePreparedCallRecoveryStore,
+    HMACSHA256RecordProtector, PreparedCallState, RecoveryIntegrityError,
+    SQLitePreparedCallRecoveryStore,
 )
 from aios_harness.recovery_runtime import (
     PreparedCallRecoveryCoordinator, SQLitePreparedCallRestoreAuthorizer,
@@ -244,4 +245,121 @@ def test_changed_request_binding_fails_closed(tmp_path):
             pending.recovery_record_id, changed,
             tool_spec_digest=record.tool_spec_digest, policy_version="policy:e2:v1",
         )
+    assert adapter.calls == []
+
+
+
+def test_orphan_prepared_record_without_approval_is_reported_not_executed(tmp_path):
+    case = make_case(tmp_path)
+    _, _, adapter, _, recovery, _, request, pending, record, reconciler = case
+    orphan = replace(
+        record, record_id="recovery:orphan", state=PreparedCallState.PREPARED,
+        version=1, approval_ref=None, reason_code="orphan_fixture",
+    )
+    recovery.create(orphan)
+
+    result = reconciler.reconcile(
+        orphan.record_id, request.tool_request,
+        tool_spec_digest=orphan.tool_spec_digest, policy_version="policy:e2:v1",
+    )
+
+    assert result.classification is RestartRecoveryClass.ORPHAN_PREPARED
+    assert result.recovery_state is PreparedCallState.PREPARED
+    assert adapter.calls == []
+
+
+def test_aborted_record_without_approval_can_repair_waiting_checkpoint(tmp_path):
+    case = make_case(tmp_path)
+    _, _, adapter, _, recovery, checkpoints, request, pending, record, reconciler = case
+    orphan = replace(
+        record, record_id="recovery:aborted", state=PreparedCallState.PREPARED,
+        version=1, approval_ref=None, reason_code="orphan_fixture",
+    )
+    recovery.create(orphan)
+    recovery.transition(
+        orphan.record_id, expected_version=1,
+        new_state=PreparedCallState.ABORTED, reason_code="aborted_before_approval",
+    )
+
+    result = reconciler.reconcile(
+        orphan.record_id, request.tool_request,
+        tool_spec_digest=orphan.tool_spec_digest, policy_version="policy:e2:v1",
+    )
+
+    assert result.classification is RestartRecoveryClass.ABORTED
+    assert result.checkpoint_repaired is True
+    assert result.checkpoint_state is RunState.CANCELLED
+    assert checkpoints.load(request.run_id).steps[0].state is StepState.CANCELLED
+    assert adapter.calls == []
+
+
+def test_missing_h004_approval_fails_closed(tmp_path):
+    case = make_case(tmp_path)
+    _, _, adapter, _, recovery, checkpoints, request, pending, record, _ = case
+    missing_approval_service = ApprovalService(
+        ActorAuthorizer(), store=SQLiteApprovalStore(tmp_path / "empty-approval.db"),
+    )
+    reconciler = RestartRecoveryReconciler(
+        recovery_store=recovery, approval_service=missing_approval_service,
+        checkpoint_store=checkpoints,
+    )
+
+    result = reconciler.reconcile(
+        pending.recovery_record_id, request.tool_request,
+        tool_spec_digest=record.tool_spec_digest, policy_version="policy:e2:v1",
+    )
+
+    assert result.classification is RestartRecoveryClass.CONFLICT
+    assert result.reason_code == "approval_missing_or_binding_mismatch"
+    assert adapter.calls == []
+
+
+@pytest.mark.parametrize(
+    "tool_spec_digest,policy_version",
+    [
+        ("0" * 64, "policy:e2:v1"),
+        ("", "policy:e2:v1"),
+        (None, "policy:e2:v1"),
+        ("valid", "policy:e2:other"),
+    ],
+)
+def test_changed_tool_spec_or_policy_is_rejected(tmp_path, tool_spec_digest, policy_version):
+    case = make_case(tmp_path)
+    _, _, adapter, _, _, _, request, pending, record, reconciler = case
+
+    if tool_spec_digest is None:
+        tool_spec_digest = record.tool_spec_digest
+    if tool_spec_digest == "valid":
+        tool_spec_digest = record.tool_spec_digest
+    if policy_version == "policy:e2:other":
+        with pytest.raises(RestartBindingError):
+            reconciler.reconcile(
+                pending.recovery_record_id, request.tool_request,
+                tool_spec_digest=tool_spec_digest, policy_version=policy_version,
+            )
+    elif tool_spec_digest == "":
+        with pytest.raises(ValueError):
+            reconciler.reconcile(
+                pending.recovery_record_id, request.tool_request,
+                tool_spec_digest=tool_spec_digest, policy_version=policy_version,
+            )
+    else:
+        with pytest.raises(RestartBindingError):
+            reconciler.reconcile(
+                pending.recovery_record_id, request.tool_request,
+                tool_spec_digest=tool_spec_digest, policy_version=policy_version,
+            )
+    assert adapter.calls == []
+
+
+def test_wrong_recovery_authentication_key_fails_closed(tmp_path):
+    case = make_case(tmp_path)
+    _, _, adapter, _, recovery, _, request, pending, record, reconciler = case
+    wrong_key_store = SQLitePreparedCallRecoveryStore(
+        str(tmp_path / "recovery.db"),
+        protector=HMACSHA256RecordProtector(b"x" * 32),
+    )
+
+    with pytest.raises(RecoveryIntegrityError):
+        wrong_key_store.get(pending.recovery_record_id)
     assert adapter.calls == []
