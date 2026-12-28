@@ -11,8 +11,19 @@ from aios_harness.migration import (
 )
 
 
+class _HMACSignerAdapter:
+    def __init__(self, protector):
+        self.protector = protector
+        self.key_id = protector.key_id
+
+    def sign(self, key_id: str, canonical_payload: bytes) -> bytes:
+        assert key_id == self.key_id
+        return self.protector.protect(canonical_payload)
+
+
 def test_migration_bundle_signs_each_artifact_with_database_schema_and_snapshot_binding():
-    signer = HMACSHA256RecordProtector(b"migration-key-material-32-bytes!!", key_id="kms:migration:v1")
+    protector = HMACSHA256RecordProtector(b"migration-key-material-32-bytes!!", key_id="kms:migration:v1")
+    signer = _HMACSignerAdapter(protector)
     verifier = HMACSHA256RecordProtector(b"migration-key-material-32-bytes!!", key_id="kms:migration:v1")
     snapshot = bytes.fromhex("11" * 32)
     bundle = prepare_recovery_migration_bundle(
@@ -46,7 +57,7 @@ def test_migration_bundle_signs_each_artifact_with_database_schema_and_snapshot_
 
 
 def test_migration_bundle_changes_identity_when_database_or_snapshot_changes():
-    signer = HMACSHA256RecordProtector(b"migration-key-material-32-bytes!!", key_id="kms:migration:v1")
+    signer = _HMACSignerAdapter(HMACSHA256RecordProtector(b"migration-key-material-32-bytes!!", key_id="kms:migration:v1"))
 
     def prepare(database_id: str, snapshot: bytes):
         return prepare_recovery_migration_bundle(
@@ -102,7 +113,7 @@ def test_migration_bundle_verification_requires_exact_local_key_identity():
     wrong = HMACSHA256RecordProtector(b"different-migration-key-material!", key_id="kms:migration:v2")
     with pytest.raises(ValueError, match="key identity"):
         verify_prepared_recovery_migration_bundle(bundle, wrong)
-    verify_prepared_recovery_migration_bundle(bundle, signer)
+    verify_prepared_recovery_migration_bundle(bundle, signer.protector)
 
 
 @pytest.mark.parametrize(
@@ -124,9 +135,9 @@ def test_migration_bundle_rejects_invalid_or_duplicate_inputs(kwargs):
 
 
 def test_migration_bundle_verification_rejects_tampered_artifact_payload():
-    signer = HMACSHA256RecordProtector(
+    signer = _HMACSignerAdapter(HMACSHA256RecordProtector(
         b"migration-key-material-32-bytes!!", key_id="kms:migration:v1",
-    )
+    ))
     bundle = prepare_recovery_migration_bundle(
         database_id="recovery-db:test", source_schema_version=1, target_schema_version=7,
         snapshot_digest=b"S" * 32, key_id=signer.key_id, signer=signer,
@@ -137,4 +148,4 @@ def test_migration_bundle_verification_rejects_tampered_artifact_payload():
     bad_bundle = replace(bundle, artifacts=(tampered,))
 
     with pytest.raises(ValueError, match="verification failed"):
-        verify_prepared_recovery_migration_bundle(bad_bundle, signer)
+        verify_prepared_recovery_migration_bundle(bad_bundle, signer.protector)
