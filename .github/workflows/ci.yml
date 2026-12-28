@@ -84,6 +84,8 @@ on:
       - feat/kee-m052-f7e-d-retention-audit-v1
       - feat/kee-m052-f7e-d-retention-metrics-v1
       - feat/kee-m052-f7e-d-retention-health-recovery-v1
+      - feat/kee-m052-f7e-d-retention-operational-acceptance-v1
+      - feat/kee-m052-f7e-d-retention-readiness-profiles-v1
       - feat/kee-m052-f7e-c-witness-quorum-ledger
       - feat/kee-m052-f7e-c-snapshot-witness-attestations
       - feat/kee-m052-f7e-c-snapshot-anti-rollback-pins

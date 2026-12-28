@@ -31,26 +31,37 @@ def _check(name: str, status: str, detail: str) -> dict[str, str]:
     return {"name": name, "status": status, "detail": detail}
 
 
-def _recovery_guidance(checks: list[dict[str, str]]) -> list[dict[str, str]]:
+def _recovery_guidance(
+    checks: list[dict[str, str]], *, strict_observability: bool = False,
+) -> list[dict[str, str]]:
     guidance: list[dict[str, str]] = []
     for item in checks:
-        if item["status"] in {"unhealthy", "degraded"}:
-            action = {
-                "policy": "Review the deployed retention policy and its versioned configuration; do not weaken retention windows without approval.",
-                "replay_store": "Verify the replay-store connection, schema, permissions, and SQLite availability before a separately approved retry.",
-                "request_store": "Verify the request-store connection, schema, permissions, and SQLite availability before a separately approved retry.",
-                "audit_store": "Restore audit-store readability and capacity; preserve existing audit records and investigate write failures.",
-                "metrics": "Inspect the in-process metrics collector and host instrumentation; metrics degradation does not justify repeating cleanup.",
-                "last_run": "Inspect the associated audit events and store state, then decide whether a bounded maintenance rerun is safe.",
-            }.get(item["name"], "Investigate the reported condition before taking an explicitly approved recovery action.")
+        status = item["status"]
+        if status in {"unhealthy", "degraded"} or (
+            strict_observability and item["name"] in _OPTIONAL_OBSERVATIONS
+            and status in {"not_configured", "unknown"}
+        ):
+            if status in {"not_configured", "unknown"}:
+                action = {
+                    "audit_store": "Configure an audit store and verify a read-only event query before declaring strict observability ready.",
+                    "metrics": "Configure a metrics collector and verify its snapshot before declaring strict observability ready.",
+                    "last_run": "Supply an authoritative last-run summary from the host's persisted run state.",
+                }.get(item["name"])
+            else:
+                action = {
+                    "policy": "Review the deployed retention policy and its versioned configuration; do not weaken retention windows without approval.",
+                    "replay_store": "Verify the replay-store connection, schema, permissions, and SQLite availability before a separately approved retry.",
+                    "request_store": "Verify the request-store connection, schema, permissions, and SQLite availability before a separately approved retry.",
+                    "audit_store": "Restore audit-store readability and capacity; preserve existing audit records and investigate write failures.",
+                    "metrics": "Inspect the in-process metrics collector and host instrumentation; metrics degradation does not justify repeating cleanup.",
+                    "last_run": "Inspect the associated audit events and store state, then decide whether a bounded maintenance rerun is safe.",
+                }.get(item["name"])
             guidance.append({
                 "check": item["name"],
-                "action": action,
+                "action": action or "Investigate the reported condition before taking an explicitly approved recovery action.",
                 "automatic": "false",
             })
     return guidance
-
-
 def check_retention_liveness() -> dict[str, Any]:
     """Return process-level liveness only; this performs no dependency I/O."""
     return {
