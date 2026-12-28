@@ -435,3 +435,12 @@ Rows are normalized deterministically, BLOB values are represented as hex, and t
 Regression tests cover repeatability, database identity binding, record/allocator/schema mutations, schema-object changes, read-only behavior, and caller-owned transaction preservation.
 
 **Scope boundary:** this is a logical snapshot of the enumerated recovery schema, not a byte-for-byte database image. It does not include unrelated application tables, SQLite page layout, WAL bytes, filesystem metadata, or protection against whole-database rollback. The future coordinator must ensure the allowlist is complete for every migration input and must compare a freshly captured snapshot inside its final write transaction before applying prepared artifacts.
+
+
+### 18.13 Snapshot-bound bundle preparation and final revalidation guard
+
+`prepare_recovery_migration_bundle_from_snapshot()` derives database identity, source schema version, and snapshot digest directly from a `RecoveryMigrationSnapshot`, reducing caller-side identity mismatch.
+
+`assert_recovery_migration_snapshot_unchanged()` is the final compare-and-swap precondition primitive. It requires an active caller-owned SQLite transaction, captures the live logical snapshot again, and raises `RecoveryMigrationSnapshotConflict` if its digest differs from the prepared snapshot. It neither commits nor rolls back the caller's transaction.
+
+The eventual migration coordinator must call this guard only after acquiring `BEGIN IMMEDIATE`, then perform local signature verification and all schema/data writes before committing. The helper checks that a transaction exists; it cannot independently prove that the caller acquired an immediate write reservation. It is a guard primitive, not yet a complete migration executor.
