@@ -108,6 +108,12 @@ class RestartRecoveryReconciler:
         record = self.recovery_store.get(recovery_record_id)
         self._verify_request(record, request, tool_spec_digest, policy_version)
 
+        if record.state is PreparedCallState.PREPARED and record.approval_ref is None:
+            return self._result(
+                record, None, None, RestartRecoveryClass.ORPHAN_PREPARED,
+                "prepared_record_has_no_durable_approval_binding", False,
+            )
+
         checkpoint = self.checkpoint_store.load(record.run_id)
         if checkpoint is None:
             return self._result(
@@ -120,12 +126,6 @@ class RestartRecoveryReconciler:
             approval = self.approval_service.get(record.approval_ref) if record.approval_ref else None
         except ApprovalNotFound:
             approval = None
-
-        if record.state is PreparedCallState.PREPARED and record.approval_ref is None:
-            return self._result(
-                record, None, checkpoint, RestartRecoveryClass.ORPHAN_PREPARED,
-                "prepared_record_has_no_durable_approval_binding", False,
-            )
 
         if record.state is PreparedCallState.EXECUTION_CLAIMED:
             if approval is None or not self._approval_binding_matches(record, approval):
