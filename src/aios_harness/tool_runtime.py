@@ -378,7 +378,8 @@ class ApprovalGatedToolRuntime:
             raise ToolRuntimePolicyError("checkpoint unavailable after durable claim; execution was not attempted")
         checkpoint_steps = [item for item in checkpoint.steps if item.step_id == request.step_id]
         if (len(checkpoint_steps) != 1 or checkpoint.run.task_id != task.task_id
-            or checkpoint.plan != plan or checkpoint.run.run_id != request.run_id):
+            or checkpoint.plan != plan or checkpoint.run.run_id != request.run_id
+            or checkpoint_steps[0].run_id != request.run_id):
             self.tool_gateway.discard_prepared(restored.prepared.prepared_call_ref)
             self.recovery_coordinator.recovery_store.transition(
                 recovery_record_id, expected_version=claimed.version,
