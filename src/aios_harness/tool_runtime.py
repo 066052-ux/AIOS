@@ -209,7 +209,7 @@ class ApprovalGatedToolRuntime:
                             recovery_record.record_id,
                             expected_version=current.version,
                             new_state=PreparedCallState.ABORTED,
-                            reason_code="prepare_approval_binding_failed",
+                            reason_code="prepare_approval_setup_failed",
                         )
                 except Exception:
                     # Preserve the original preparation error. If compensation
