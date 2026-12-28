@@ -24,7 +24,7 @@ Initial implementation slice. The full E3 failure matrix is not yet complete.
 ## Safety behavior
 
 - A losing D3 CAS claimant discards its fresh H003 handle.
-- A caller observing an already claimed or terminal record is rejected before restore.
+- A caller observing an already claimed or terminal record is rejected before restore.\n- After durable claim, only AWAITING_APPROVAL / READY step checkpoints are executable; any other step state is moved to UNKNOWN without invoking H003.
 - Current host policy is checked independently of historical approval.
 - H003 rechecks and consumes the approval immediately before adapter invocation.
 - If H002 finalization fails after a definitive D3 terminal result, later E2 state-only reconciliation can repair the checkpoint.
@@ -32,4 +32,4 @@ Initial implementation slice. The full E3 failure matrix is not yet complete.
 
 ## Deferred acceptance work
 
-This initial slice does not yet include exhaustive fault injection at every storage boundary, a two-independent-runtime concurrent-claim stress test, or dedicated restart audit/metrics events. These remain required before broad operational enablement.
+This initial slice does not yet include exhaustive fault injection at every storage boundary, a two-independent-runtime concurrent-claim stress test, or dedicated restart audit/metrics events. A focused guard/test now rejects terminal or otherwise non-executable checkpoint step states after claim, marks the recovery record UNKNOWN, and proves the adapter is not invoked. These remain required before broad operational enablement.
