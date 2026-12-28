@@ -1678,45 +1678,58 @@ def _snapshot_v3_v4_chain_head_expectations(
     anchor_verifiers: tuple[tuple[str, LocalPreparedCallVerifier], ...],
     active_key_id: str,
 ) -> tuple[tuple[str, int, int, str], ...]:
-    if snapshot.schema_version != 3:
-        raise ValueError("chain-head preparation requires a schema v3 snapshot")
+    """Derive and verify the complete chain-head state for schema v3 or v4."""
+    if snapshot.schema_version not in {3, 4}:
+        raise ValueError("chain-head verification requires a schema v3 or v4 snapshot")
     verifier_map = dict(anchor_verifiers)
     if len(verifier_map) != len(anchor_verifiers):
-        raise ValueError("duplicate legacy anchor verifier key IDs")
+        raise ValueError("duplicate recovery verifier key IDs")
     from .recovery import (
-        _audit_event_digest, _canonical_event_envelope, _event_genesis_digest,
-        _legacy_anchor_payload, _legacy_prefix_digest,
-        _verify_audit_event_authenticator,
+        _audit_event_digest, _canonical_event_envelope, _canonical_event_chain_head,
+        _decode, _event_genesis_digest, _legacy_anchor_payload, _legacy_prefix_digest,
+        _verify_audit_event_authenticator, _verify_event_chain_head_authenticator,
     )
     _, records = _snapshot_table_dicts(snapshot, "prepared_call_recovery")
     _, events = _snapshot_table_dicts(snapshot, "prepared_call_recovery_events")
     _, anchors = _snapshot_table_dicts(snapshot, "prepared_call_recovery_legacy_anchors")
+    chain_heads = []
+    if snapshot.schema_version == 4:
+        _, chain_heads = _snapshot_table_dicts(
+            snapshot, "prepared_call_recovery_event_chain_heads",
+        )
     records_by_id = {}
     for row in records:
         record_id = row.get("record_id")
         if not isinstance(record_id, str) or not record_id or record_id in records_by_id:
-            raise ValueError("v3 recovery record identities are invalid or duplicated")
+            raise ValueError("recovery record identities are invalid or duplicated")
         records_by_id[record_id] = row
     events_by_record: dict[str, list[dict[str, object]]] = {}
     seen_event_ids: set[int] = set()
     for event in events:
-        event_id = event.get("event_id")
-        record_id = event.get("record_id")
+        event_id, record_id = event.get("event_id"), event.get("record_id")
         if (
             isinstance(event_id, bool) or not isinstance(event_id, int) or event_id < 1
             or event_id in seen_event_ids or not isinstance(record_id, str) or not record_id
         ):
-            raise ValueError("v3 recovery event identity is invalid or duplicated")
+            raise ValueError("recovery event identity is invalid or duplicated")
         seen_event_ids.add(event_id)
         events_by_record.setdefault(record_id, []).append(event)
     anchors_by_id = {}
     for anchor in anchors:
         record_id = anchor.get("record_id")
         if not isinstance(record_id, str) or not record_id or record_id in anchors_by_id:
-            raise ValueError("v3 legacy anchor identities are invalid or duplicated")
+            raise ValueError("legacy anchor identities are invalid or duplicated")
         anchors_by_id[record_id] = anchor
     if set(records_by_id) != set(anchors_by_id):
-        raise ValueError("v3 recovery records and legacy anchors do not have an exact inventory")
+        raise ValueError("recovery records and legacy anchors do not have an exact inventory")
+    heads_by_id = {}
+    for head in chain_heads:
+        record_id = head.get("record_id")
+        if not isinstance(record_id, str) or not record_id or record_id in heads_by_id:
+            raise ValueError("event chain-head identities are invalid or duplicated")
+        heads_by_id[record_id] = head
+    if snapshot.schema_version == 4 and set(heads_by_id) != set(records_by_id):
+        raise ValueError("v4 event chain heads and recovery records do not have an exact inventory")
 
     expectations = []
     for record_id in sorted(records_by_id):
@@ -1734,7 +1747,7 @@ def _snapshot_v3_v4_chain_head_expectations(
             or protocol != 1 or not isinstance(authenticator, bytes)
             or not isinstance(anchored_at, str) or not anchored_at
         ):
-            raise ValueError("v3 legacy anchor metadata is malformed")
+            raise ValueError("legacy anchor metadata is malformed")
         verifier = verifier_map.get(key_id)
         if verifier is None or getattr(verifier, "key_id", None) != key_id:
             raise ValueError(f"legacy anchor verifier unavailable for key ID: {key_id}")
@@ -1745,22 +1758,34 @@ def _snapshot_v3_v4_chain_head_expectations(
         )
         if not verifier.verify(anchor_payload, authenticator):
             raise ValueError(f"legacy anchor authentication failed: {record_id}")
+
         record = records_by_id[record_id]
-        record_version = record.get("record_version")
-        if isinstance(record_version, bool) or not isinstance(record_version, int) or record_version != version:
-            raise ValueError("v3 record index version does not match legacy anchor")
+        raw, record_auth = record.get("payload_json"), record.get("authenticator")
+        if not isinstance(raw, str) or not isinstance(record_auth, bytes):
+            raise ValueError("recovery record authentication fields are malformed")
+        if not verifier.verify(raw.encode("utf-8"), record_auth):
+            raise ValueError(f"recovery record authentication failed: {record_id}")
+        decoded = _decode(raw)
+        if (
+            decoded.record_id != record_id
+            or decoded.state.value != record.get("state")
+        ):
+            raise ValueError("recovery record payload does not match its database index")
+
         record_events = events_by_record.pop(record_id, [])
         prefix = sorted(
             (event for event in record_events if event.get("event_id", 0) <= last_id),
             key=lambda event: event["event_id"],
         )
+        suffix = [event for event in record_events if event.get("event_id", 0) > last_id]
         if (
-            len(record_events) != len(prefix)
-            or len(prefix) != version or not prefix or prefix[-1].get("event_id") != last_id
+            len(prefix) != version or not prefix or prefix[-1].get("event_id") != last_id
             or prefix[-1].get("record_version") != version
             or _legacy_prefix_digest(prefix) != digest
         ):
             raise ValueError(f"legacy event prefix does not match anchor: {record_id}")
+        if snapshot.schema_version == 3 and suffix:
+            raise ValueError("schema v3 contains events beyond the legacy anchor")
         if any(
             event.get("integrity_status") not in {"legacy_unverified", "authenticated"}
             for event in prefix
@@ -1804,15 +1829,78 @@ def _snapshot_v3_v4_chain_head_expectations(
                     raise ValueError("authenticated creation event digest or signature mismatch")
                 previous = computed.hex()
             chain_digest = bytes(prefix[-1]["event_digest"]).hex()
-        expectations.append((record_id, last_id, version, chain_digest))
+
+        last_event_id, last_version = last_id, version
+        for event in sorted(suffix, key=lambda item: item["event_id"]):
+            event_key_id = event.get("key_id")
+            event_verifier = verifier_map.get(event_key_id)
+            if (
+                event.get("event_id", 0) <= last_event_id
+                or event.get("record_version") != last_version + 1
+                or event.get("integrity_status") != "authenticated"
+                or event.get("protocol_version") != 1
+                or event.get("previous_digest") != chain_digest
+                or event_verifier is None
+                or getattr(event_verifier, "key_id", None) != event_key_id
+                or not isinstance(event.get("event_digest"), bytes)
+            ):
+                raise ValueError("post-anchor authenticated event chain linkage is invalid")
+            try:
+                payload = json.loads(event["payload_json"])
+            except (TypeError, ValueError) as exc:
+                raise ValueError("post-anchor authenticated event payload is malformed") from exc
+            if not isinstance(payload, dict):
+                raise ValueError("post-anchor event payload must be an object")
+            canonical = _canonical_event_envelope(
+                record_id=record_id, record_version=event["record_version"],
+                event_type=event["event_type"], payload=payload,
+                created_at=event["created_at"], previous_digest=chain_digest,
+                key_id=event_key_id, protocol_version=1,
+            )
+            computed = _audit_event_digest(canonical)
+            if not _verify_audit_event_authenticator(
+                event_verifier, canonical, computed, event.get("authenticator"),
+            ) or computed != event["event_digest"]:
+                raise ValueError("post-anchor event digest or signature mismatch")
+            chain_digest = computed.hex()
+            last_event_id, last_version = event["event_id"], event["record_version"]
+
+        if (
+            isinstance(record.get("record_version"), bool)
+            or not isinstance(record.get("record_version"), int)
+            or record.get("record_version") != last_version
+            or decoded.version != last_version
+        ):
+            raise ValueError("recovery record version does not match authenticated event history")
+
+        if snapshot.schema_version == 4:
+            head = heads_by_id[record_id]
+            head_key_id = head.get("key_id")
+            head_verifier = verifier_map.get(head_key_id)
+            if (
+                head.get("last_event_id") != last_event_id
+                or head.get("last_record_version") != last_version
+                or head.get("chain_digest") != chain_digest
+                or not isinstance(head_key_id, str)
+                or head_verifier is None
+                or getattr(head_verifier, "key_id", None) != head_key_id
+                or head.get("protocol_version") != 1
+                or not isinstance(head.get("authenticator"), bytes)
+            ):
+                raise ValueError("v4 chain head does not match verified event history")
+            canonical_head = _canonical_event_chain_head(
+                record_id=record_id, last_event_id=last_event_id,
+                last_record_version=last_version, chain_digest=chain_digest,
+                key_id=head_key_id, protocol_version=1,
+            )
+            if not _verify_event_chain_head_authenticator(
+                head_verifier, canonical_head, head["authenticator"],
+            ):
+                raise ValueError("v4 chain-head signature verification failed")
+        expectations.append((record_id, last_event_id, last_version, chain_digest))
+
     if events_by_record:
-        # Post-anchor events are not part of the v3 migration baseline. They remain
-        # in the source snapshot and will be verified by subsequent chain validation.
-        for record_id, remaining in events_by_record.items():
-            if record_id not in records_by_id:
-                raise ValueError("v3 events have no parent recovery record")
-            if any(event.get("event_id", 0) <= anchors_by_id[record_id]["prefix_last_event_id"] for event in remaining):
-                raise ValueError("legacy prefix contains unaccounted events")
+        raise ValueError("recovery events contain orphan record identities")
     return tuple(expectations)
 
 
