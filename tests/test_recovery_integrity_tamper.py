@@ -3368,6 +3368,13 @@ def test_full_prepared_migration_sequence_v1_to_v7_handles_empty_legacy_store(
     connection = _schema_v1_migration_fixture(
         tmp_path / "full-sequence-v1-v7.db",
     )
+    connection.execute("DROP TABLE prepared_call_recovery")
+    connection.execute(
+        "CREATE TABLE prepared_call_recovery ("
+        "record_id TEXT PRIMARY KEY, record_version INTEGER NOT NULL, "
+        "state TEXT NOT NULL, payload_json TEXT NOT NULL, authenticator BLOB NOT NULL)"
+    )
+    connection.commit()
 
     class Signer:
         def sign(self, key_id, canonical_payload):
