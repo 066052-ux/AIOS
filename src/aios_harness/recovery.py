@@ -399,12 +399,6 @@ class SQLitePreparedCallRecoveryStore:
 
     def _migrate_v2(self) -> None:
         """Add explicit audit-event integrity metadata without trusting legacy rows."""
-        columns = {
-            row["name"]
-            for row in self._db.execute(
-                "PRAGMA table_info(prepared_call_recovery_events)"
-            ).fetchall()
-        }
         additions = (
             ("integrity_status", "TEXT NOT NULL DEFAULT 'legacy_unverified' "
              "CHECK(integrity_status IN ('legacy_unverified', 'authenticated'))"),
@@ -416,6 +410,12 @@ class SQLitePreparedCallRecoveryStore:
         )
         try:
             self._db.execute("BEGIN IMMEDIATE")
+            columns = {
+                row["name"]
+                for row in self._db.execute(
+                    "PRAGMA table_info(prepared_call_recovery_events)"
+                ).fetchall()
+            }
             for name, declaration in additions:
                 if name not in columns:
                     self._db.execute(
