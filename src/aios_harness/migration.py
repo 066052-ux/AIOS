@@ -83,8 +83,8 @@ class PreparedRecoveryMigrationBundle:
         ):
             if isinstance(value, bool) or not isinstance(value, int) or value < 0:
                 raise ValueError(f"{name} must be a non-negative integer")
-        if self.target_schema_version <= self.source_schema_version:
-            raise ValueError("target schema version must exceed source schema version")
+        if self.target_schema_version < self.source_schema_version:
+            raise ValueError("target schema version must not precede source schema version")
         if not isinstance(self.snapshot_digest, bytes) or len(self.snapshot_digest) != 32:
             raise ValueError("snapshot_digest must be exactly 32 bytes")
         if self.migration_id != _migration_identity(
