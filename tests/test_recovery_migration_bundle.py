@@ -12,6 +12,7 @@ from aios_harness.migration import (
     prepare_recovery_migration_bundle,
     verify_prepared_recovery_migration_bundle,
     capture_recovery_migration_snapshot,
+    prepare_recovery_migration_bundle_from_snapshot,
 )
 
 
@@ -302,3 +303,25 @@ def test_recovery_migration_snapshot_binds_database_identity_and_schema_objects(
     connection.execute("CREATE INDEX idx_snapshot_test ON prepared_call_recovery(record_id)")
     changed_schema = capture_recovery_migration_snapshot(connection, database_id="db:a")
     assert first.digest != changed_schema.digest
+
+
+
+def test_migration_bundle_can_only_take_source_identity_from_captured_snapshot():
+    connection = _snapshot_connection()
+    snapshot = capture_recovery_migration_snapshot(connection, database_id="db:snapshot-bound")
+    signer = _HMACSignerAdapter(HMACSHA256RecordProtector(
+        b"migration-key-material-32-bytes!!", key_id="kms:migration:v1",
+    ))
+
+    bundle = prepare_recovery_migration_bundle_from_snapshot(
+        snapshot,
+        target_schema_version=7,
+        key_id=signer.key_id,
+        signer=signer,
+        payloads=(("r1", "legacy_anchor", b"prepared-anchor"),),
+    )
+
+    assert bundle.database_id == snapshot.database_id
+    assert bundle.source_schema_version == snapshot.schema_version
+    assert bundle.snapshot_digest == snapshot.digest
+    verify_prepared_recovery_migration_bundle(bundle, signer.protector)
