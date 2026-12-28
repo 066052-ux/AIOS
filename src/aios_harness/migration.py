@@ -193,6 +193,7 @@ def prepare_recovery_migration_bundle(
     key_id: str,
     signer: RemotePreparedCallSigner,
     payloads: tuple[tuple[str, str, bytes], ...],
+    _allow_noop: bool = False,
 ) -> PreparedRecoveryMigrationBundle:
     """Sign all migration artifacts outside SQLite transaction control.
 
@@ -204,8 +205,13 @@ def prepare_recovery_migration_bundle(
         raise ValueError("migration database_id must be non-empty")
     if isinstance(source_schema_version, bool) or not isinstance(source_schema_version, int) or source_schema_version < 0:
         raise ValueError("source_schema_version must be a non-negative integer")
-    if isinstance(target_schema_version, bool) or not isinstance(target_schema_version, int) or target_schema_version < source_schema_version:
-        raise ValueError("target_schema_version must not precede source_schema_version")
+    if (
+        isinstance(target_schema_version, bool)
+        or not isinstance(target_schema_version, int)
+        or target_schema_version < source_schema_version
+        or (target_schema_version == source_schema_version and not _allow_noop)
+    ):
+        raise ValueError("target_schema_version must advance beyond source_schema_version")
     if not isinstance(snapshot_digest, bytes) or len(snapshot_digest) != 32:
         raise ValueError("snapshot_digest must be exactly 32 bytes")
     if not isinstance(key_id, str) or not key_id.strip():
@@ -497,6 +503,7 @@ def prepare_recovery_migration_bundle_from_snapshot(
         key_id=key_id,
         signer=signer,
         payloads=payloads,
+        _allow_noop=True,
     )
 
 
