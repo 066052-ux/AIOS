@@ -10,6 +10,7 @@ import time
 
 import pytest
 
+from aios_harness.migration import capture_recovery_migration_snapshot
 from aios_harness.recovery import (
     HMACSHA256RecordProtector,
     PreparedCallRecoveryRecord,
@@ -1411,5 +1412,51 @@ def test_recovery_event_id_allocator_exhaustion_fails_without_overflow(tmp_path)
             "SELECT high_water FROM prepared_call_recovery_event_id_allocator "
             "WHERE singleton = 1"
         ).fetchone()[0] == maximum
+    finally:
+        store.close()
+
+
+
+def test_migration_snapshot_captures_real_v7_recovery_store_schema_and_rows(tmp_path):
+    db_path = tmp_path / "real-v7-snapshot.db"
+    store = _store(db_path)
+    record = _record()
+    try:
+        store.create(record)
+        with sqlite3.connect(db_path) as raw:
+            snapshot = capture_recovery_migration_snapshot(
+                raw, database_id="recovery-db:real-v7",
+            )
+            payload = json.loads(snapshot.canonical_payload)
+            tables = {item["name"]: item for item in payload["tables"]}
+            schema_objects = payload["schema_objects"]
+
+        expected_tables = {
+            "prepared_call_recovery",
+            "prepared_call_recovery_events",
+            "prepared_call_recovery_legacy_anchors",
+            "prepared_call_recovery_event_chain_heads",
+            "prepared_call_recovery_event_id_heads",
+            "prepared_call_recovery_event_id_allocator",
+        }
+        assert snapshot.schema_version == 7
+        assert set(tables) == expected_tables
+        assert all(tables[name]["present"] for name in expected_tables)
+        assert len(tables["prepared_call_recovery"]["rows"]) == 1
+        assert len(tables["prepared_call_recovery_events"]["rows"]) == 1
+        assert len(tables["prepared_call_recovery_legacy_anchors"]["rows"]) == 1
+        assert len(tables["prepared_call_recovery_event_chain_heads"]["rows"]) == 1
+        assert len(tables["prepared_call_recovery_event_id_heads"]["rows"]) == 1
+        assert tables["prepared_call_recovery_event_id_allocator"]["rows"] == [[1, 1]]
+        assert any(
+            item[0] == "trigger"
+            and item[1] == "prepared_call_recovery_events_no_update"
+            for item in schema_objects
+        )
+        assert any(
+            item[0] == "index"
+            and item[1] == "idx_prepared_call_recovery_events"
+            for item in schema_objects
+        )
     finally:
         store.close()
