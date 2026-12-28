@@ -232,7 +232,7 @@ def _event_envelope(**overrides):
         "record_version": 2,
         "event_type": "record.transitioned",
         "payload": {"from_state": "prepared", "to_state": "aborted", "reason_code": "test"},
-        "created_at": datetime.now(timezone.utc).isoformat(),
+        "created_at": "2026-01-01T00:00:00+00:00",
         "previous_digest": hashlib.sha256(b"previous").hexdigest(),
         "key_id": "test-key-v1",
     }
