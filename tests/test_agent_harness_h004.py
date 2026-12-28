@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+import sqlite3
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
@@ -13,6 +14,7 @@ from aios_harness.approval import (
     ApprovalEventType, ApprovalExpired, ApprovalNotFound, ApprovalRecord,
     ApprovalVersionConflict,
     ApprovalService, ApprovalStateError, ApprovalStatus, InMemoryApprovalStore,
+    SQLiteApprovalStore,
     SelfApprovalDenied,
 )
 
@@ -275,3 +277,69 @@ def test_service_requires_authorizer_and_valid_configuration():
         ApprovalService(Authorizer(), max_ttl_seconds=float("inf"))
     with pytest.raises(ValueError):
         ApprovalService(Authorizer(), max_ttl_seconds=30, default_ttl_seconds=60)
+
+
+def test_sqlite_store_persists_approval_and_audit_across_service_restart(tmp_path):
+    database = tmp_path / "approval-ledger.sqlite3"
+    store = SQLiteApprovalStore(database)
+    service, request, decision, record = create_pending(
+        make_service(store=store)
+    )
+    service.approve(record.approval_ref, approver_ref="manager:1", at=NOW + timedelta(seconds=1))
+    store.close()
+
+    reopened = SQLiteApprovalStore(database)
+    restarted_service = make_service(store=reopened)
+    assert restarted_service.get(record.approval_ref).status is ApprovalStatus.APPROVED
+    assert restarted_service.verify(
+        record.approval_ref, request, decision, at=NOW + timedelta(seconds=2)
+    ) is True
+    assert restarted_service.get(record.approval_ref).status is ApprovalStatus.CONSUMED
+    assert [event.event_type for event in restarted_service.events(record.approval_ref)] == [
+        ApprovalEventType.CREATED, ApprovalEventType.APPROVED, ApprovalEventType.CONSUMED,
+    ]
+    reopened.close()
+
+
+def test_sqlite_store_serializes_concurrent_single_use_verification(tmp_path):
+    database = tmp_path / "approval-race.sqlite3"
+    store_a = SQLiteApprovalStore(database)
+    store_b = SQLiteApprovalStore(database)
+    service_a, request, decision, record = create_pending(make_service(store=store_a))
+    service_a.approve(record.approval_ref, approver_ref="manager:1", at=NOW + timedelta(seconds=1))
+    service_b = make_service(store=store_b)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        outcomes = list(pool.map(
+            lambda service: service.verify(
+                record.approval_ref, request, decision, at=NOW + timedelta(seconds=2)
+            ),
+            (service_a, service_b),
+        ))
+
+    assert sorted(outcomes) == [False, True]
+    assert service_a.get(record.approval_ref).status is ApprovalStatus.CONSUMED
+    assert sum(event.event_type is ApprovalEventType.CONSUMED
+               for event in service_a.events(record.approval_ref)) == 1
+    store_a.close()
+    store_b.close()
+
+
+def test_sqlite_audit_events_are_append_only_at_database_layer(tmp_path):
+    database = tmp_path / "approval-audit.sqlite3"
+    store, _, _, record = create_pending(make_service(store=SQLiteApprovalStore(database)))
+    store.close()
+    connection = sqlite3.connect(database)
+    with pytest.raises(sqlite3.IntegrityError, match="append-only"):
+        connection.execute(
+            "UPDATE approval_events SET event_json = '{}' WHERE approval_ref = ?",
+            (record.approval_ref,),
+        )
+    connection.rollback()
+    with pytest.raises(sqlite3.IntegrityError, match="append-only"):
+        connection.execute(
+            "DELETE FROM approval_events WHERE approval_ref = ?",
+            (record.approval_ref,),
+        )
+    connection.rollback()
+    connection.close()
