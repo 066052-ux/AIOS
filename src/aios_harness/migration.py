@@ -833,8 +833,8 @@ class RecoveryMigrationPlan:
 
 _RECOVERY_SCHEMA_TRANSITIONS = {
     1: (
-        "schema-v2-authentication-metadata",
-        ("preserve_existing_record_identity", "preserve_legacy_event_bytes"),
+        "schema-v2-event-integrity-metadata",
+        ("legacy_events_default_to_legacy_unverified", "event_metadata_columns_added_without_rewriting_event_payloads"),
     ),
     2: (
         "schema-v3-legacy-prefix-anchors",
