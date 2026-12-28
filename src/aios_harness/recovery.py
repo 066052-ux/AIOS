@@ -611,19 +611,28 @@ class SQLitePreparedCallRecoveryStore:
             or timeout_seconds <= 0
         ):
             raise ValueError("timeout_seconds must be finite and positive")
-        remote_auth_values = (signer, signing_key_id, local_verifier_resolver)
-        if any(value is not None for value in remote_auth_values):
-            if (
-                signer is None
-                or not callable(getattr(signer, "sign", None))
-                or not isinstance(signing_key_id, str)
-                or not signing_key_id.strip()
-                or local_verifier_resolver is None
-                or not callable(getattr(local_verifier_resolver, "resolve_local", None))
-            ):
-                raise RecoveryProtectionError(
-                    "remote signing requires signer, signing_key_id, and a local verifier resolver"
-                )
+        if signer is not None and (
+            not callable(getattr(signer, "sign", None))
+            or not isinstance(signing_key_id, str)
+            or not signing_key_id.strip()
+            or local_verifier_resolver is None
+            or not callable(getattr(local_verifier_resolver, "resolve_local", None))
+        ):
+            raise RecoveryProtectionError(
+                "remote signing requires signer, signing_key_id, and a local verifier resolver"
+            )
+        if (signing_key_id is None) != (local_verifier_resolver is None):
+            raise RecoveryProtectionError(
+                "local verifier configuration requires both signing_key_id and local_verifier_resolver"
+            )
+        if signing_key_id is not None and (
+            not isinstance(signing_key_id, str) or not signing_key_id.strip()
+        ):
+            raise RecoveryProtectionError("signing_key_id must be a non-empty string")
+        if local_verifier_resolver is not None and not callable(
+            getattr(local_verifier_resolver, "resolve_local", None)
+        ):
+            raise RecoveryProtectionError("local_verifier_resolver must implement resolve_local")
         self.database = database
         self._protector = protector
         self._key_resolver = key_resolver or StaticPreparedCallRecordKeyResolver({protector.key_id: protector})
