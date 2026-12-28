@@ -163,7 +163,7 @@ def test_append_only_transition_events_are_recorded(tmp_path):
         db.transition(
             "prepared:1", expected_version=1,
             new_state=PreparedCallState.AWAITING_APPROVAL,
-            reason_code="approval_requested",
+            reason_code="approval_requested", approval_ref="approval:1",
         )
         events = db.list_events("prepared:1")
         assert [event["record_version"] for event in events] == [1, 2]
