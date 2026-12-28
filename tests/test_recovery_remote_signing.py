@@ -627,6 +627,7 @@ def test_remote_signing_refuses_to_run_populated_schema_migrations(tmp_path):
         _open_store(tmp_path, name="remote-migration-guard.db", signer=signer, verifier=verifier)
 
     assert signer.calls == []
+    assert verifier.transaction_states == []
     connection = sqlite3.connect(database)
     try:
         assert connection.execute("PRAGMA user_version").fetchone()[0] == 6
