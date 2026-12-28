@@ -641,6 +641,28 @@ def test_expired_h004_approval_is_synchronized_and_checkpoint_expires(tmp_path):
     assert adapter.calls == []
 
 
+def test_e2_approved_h004_expiry_is_persisted_before_restart_execution(tmp_path, monkeypatch):
+    case = make_case(tmp_path)
+    _, approval, adapter, _, recovery, checkpoints, request, pending, _, _ = case
+    approval.approve(pending.approval_ref, approver_ref="approver:1")
+    approved = approval.get(pending.approval_ref)
+    original_expire_if_due = approval.expire_if_due
+
+    def expire_at_boundary(approval_ref):
+        return original_expire_if_due(approval_ref, at=approved.expires_at)
+
+    monkeypatch.setattr(approval, "expire_if_due", expire_at_boundary)
+    result = reconcile(case)
+
+    assert result.classification is RestartRecoveryClass.EXPIRED
+    assert result.approval_status is ApprovalStatus.EXPIRED
+    assert approval.get(pending.approval_ref).status is ApprovalStatus.EXPIRED
+    assert recovery.get(pending.recovery_record_id).state is PreparedCallState.EXPIRED
+    assert result.checkpoint_state is RunState.EXPIRED
+    assert checkpoints.load(request.run_id).steps[0].state is StepState.CANCELLED
+    assert adapter.calls == []
+
+
 def test_reconciled_record_is_never_reopened_or_executed(tmp_path):
     case = make_case(tmp_path)
     _, _, adapter, _, recovery, _, _, pending, _, _ = case
