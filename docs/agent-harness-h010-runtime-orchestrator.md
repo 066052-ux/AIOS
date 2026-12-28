@@ -103,7 +103,7 @@ No scheduler, daemon, background worker, distributed queue, multi-host coordinat
 
 - H010-A: integration contract and workflow wiring (this change).
 - H010-B: runtime façade, identity/policy validation, and fail-closed preflight tests (implemented in this PR).
-- H010-C: implemented as a single-step read-only orchestration slice; CI validation pending.
+- H010-C: implemented as a single-step read-only orchestration slice; GitHub Actions validation passed (1004 tests, 0 failures) on head b914a682183115c9364e769437ebf9cf914a38b6.
 - H010-D: approval-gated tool path and uncertainty/reconciliation tests.
 - H010-E: SQLite restart/CAS, usage idempotency, and operational acceptance tests.
 
