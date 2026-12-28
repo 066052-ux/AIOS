@@ -812,10 +812,12 @@ class SQLitePreparedCallRecoveryStore:
             "SELECT COALESCE(MAX(event_id), 0) FROM prepared_call_recovery_events"
         ).fetchone()[0]
         version = self._db.execute("PRAGMA user_version").fetchone()[0]
+        high_water = allocator[0]["high_water"] if len(allocator) == 1 else None
         if (
             version != 7 or len(allocator) != 1
             or allocator[0]["singleton"] != 1
-            or allocator[0]["high_water"] < maximum
+            or isinstance(high_water, bool) or not isinstance(high_water, int)
+            or high_water < maximum
         ):
             raise RecoveryIntegrityError("recovery event-ID allocator state is inconsistent")
 
@@ -830,11 +832,14 @@ class SQLitePreparedCallRecoveryStore:
                 ).fetchone()
                 if row is None:
                     raise RecoveryIntegrityError("recovery event-ID allocator is unavailable")
-                reserved = row["high_water"] + 1
+                high_water = row["high_water"]
+                if isinstance(high_water, bool) or not isinstance(high_water, int) or high_water < 0:
+                    raise RecoveryIntegrityError("recovery event-ID allocator high-water mark is invalid")
+                reserved = high_water + 1
                 self._db.execute(
                     "UPDATE prepared_call_recovery_event_id_allocator "
                     "SET high_water = ? WHERE singleton = 1 AND high_water = ?",
-                    (reserved, row["high_water"]),
+                    (reserved, high_water),
                 )
                 if self._db.execute("SELECT changes()").fetchone()[0] != 1:
                     raise RecoveryStoreError("event-ID reservation lost its allocator compare-and-swap")
