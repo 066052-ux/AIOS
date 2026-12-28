@@ -1226,3 +1226,27 @@ def test_e4_h004_revoked_after_durable_claim_blocks_adapter_invocation(tmp_path)
     final_checkpoint = checkpoints.load(request.run_id)
     assert final_checkpoint.run.state is RunState.FAILED
     assert final_checkpoint.steps[0].state is StepState.UNKNOWN
+
+
+def test_e4_h004_consumption_storage_failure_after_claim_never_invokes_adapter(tmp_path, monkeypatch):
+    case = make_case(tmp_path)
+    runtime, approval, adapter, _, recovery, checkpoints, request, pending, record, _ = case
+    approval.approve(pending.approval_ref, approver_ref="approver:1")
+
+    def fail_consume(*args, **kwargs):
+        raise RuntimeError("injected H004 approval consumption storage failure")
+
+    monkeypatch.setattr(approval._store, "consume", fail_consume)
+    result = runtime.resume_approved(
+        request, recovery_record_id=pending.recovery_record_id,
+        tool_spec_digest=record.tool_spec_digest, policy_version="policy:e2:v1",
+        authorize_restart=lambda submitted: True,
+    )
+
+    assert result.completed is False
+    assert recovery.get(pending.recovery_record_id).state is PreparedCallState.UNKNOWN
+    assert approval.get(pending.approval_ref).status is ApprovalStatus.APPROVED
+    assert adapter.calls == []
+    final_checkpoint = checkpoints.load(request.run_id)
+    assert final_checkpoint.run.state is RunState.FAILED
+    assert final_checkpoint.steps[0].state is StepState.UNKNOWN
