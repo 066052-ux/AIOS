@@ -209,3 +209,27 @@ This audit is the implementation baseline for Gate 1. It is not evidence that th
 5. Add instrumented signer/verifier tests that fail if a remote-capable operation is invoked while `connection.in_transaction` is true.
 6. Refactor migrations separately with explicit versioned candidate snapshots; do not combine schema migration refactoring with the first create/transition refactor.
 7. Only after exact-head CI passes these tests may a provider adapter be considered.
+
+
+## 16. Additional Gate 1 dependency: durable event-ID reservation
+
+A code-level review of the Schema v6 identity-head implementation found an additional prerequisite not captured in the initial prepare/sign/commit sequence.
+
+The event-ID identity head authenticates the complete ordered event mapping, including each globally allocated `event_id`. A new identity-head signature therefore cannot be prepared until the candidate event ID is known. Today, SQLite assigns `event_id` during the event INSERT inside the write transaction. Signing the new identity head after that INSERT would still invoke the signer while the transaction is open and would violate invariant 1.
+
+Before enabling a remote signer, introduce a durable event-ID reservation mechanism:
+
+1. Add a dedicated allocator/reservation table with a monotonically increasing high-water mark.
+2. Reserve one ID in a short, independent SQLite transaction before candidate signing. Commit the reservation and close that transaction before any KMS/network call.
+3. Permit gaps: a failed signature, CAS conflict, process crash, or rejected create/transition may consume a reserved ID. IDs must never be reused.
+4. Prepare the event envelope, event signature, chain-head signature, and event-ID identity-head signature using that reserved ID outside the main write transaction.
+5. In the main `BEGIN IMMEDIATE` transaction, re-read the record and authenticated heads, verify the snapshot/CAS conditions, locally verify every prepared signature, then INSERT the event with the explicit reserved `event_id` and update record, event-chain head, identity head, and related rows atomically.
+6. Ensure the event table continues to enforce global uniqueness. A reservation is not evidence that an event was committed; unused IDs remain harmless gaps.
+7. Initialize the allocator during migration to a value strictly greater than the maximum existing event ID. The migration must preserve all existing IDs and must not rewrite history.
+8. Test concurrent reservations across independent SQLite connections/processes, crash after reservation, duplicate/invalid reservation rejection, CAS losers, and no ID reuse after restart.
+
+The allocator reservation is a separate local database transaction, not a distributed transaction with KMS. It must finish before remote signing begins. Never hold the allocator transaction or a SQLite write lock while waiting for KMS.
+
+This dependency also applies to `create()`, `transition()`, and any migration that must create a newly authenticated identity head. Schema v6's current local-HMAC path may continue to allocate IDs through SQLite, but the remote-KMS Gate 1 refactor must not be implemented until explicit ID reservation is designed, migrated, and tested.
+
+Accordingly, Gate 1 is refined into two prerequisites: (a) durable event-ID reservation, then (b) prepare/sign outside transaction with local-verify/CAS commit. The existing design's step that pre-signs a complete identity-head bundle before the main transaction is incomplete without this allocator.
