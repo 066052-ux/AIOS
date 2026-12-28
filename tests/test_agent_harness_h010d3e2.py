@@ -829,3 +829,30 @@ def test_e3_restart_rejects_checkpoint_step_outside_approval_wait_states(tmp_pat
     assert recovery.get(pending.recovery_record_id).state is PreparedCallState.UNKNOWN
     assert approval.get(pending.approval_ref).status is ApprovalStatus.APPROVED
     assert adapter.calls == []
+
+
+
+def test_e3_restart_rejects_checkpoint_step_bound_to_another_run(tmp_path):
+    case = make_case(tmp_path)
+    runtime, approval, adapter, _, recovery, checkpoints, request, pending, record, _ = case
+    approval.approve(pending.approval_ref, approver_ref="approver:1")
+    checkpoint = checkpoints.load(request.run_id)
+    wrong_run_step = replace(checkpoint.steps[0], run_id="run:other")
+    checkpoints.save(
+        replace(
+            checkpoint, steps=(wrong_run_step,),
+            checkpoint_version=checkpoint.checkpoint_version + 1,
+        ),
+        expected_version=checkpoint.checkpoint_version,
+    )
+
+    with pytest.raises(Exception, match="checkpoint binding changed after durable claim"):
+        runtime.resume_approved(
+            request, recovery_record_id=pending.recovery_record_id,
+            tool_spec_digest=record.tool_spec_digest, policy_version="policy:e2:v1",
+            authorize_restart=lambda submitted: True,
+        )
+
+    assert recovery.get(pending.recovery_record_id).state is PreparedCallState.UNKNOWN
+    assert approval.get(pending.approval_ref).status is ApprovalStatus.APPROVED
+    assert adapter.calls == []
