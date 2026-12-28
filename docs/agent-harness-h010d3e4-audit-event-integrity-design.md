@@ -96,7 +96,7 @@ A database with no prior events is initialized with a well-defined empty-chain a
 
 For a record:
 
-1. For `get()` and `transition()`, verify the recovery record HMAC and indexed columns. For `list_events()`, require the parent record to exist and bind its indexed version to the authenticated chain head; event listing remains independently useful when the record payload MAC is damaged.
+1. Verify the recovery record HMAC and indexed columns before returning recovery data or event history, and before any state transition.
 2. Load the authenticated chain head and verify its HMAC.
 3. Load the event history in ascending event order, including the complete legacy prefix and all authenticated events. Paginated reads must verify the complete chain (or rely on a separately authenticated, verified checkpoint whose semantics are explicitly defined); never authenticate a page using only its first visible row.
 4. Recompute the legacy-prefix anchor and compare it with the authenticated migration anchor.
