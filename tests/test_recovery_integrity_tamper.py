@@ -1489,7 +1489,8 @@ def test_complete_migration_inventory_is_derived_from_real_v7_store(tmp_path):
             snapshot, target_schema_version=7,
             key_id=Signer.key_id, signer=Signer(),
         )
-        assert len(bundle.artifacts) == 13
+        assert len(bundle.artifacts) == 14
+        assert any(item.purpose == "snapshot:migration:plan" for item in bundle.artifacts)
         verify_complete_recovery_migration_bundle_for_snapshot(
             bundle, snapshot, protector,
         )
