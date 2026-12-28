@@ -419,10 +419,15 @@ class ToolGateway:
             request.tool_name, request.tool_version, request.action
         )
         # Canonical JSON round-trip snapshots nested arguments against caller mutation.
-        arguments_snapshot = json.loads(json.dumps(
-            request.arguments, sort_keys=True, separators=(",", ":"),
-            ensure_ascii=False, allow_nan=False,
-        ))
+        try:
+            arguments_snapshot = json.loads(json.dumps(
+                request.arguments, sort_keys=True, separators=(",", ":"),
+                ensure_ascii=False, allow_nan=False,
+            ))
+        except (TypeError, ValueError) as exc:
+            raise ToolSchemaError(
+                "tool arguments must be JSON-compatible values"
+            ) from exc
         arguments_digest = _json_digest(arguments_snapshot)
         _validate_arguments(arguments_snapshot, spec.argument_schema)
         if (
