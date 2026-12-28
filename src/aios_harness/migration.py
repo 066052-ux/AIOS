@@ -477,3 +477,25 @@ def capture_recovery_migration_snapshot(
     finally:
         if owns_transaction and connection.in_transaction:
             connection.execute("ROLLBACK")
+
+
+def prepare_recovery_migration_bundle_from_snapshot(
+    snapshot: RecoveryMigrationSnapshot,
+    *,
+    target_schema_version: int,
+    key_id: str,
+    signer: RemotePreparedCallSigner,
+    payloads: tuple[tuple[str, str, bytes], ...],
+) -> PreparedRecoveryMigrationBundle:
+    """Prepare a bundle whose database identity and source version come only from a captured snapshot."""
+    if not isinstance(snapshot, RecoveryMigrationSnapshot):
+        raise TypeError("snapshot must be a RecoveryMigrationSnapshot")
+    return prepare_recovery_migration_bundle(
+        database_id=snapshot.database_id,
+        source_schema_version=snapshot.schema_version,
+        target_schema_version=target_schema_version,
+        snapshot_digest=snapshot.digest,
+        key_id=key_id,
+        signer=signer,
+        payloads=payloads,
+    )
