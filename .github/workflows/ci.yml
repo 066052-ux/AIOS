@@ -137,6 +137,7 @@ on:
       - feat/aios-agent-harness-h001-contract-state-v1
       - feat/aios-agent-harness-h002-local-kernel-v1
       - feat/aios-agent-harness-h003-tool-gateway-v1
+      - feat/aios-agent-harness-h004-approval-service-v1
 
 jobs:
   test:
