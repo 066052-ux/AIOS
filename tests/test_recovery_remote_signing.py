@@ -260,3 +260,88 @@ def test_local_verifier_configuration_rejects_missing_key_id(tmp_path):
             protector=HMACSHA256RecordProtector(b"p" * 32),
             local_verifier_resolver=_Resolver(_Verifier()),
         )
+
+
+def test_remote_transition_signs_outside_transaction_and_commits_snapshot_cas(tmp_path):
+    signer = _Signer()
+    verifier = _Verifier()
+    db = _open_store(tmp_path, name="remote-transition.db", signer=signer, verifier=verifier)
+    try:
+        record = _record("prepared:remote-transition")
+        db.create(record)
+        signer.calls.clear()
+        signer.transaction_states.clear()
+        verifier.transaction_states.clear()
+        db._local_verifier_resolver.calls = 0
+        db._local_verifier_resolver.transaction_states.clear()
+
+        updated = db.transition(
+            record.record_id,
+            expected_version=1,
+            new_state=PreparedCallState.AWAITING_APPROVAL,
+            reason_code="approval_requested",
+            approval_ref="approval:remote-1",
+        )
+        assert updated.version == 2
+        assert updated.state is PreparedCallState.AWAITING_APPROVAL
+        assert len(signer.calls) == 4
+        assert signer.transaction_states == [False] * 4
+        assert db._local_verifier_resolver.calls == 1
+        assert db._local_verifier_resolver.transaction_states == [False]
+        assert verifier.transaction_states
+        assert all(verifier.transaction_states)
+        row = db._db.execute(
+            "SELECT record_version, state, key_id FROM prepared_call_recovery WHERE record_id=?",
+            (record.record_id,),
+        ).fetchone()
+        assert tuple(row) == (2, "AWAITING_APPROVAL", KEY_ID)
+        events = db._db.execute(
+            "SELECT event_id, record_version, event_type FROM prepared_call_recovery_events "
+            "WHERE record_id=? ORDER BY record_version", (record.record_id,)
+        ).fetchall()
+        assert [(x["record_version"], x["event_type"]) for x in events] == [
+            (1, "record.created"), (2, "record.transitioned")
+        ]
+        assert db._db.execute(
+            "SELECT last_record_version, key_id FROM prepared_call_recovery_event_chain_heads WHERE record_id=?",
+            (record.record_id,),
+        ).fetchone()["last_record_version"] == 2
+        assert db._db.execute(
+            "SELECT event_count FROM prepared_call_recovery_event_id_heads WHERE record_id=?",
+            (record.record_id,),
+        ).fetchone()["event_count"] == 2
+    finally:
+        db.close()
+
+
+def test_remote_transition_signing_failure_preserves_prior_state_and_heads(tmp_path):
+    signer = _Signer()
+    verifier = _Verifier()
+    db = _open_store(tmp_path, name="transition-sign-failure.db", signer=signer, verifier=verifier)
+    try:
+        record = _record("prepared:transition-sign-failure")
+        db.create(record)
+        signer.calls.clear()
+        signer.transaction_states.clear()
+        signer.fail_at = 2
+        with pytest.raises(RuntimeError, match="KMS signing failure"):
+            db.transition(
+                record.record_id, expected_version=1,
+                new_state=PreparedCallState.AWAITING_APPROVAL,
+                reason_code="approval_requested", approval_ref="approval:fail",
+            )
+        row = db._db.execute(
+            "SELECT record_version, state FROM prepared_call_recovery WHERE record_id=?",
+            (record.record_id,),
+        ).fetchone()
+        assert tuple(row) == (1, "PREPARED")
+        assert db._db.execute(
+            "SELECT COUNT(*) FROM prepared_call_recovery_events WHERE record_id=?",
+            (record.record_id,),
+        ).fetchone()[0] == 1
+        assert signer.transaction_states == [False, False]
+        assert db._db.execute(
+            "SELECT high_water FROM prepared_call_recovery_event_id_allocator WHERE singleton=1"
+        ).fetchone()[0] == 2
+    finally:
+        db.close()
