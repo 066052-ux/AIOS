@@ -758,10 +758,10 @@ def test_recovery_store_independent_records_transition_concurrently_without_cros
         outcomes = (first.result(timeout=10), second.result(timeout=10))
 
     assert all(item.state is PreparedCallState.ABORTED for item in outcomes)
-    assert recovery_a.get(original.record_id).version == 2
-    assert recovery_b.get(independent.record_id).version == 2
-    assert len(recovery_a.list_events(original.record_id)) == 2
-    assert len(recovery_b.list_events(independent.record_id)) == 2
+    assert recovery_a.get(original.record_id).version == original.version + 1
+    assert recovery_b.get(independent.record_id).version == independent.version + 1
+    assert len(recovery_a.list_events(original.record_id)) == original.version + 1
+    assert len(recovery_b.list_events(independent.record_id)) == independent.version + 1
     recovery_b.close()
 
 
