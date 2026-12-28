@@ -22,12 +22,13 @@
 2. Permission evaluation is rechecked for every invocation immediately before adapter dispatch. Policy exceptions fail closed.
 3. A PermissionDecision must bind to the exact actor, scope, tool/action, resource, and canonical argument digest.
 4. REQUIRE_APPROVAL is blocked unless an injected ApprovalVerifier validates the approval against the exact PermissionRequest and decision. H003 defines the interface; H004 implements durable approval records and invalidation.
-5. Adapter invocation is performed once. H003 does not retry calls.
-6. A timeout or unclassified exception for any side-effecting adapter is UNKNOWN because the external effect may have happened. It is not retried.
-7. The adapter contract must enforce its own timeout. The gateway records the outcome but does not claim it can forcibly interrupt an arbitrary Python adapter.
-8. ToolResult stores normalized output references, not raw private payloads or exception messages.
-9. The schema validator intentionally supports a bounded subset; unsupported schema types fail closed.
-10. No scheduler, background worker, concurrency, distributed coordination, or automatic approval is introduced.
+6. Adapter invocation is performed once. H003 does not retry calls.
+7. A timeout or unclassified exception for any side-effecting adapter is UNKNOWN because the external effect may have happened. It is not retried.
+8. Only explicitly retryable FAILED results from read-only adapters may carry retryable=true; successful, rejected, unknown, partial, and side-effecting results cannot.
+9. The adapter contract must enforce its own timeout. The gateway records the outcome but does not claim it can forcibly interrupt an arbitrary Python adapter.
+10. ToolResult stores normalized output references, not raw private payloads or exception messages.
+11. The schema validator intentionally supports a bounded subset; unsupported schema types fail closed.
+12. No scheduler, background worker, concurrency, distributed coordination, or automatic approval is introduced.
 
 ## Integration
 
