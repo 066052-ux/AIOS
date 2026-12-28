@@ -658,3 +658,56 @@ Sections 18.1–18.35 record the staged design and implementation history. Any e
 **Important remaining integration boundary:** `prepare_full_recovery_migration_sequence` and `apply_recovery_migration_sequence` are explicit APIs, but `SQLitePreparedCallRecoveryStore._initialize()` has not been switched to call them. Store startup still follows its existing per-version migration wrappers; therefore automatic startup upgrade is not yet guaranteed to be all-or-nothing across multiple schema versions. Do not describe startup migration as unified-transaction atomic or enable the new coordinator as an implicit production startup path until Store integration, compatibility review, and a complete source-version/legacy-history acceptance matrix are finished.
 
 Remote KMS signing is outside SQLite transactions in the prepared sequence workflow. The apply path uses caller-resolved local verifiers only. The existing synchronous local-protector runtime path remains a separate contract; a network-backed protector must not be supplied as the local protector. The dedicated remote-signer runtime path is the supported route for remote signing and local verification.
+
+## 19. Startup migration integration gate and compatibility contract
+
+The full v1→v7 preparation and one-transaction apply APIs are implemented, but they are not wired into `SQLitePreparedCallRecoveryStore._initialize()`. This is intentional until startup can supply an explicit and complete migration trust context.
+
+### 19.1 Why automatic substitution is currently unsafe
+
+The existing Store constructor accepts a database path, a protector, an optional historical key resolver, and optional remote signer/local verifier configuration. The full migration preparation workflow additionally requires:
+
+- A stable caller-assigned `database_id` bound to the intended database identity.
+- A complete, sorted, exact-key-ID inventory of local historical verifiers.
+- An explicit migration signing key and remote signer.
+- The exact legacy record key identity needed by the v2→v3 migration.
+
+These inputs are not currently represented as one explicit startup migration contract. In particular, the legacy `key_resolver` interface must not be assumed to be local-only merely because it can resolve a key, and it must not be silently substituted for the explicit local verifier inventory.
+
+There is also a protocol compatibility restriction: schema v3 persists one key ID for both the legacy record authentication identity and the newly created legacy anchor. The current v2→v3 preparation contract therefore requires the migration signing key ID to equal the legacy record key ID. A database whose historical records use another key ID must fail closed under this protocol; startup must not silently re-sign or relabel its history.
+
+### 19.2 Required integration shape
+
+Do not make ordinary Store construction implicitly invoke remote signing or choose a migration identity. The preferred integration is an explicit migration entry point that runs before normal Store startup:
+
+1. Open the SQLite database using a dedicated migration connection.
+2. Require an operator/host-supplied stable database identity and explicit migration policy.
+3. Read the schema version and enumerate every historical key ID required by the source schema.
+4. Resolve and validate the complete local verifier inventory outside all SQLite write transactions. Reject missing, duplicate, mismatched, or non-local verifiers.
+5. Validate the legacy key-ID compatibility rule before asking the signer to prepare any artifacts.
+6. Call `prepare_full_recovery_migration_sequence` while the source connection is idle. The preparation function uses a private in-memory backup and must not mutate the source.
+7. Call `apply_recovery_migration_sequence` with the caller-supplied local verifier inventory. It owns one `BEGIN IMMEDIATE`, verifies the initial and intermediate snapshots, and commits once.
+8. Close the migration connection. Only after successful migration and schema validation may the ordinary Store be opened.
+9. If any prerequisite is unavailable, preserve the original database and fail closed. Do not fall back to the per-version startup wrappers after a failed unified migration attempt.
+
+The migration entry point must be explicitly invoked by the host. A migration signing outage, missing historical verifier, snapshot conflict, or unsupported legacy key identity must not be hidden by an automatic local-protector fallback.
+
+### 19.3 Required acceptance matrix before Store startup integration
+
+- v1, v2, v3, v4, v5, and v6 source databases each migrate to v7 through the explicit entry point.
+- Empty and populated databases are covered for each supported source version.
+- Legacy-unverified event history remains explicitly unverified.
+- Historical records with matching and non-matching legacy/migration key IDs are tested; unsupported combinations fail without source mutation.
+- Missing, duplicate, wrong-ID, and remote-only historical verifiers fail before write-transaction acquisition.
+- Migration signing failure leaves the original logical snapshot unchanged.
+- A source mutation between preparation and apply is rejected by snapshot CAS.
+- A late-stage apply failure rolls back every preceding schema/data change and preserves the original user_version.
+- Two independent processes attempting migration cannot partially interleave; one succeeds or the other observes a conflict and safely re-prepares.
+- Reopening after successful migration validates v7 and does not repeat the migration.
+- A failed explicit migration never falls through to the legacy per-version migration wrappers in the same startup attempt.
+
+### 19.4 Release boundary
+
+Until the above contract and acceptance matrix are implemented, `_initialize()` remains on its existing per-version migration path. The unified sequence API is available for explicit, controlled migration workflows and its atomicity claims apply only when that API is invoked successfully. This does not establish all-or-nothing multi-version automatic startup migration.
+
+This integration gate is separate from the runtime KMS Gate 1 refactor. Passing migration tests does not prove that all normal `create()`, `transition()`, read, or legacy migration paths are safe for a network-backed protector or verifier.
