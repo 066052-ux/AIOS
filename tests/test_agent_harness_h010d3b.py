@@ -90,9 +90,18 @@ def test_stale_version_and_illegal_transition_fail_closed(tmp_path):
 
 def test_claim_must_precede_terminal_result_and_unknown_only_reconciles(tmp_path):
     with store(tmp_path) as db:
-        db.create(record(state=PreparedCallState.APPROVED))
-        claimed = db.transition(
+        db.create(record())
+        waiting = db.transition(
             "prepared:1", expected_version=1,
+            new_state=PreparedCallState.AWAITING_APPROVAL,
+            reason_code="approval_requested", approval_ref="approval:1",
+        )
+        approved = db.transition(
+            "prepared:1", expected_version=waiting.version,
+            new_state=PreparedCallState.APPROVED, reason_code="approved",
+        )
+        claimed = db.transition(
+            "prepared:1", expected_version=approved.version,
             new_state=PreparedCallState.EXECUTION_CLAIMED, reason_code="claim",
         )
         unknown = db.transition(
@@ -156,9 +165,18 @@ def test_append_only_transition_events_are_recorded(tmp_path):
 
 def test_terminal_states_cannot_be_reopened(tmp_path):
     with store(tmp_path) as db:
-        db.create(record(state=PreparedCallState.APPROVED))
-        claimed = db.transition(
+        db.create(record())
+        waiting = db.transition(
             "prepared:1", expected_version=1,
+            new_state=PreparedCallState.AWAITING_APPROVAL,
+            reason_code="approval_requested", approval_ref="approval:1",
+        )
+        approved = db.transition(
+            "prepared:1", expected_version=waiting.version,
+            new_state=PreparedCallState.APPROVED, reason_code="approved",
+        )
+        claimed = db.transition(
+            "prepared:1", expected_version=approved.version,
             new_state=PreparedCallState.EXECUTION_CLAIMED, reason_code="claim",
         )
         done = db.transition(
