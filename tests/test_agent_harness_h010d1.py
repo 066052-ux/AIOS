@@ -3,7 +3,8 @@ import pytest
 from aios_harness.contracts import SideEffectClass, ToolOutcome
 from aios_harness.gateway import (
     AdapterResult, ApprovalRequired, PermissionDecision, PermissionDenied,
-    PermissionEffect, ToolGateway, ToolRegistry, ToolRequest, ToolSpec,
+    PermissionEffect, PermissionDecisionInvalid, PermissionUnavailable,
+    ToolGateway, ToolRegistry, ToolRequest, ToolSpec,
 )
 
 SCHEMA = {
@@ -38,6 +39,12 @@ class Verifier:
         self.calls.append((approval_ref, request, decision))
         return self.valid and approval_ref == "approval:ok"
 
+class RestoreAuthorizer:
+    def __init__(self, valid=True): self.valid=valid; self.calls=[]
+    def authorize_restore(self, recovery_record_id, request, permission_request, decision):
+        self.calls.append((recovery_record_id, request, permission_request, decision))
+        return self.valid and recovery_record_id == "recovery:1"
+
 def make_request(**updates):
     values=dict(task_id="task:1", plan_id="plan:1", plan_version=1,
         step_id="step:1", actor_ref="actor:1", scope="scope:1",
@@ -47,10 +54,13 @@ def make_request(**updates):
     values.update(updates)
     return ToolRequest(**values)
 
-def make_gateway(effect=PermissionEffect.ALLOW, verifier=None, side_effect=SideEffectClass.NONE):
+def make_gateway(effect=PermissionEffect.ALLOW, verifier=None, side_effect=SideEffectClass.NONE, restore_authorizer=None):
     registry=ToolRegistry(); adapter=Adapter(); policy=Policy(effect)
     registry.register(ToolSpec("crm", "v1", "update", SCHEMA, side_effect_class=side_effect), adapter)
-    return ToolGateway(registry, policy, approval_verifier=verifier), adapter, policy
+    return ToolGateway(
+        registry, policy, approval_verifier=verifier,
+        prepared_call_restore_authorizer=restore_authorizer,
+    ), adapter, policy
 
 def test_prepare_authorizes_once_without_adapter_execution():
     gateway, adapter, policy=make_gateway()
@@ -107,3 +117,92 @@ def test_legacy_invoke_remains_backward_compatible():
     result=gateway.invoke(make_request())
     assert result.result.outcome is ToolOutcome.SUCCEEDED
     assert len(adapter.calls)==1 and len(policy.calls)==1
+
+
+
+def test_discard_prepared_destroys_handle_without_adapter_invocation():
+    gateway, adapter, _ = make_gateway()
+    prepared = gateway.prepare(make_request())
+    assert gateway.discard_prepared(prepared.prepared_call_ref) is True
+    assert gateway.discard_prepared(prepared.prepared_call_ref) is False
+    with pytest.raises(ApprovalRequired):
+        gateway.invoke_prepared(prepared.prepared_call_ref)
+    assert adapter.calls == []
+
+
+def test_restore_prepared_requires_configured_authenticated_authorizer():
+    gateway, adapter, _ = make_gateway()
+    request = make_request()
+    prepared = gateway.prepare(request)
+    gateway.discard_prepared(prepared.prepared_call_ref)
+    with pytest.raises(PermissionUnavailable):
+        gateway.restore_prepared(
+            request, prepared.permission_decision, recovery_record_id="recovery:1",
+        )
+    assert adapter.calls == []
+
+
+def test_restore_prepared_reuses_original_decision_without_re_evaluating_policy():
+    authorizer = RestoreAuthorizer()
+    gateway, adapter, policy = make_gateway(
+        PermissionEffect.REQUIRE_APPROVAL, side_effect=SideEffectClass.CONSEQUENTIAL,
+        restore_authorizer=authorizer,
+    )
+    request = make_request()
+    original = gateway.prepare(request)
+    gateway.discard_prepared(original.prepared_call_ref)
+    restored = gateway.restore_prepared(
+        request, original.permission_decision, recovery_record_id="recovery:1",
+    )
+    assert restored.permission_decision == original.permission_decision
+    assert restored.permission_request == original.permission_request
+    assert restored.requires_approval is True
+    assert len(policy.calls) == 1
+    assert len(authorizer.calls) == 1
+    assert adapter.calls == []
+    result = gateway.invoke_prepared(restored.prepared_call_ref, approval_ref="approval:ok")
+    assert result.result.outcome is ToolOutcome.SUCCEEDED
+    assert len(adapter.calls) == 1
+
+
+def test_restore_prepared_rejects_changed_arguments_and_authorizer_denial():
+    authorizer = RestoreAuthorizer()
+    gateway, adapter, _ = make_gateway(
+        PermissionEffect.REQUIRE_APPROVAL, side_effect=SideEffectClass.CONSEQUENTIAL,
+        restore_authorizer=authorizer,
+    )
+    request = make_request()
+    original = gateway.prepare(request)
+    gateway.discard_prepared(original.prepared_call_ref)
+    changed = make_request(arguments={"customer_id": "other"})
+    with pytest.raises(PermissionDecisionInvalid):
+        gateway.restore_prepared(
+            changed, original.permission_decision, recovery_record_id="recovery:1",
+        )
+    denied = RestoreAuthorizer(valid=False)
+    gateway._prepared_call_restore_authorizer = denied
+    with pytest.raises(PermissionDecisionInvalid):
+        gateway.restore_prepared(
+            request, original.permission_decision, recovery_record_id="recovery:1",
+        )
+    assert adapter.calls == []
+
+
+def test_restore_prepared_requires_approval_decision_and_registered_version():
+    gateway, adapter, _ = make_gateway(
+        PermissionEffect.ALLOW, side_effect=SideEffectClass.CONSEQUENTIAL,
+        restore_authorizer=RestoreAuthorizer(),
+    )
+    request = make_request()
+    allowed = gateway.prepare(request)
+    gateway.discard_prepared(allowed.prepared_call_ref)
+    with pytest.raises(PermissionDecisionInvalid):
+        gateway.restore_prepared(
+            request, allowed.permission_decision, recovery_record_id="recovery:1",
+        )
+    with pytest.raises(Exception):
+        gateway.restore_prepared(
+            make_request(tool_version="v2"), allowed.permission_decision,
+            recovery_record_id="recovery:1",
+        )
+    assert adapter.calls == []
