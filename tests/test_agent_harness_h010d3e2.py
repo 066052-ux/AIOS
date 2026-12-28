@@ -68,6 +68,26 @@ class Adapter:
         return AdapterResult(ToolOutcome.SUCCEEDED, normalized_output_ref="result:e2")
 
 
+def _transition_recovery_record_in_process(db_path, record_id, start_event, result_queue):
+    store = SQLitePreparedCallRecoveryStore(
+        db_path, protector=HMACSHA256RecordProtector(b"e" * 32),
+    )
+    try:
+        if not start_event.wait(timeout=10):
+            raise TimeoutError("cross-process start barrier timed out")
+        updated = store.transition(
+            record_id, expected_version=1,
+            new_state=PreparedCallState.ABORTED,
+            reason_code="cross_process_independent_abort",
+        )
+        result_queue.put(("ok", record_id, updated.state.value, updated.version))
+    except Exception as exc:
+        result_queue.put(("error", record_id, type(exc).__name__, str(exc)))
+        raise
+    finally:
+        store.close()
+
+
 def make_case(tmp_path):
     recovery = SQLitePreparedCallRecoveryStore(
         str(tmp_path / "recovery.db"),
@@ -804,6 +824,65 @@ def test_recovery_store_concurrent_cas_allows_only_one_transition(tmp_path):
     assert final.state is PreparedCallState.ABORTED
     assert final.version == record.version + 1
     assert len(recovery_a.list_events(record.record_id)) == 3
+
+
+def test_recovery_store_different_records_transition_across_processes(tmp_path):
+    case = make_case(tmp_path)
+    recovery = case[4]
+    original = recovery.get(case[7].recovery_record_id)
+    independent = replace(
+        original,
+        record_id="recovery:cross-process-independent",
+        state=PreparedCallState.PREPARED,
+        version=1,
+        reason_code="created",
+        approval_ref=None,
+    )
+    recovery.create(independent)
+    db_path = str(tmp_path / "recovery.db")
+    recovery.close()
+
+    context = multiprocessing.get_context("spawn")
+    start_event = context.Event()
+    result_queue = context.Queue()
+    record_ids = (original.record_id, independent.record_id)
+    processes = [
+        context.Process(
+            target=_transition_recovery_record_in_process,
+            args=(db_path, record_id, start_event, result_queue),
+        )
+        for record_id in record_ids
+    ]
+    for process in processes:
+        process.start()
+    start_event.set()
+
+    results = [result_queue.get(timeout=15) for _ in processes]
+    for process in processes:
+        process.join(timeout=15)
+        if process.is_alive():
+            process.terminate()
+            process.join(timeout=5)
+            pytest.fail("cross-process recovery transition worker did not exit")
+        assert process.exitcode == 0
+
+    assert sorted((item[0], item[1], item[2], item[3]) for item in results) == sorted(
+        ("ok", record_id, PreparedCallState.ABORTED.value, 2)
+        for record_id in record_ids
+    )
+
+    reopened = SQLitePreparedCallRecoveryStore(
+        db_path, protector=HMACSHA256RecordProtector(b"e" * 32),
+    )
+    try:
+        for record_id in record_ids:
+            assert reopened.get(record_id).state is PreparedCallState.ABORTED
+            assert reopened.get(record_id).version == 2
+            events = reopened.list_events(record_id)
+            assert len(events) == 2
+            assert events[-1]["reason_code"] == "cross_process_independent_abort"
+    finally:
+        reopened.close()
 
 
 def test_recovery_store_independent_records_transition_concurrently_without_cross_conflict(tmp_path):
