@@ -1,3 +1,11 @@
+from .ops import (
+    AcceptanceCase, AcceptanceReport, AcceptanceResult, AcceptanceStatus,
+    AuditFinding, AuditReviewer, AuditReviewReport, AuditSeverity, AuditVerdict,
+    HealthCheck, HealthStatus, InMemoryMetricRecorder, MetricEvent,
+    OperationalAcceptanceSuite, OperationalError, OperationalTelemetry,
+    ReadinessGate, ReadinessReport, ReadinessStatus, RetentionAssessment,
+    RetentionDisposition, RetentionPlanner, RetentionPolicy, RetentionRecord,
+)
 from .evaluator import (
     DeterministicEvaluator,
     EvaluationFinding,
@@ -56,6 +64,12 @@ from .state import (
 )
 
 __all__ = [
+    "AcceptanceCase", "AcceptanceReport", "AcceptanceResult", "AcceptanceStatus",
+    "AuditFinding", "AuditReviewer", "AuditReviewReport", "AuditSeverity", "AuditVerdict",
+    "HealthCheck", "HealthStatus", "InMemoryMetricRecorder", "MetricEvent",
+    "OperationalAcceptanceSuite", "OperationalError", "OperationalTelemetry",
+    "ReadinessGate", "ReadinessReport", "ReadinessStatus", "RetentionAssessment",
+    "RetentionDisposition", "RetentionPlanner", "RetentionPolicy", "RetentionRecord",
     "DeterministicEvaluator", "EvaluationFinding", "EvaluationInput",
     "EvaluationProfile", "EvaluationReport", "EvaluationVerdict",
     "FindingSeverity", "RecoveryAction", "RecoveryPlan", "RecoveryPlanner",
