@@ -309,3 +309,15 @@ def test_successful_adapter_result_is_never_marked_retryable():
     result = gateway.invoke(make_request())
     assert result.result.outcome is ToolOutcome.SUCCEEDED
     assert result.result.retryable is False
+
+def test_permission_decision_is_bound_to_exact_plan_version():
+    class MismatchedPlanPolicy:
+        def evaluate(self, request):
+            return replace(
+                decision_for(request, PermissionEffect.ALLOW),
+                plan_version=request.plan_version + 1,
+            )
+    gateway, adapter = make_gateway(policy=MismatchedPlanPolicy())
+    with pytest.raises(PermissionDecisionInvalid):
+        gateway.invoke(make_request(plan_version=2))
+    assert adapter.calls == []
