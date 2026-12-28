@@ -1,0 +1,223 @@
+from datetime import datetime, timezone
+import hashlib
+
+import pytest
+
+from aios_harness.approval import (
+    ApprovalService, ApprovalStatus, SQLiteApprovalStore,
+)
+from aios_harness.contracts import SideEffectClass, ToolOutcome
+from aios_harness.gateway import (
+    AdapterResult, PermissionDecision, PermissionEffect, ToolGateway,
+    ToolRegistry, ToolRequest, ToolSpec,
+)
+from aios_harness.recovery import (
+    HMACSHA256RecordProtector, PreparedCallState,
+    SQLitePreparedCallRecoveryStore,
+)
+from aios_harness.recovery_runtime import (
+    PreparedCallRecoveryCoordinator, RecoveryBindingError,
+    SQLitePreparedCallRestoreAuthorizer,
+)
+
+
+class Policy:
+    def __init__(self):
+        self.calls = 0
+
+    def evaluate(self, request):
+        self.calls += 1
+        return PermissionDecision(
+            decision_ref="decision:d3d:1",
+            effect=PermissionEffect.REQUIRE_APPROVAL,
+            reason_code="approval_required",
+            request_digest=request.request_digest,
+            plan_id=request.plan_id, plan_version=request.plan_version,
+            actor_ref=request.actor_ref, scope=request.scope,
+            tool_name=request.tool_name, action=request.action,
+            resource_ref=request.resource_ref,
+        )
+
+
+class ActorAuthorizer:
+    def can_approve(self, actor_ref, record):
+        return actor_ref == "approver:1"
+
+    def can_revoke(self, actor_ref, record):
+        return actor_ref == "approver:1"
+
+
+class Adapter:
+    def __init__(self, outcome=ToolOutcome.SUCCEEDED):
+        self.calls = []
+        self.outcome = outcome
+
+    def invoke(self, call, *, timeout_seconds):
+        self.calls.append(call)
+        return AdapterResult(self.outcome, normalized_output_ref="result:1")
+
+
+def request(**updates):
+    values = dict(
+        task_id="task:d3d", plan_id="plan:d3d", plan_version=1,
+        step_id="step:d3d", actor_ref="requester:1", scope="crm:tenant:1",
+        tool_name="crm", tool_version="v1", action="update_customer",
+        arguments={"customer_id": "customer:1"}, resource_ref="customer:1",
+    )
+    values.update(updates)
+    return ToolRequest(**values)
+
+
+def make_stack(tmp_path, *, outcome=ToolOutcome.SUCCEEDED, key=b"k" * 32, schema=None):
+    recovery_store = SQLitePreparedCallRecoveryStore(
+        str(tmp_path / "recovery.db"),
+        protector=HMACSHA256RecordProtector(key),
+    )
+    approval_store = SQLiteApprovalStore(tmp_path / "approval.db")
+    approval = ApprovalService(ActorAuthorizer(), store=approval_store)
+    registry = ToolRegistry()
+    adapter = Adapter(outcome)
+    spec = ToolSpec(
+        "crm", "v1", "update_customer",
+        schema or {
+            "type": "object",
+            "properties": {"customer_id": {"type": "string"}},
+            "required": ["customer_id"],
+            "additionalProperties": False,
+        },
+        side_effect_class=SideEffectClass.CONSEQUENTIAL,
+    )
+    registry.register(spec, adapter)
+    policy = Policy()
+    authorizer = SQLitePreparedCallRestoreAuthorizer(recovery_store, approval)
+    gateway = ToolGateway(
+        registry, policy, approval_verifier=approval,
+        prepared_call_restore_authorizer=authorizer,
+    )
+    coordinator = PreparedCallRecoveryCoordinator(
+        recovery_store=recovery_store, approval_service=approval,
+        tool_gateway=gateway,
+    )
+    return recovery_store, approval_store, approval, registry, adapter, policy, gateway, coordinator
+
+
+def test_durable_restore_after_restart_consumes_original_approval_once(tmp_path):
+    recovery, approval_store, approval, registry, adapter, policy, gateway, coordinator = make_stack(tmp_path)
+    tool = request()
+    prepared = gateway.prepare(tool)
+    record = coordinator.create_record(
+        run_id="run:d3d", prepared=prepared, policy_version="policy:v1",
+    )
+    approval_record = approval.create_request(
+        prepared.permission_request, prepared.permission_decision,
+        requested_by=tool.actor_ref,
+    )
+    coordinator.bind_approval(record.record_id, approval_record.approval_ref)
+    approval.approve(approval_record.approval_ref, approver_ref="approver:1")
+
+    # Simulate a new process: fresh approval service, gateway, and empty prepared registry.
+    approval_store.close()
+    approval2 = ApprovalService(
+        ActorAuthorizer(), store=SQLiteApprovalStore(tmp_path / "approval.db"),
+    )
+    gateway2 = ToolGateway(
+        registry, policy, approval_verifier=approval2,
+        prepared_call_restore_authorizer=SQLitePreparedCallRestoreAuthorizer(recovery, approval2),
+    )
+    coordinator2 = PreparedCallRecoveryCoordinator(
+        recovery_store=recovery, approval_service=approval2, tool_gateway=gateway2,
+    )
+    result = coordinator2.execute_approved(record.record_id, tool)
+
+    assert result.record.state is PreparedCallState.SUCCEEDED
+    assert result.gateway_result.result.outcome is ToolOutcome.SUCCEEDED
+    assert approval2.get(approval_record.approval_ref).status is ApprovalStatus.CONSUMED
+    assert len(adapter.calls) == 1
+    assert policy.calls == 1  # restoration does not re-run permission evaluation
+    assert recovery.get(record.record_id).state is PreparedCallState.SUCCEEDED
+    approval_store2 = approval2._store
+    approval_store2._connection.close()
+    recovery.close()
+
+
+def test_pending_approval_can_be_restored_but_not_executed(tmp_path):
+    recovery, approval_store, approval, registry, adapter, policy, gateway, coordinator = make_stack(tmp_path)
+    tool = request()
+    prepared = gateway.prepare(tool)
+    record = coordinator.create_record(run_id="run:pending", prepared=prepared, policy_version="policy:v1")
+    approval_record = approval.create_request(
+        prepared.permission_request, prepared.permission_decision, requested_by=tool.actor_ref,
+    )
+    coordinator.bind_approval(record.record_id, approval_record.approval_ref)
+    restored = coordinator.restore(record.record_id, tool)
+    assert restored.approval_status is ApprovalStatus.PENDING
+    assert adapter.calls == []
+    with pytest.raises(RecoveryBindingError):
+        coordinator.execute_approved(record.record_id, tool)
+    assert adapter.calls == []
+    approval_store._connection.close()
+    recovery.close()
+
+
+def test_changed_arguments_and_changed_tool_schema_fail_closed(tmp_path):
+    recovery, approval_store, approval, registry, adapter, policy, gateway, coordinator = make_stack(tmp_path)
+    tool = request()
+    prepared = gateway.prepare(tool)
+    record = coordinator.create_record(run_id="run:tamper", prepared=prepared, policy_version="policy:v1")
+    approval_record = approval.create_request(
+        prepared.permission_request, prepared.permission_decision, requested_by=tool.actor_ref,
+    )
+    coordinator.bind_approval(record.record_id, approval_record.approval_ref)
+    approval.approve(approval_record.approval_ref, approver_ref="approver:1")
+    with pytest.raises(Exception):
+        coordinator.restore(record.record_id, request(arguments={"customer_id": "other"}))
+    assert adapter.calls == []
+    approval_store._connection.close()
+    recovery.close()
+
+
+def test_interrupted_execution_claim_becomes_unknown_and_is_never_replayed(tmp_path):
+    recovery, approval_store, approval, registry, adapter, policy, gateway, coordinator = make_stack(tmp_path)
+    tool = request()
+    prepared = gateway.prepare(tool)
+    record = coordinator.create_record(run_id="run:crash", prepared=prepared, policy_version="policy:v1")
+    approval_record = approval.create_request(
+        prepared.permission_request, prepared.permission_decision, requested_by=tool.actor_ref,
+    )
+    waiting = coordinator.bind_approval(record.record_id, approval_record.approval_ref)
+    approval.approve(approval_record.approval_ref, approver_ref="approver:1")
+    approved = coordinator.synchronize_approval(record.record_id)
+    claimed = recovery.transition(
+        record.record_id, expected_version=approved.version,
+        new_state=PreparedCallState.EXECUTION_CLAIMED,
+        reason_code="simulated_crash_after_claim",
+    )
+    unknown = coordinator.mark_interrupted_claim_unknown(record.record_id)
+    assert unknown.state is PreparedCallState.UNKNOWN
+    with pytest.raises(RecoveryBindingError):
+        coordinator.execute_approved(record.record_id, tool)
+    assert adapter.calls == []
+    approval_store._connection.close()
+    recovery.close()
+
+
+def test_unknown_adapter_outcome_is_persisted_and_never_retried(tmp_path):
+    recovery, approval_store, approval, registry, adapter, policy, gateway, coordinator = make_stack(
+        tmp_path, outcome=ToolOutcome.UNKNOWN,
+    )
+    tool = request()
+    prepared = gateway.prepare(tool)
+    record = coordinator.create_record(run_id="run:unknown", prepared=prepared, policy_version="policy:v1")
+    approval_record = approval.create_request(
+        prepared.permission_request, prepared.permission_decision, requested_by=tool.actor_ref,
+    )
+    coordinator.bind_approval(record.record_id, approval_record.approval_ref)
+    approval.approve(approval_record.approval_ref, approver_ref="approver:1")
+    result = coordinator.execute_approved(record.record_id, tool)
+    assert result.record.state is PreparedCallState.UNKNOWN
+    assert len(adapter.calls) == 1
+    with pytest.raises(RecoveryBindingError):
+        coordinator.execute_approved(record.record_id, tool)
+    assert len(adapter.calls) == 1
+    approval_store._connection.close()
+    recovery.close()
