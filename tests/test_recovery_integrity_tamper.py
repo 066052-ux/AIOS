@@ -1300,12 +1300,13 @@ def test_recovery_v6_migration_signs_outside_write_transaction_and_rejects_stale
         def verify(self, canonical_payload, authenticator):
             return delegate.verify(canonical_payload, authenticator)
 
+    mutating_protector = MutatingProtector()
     with pytest.raises(RecoveryVersionConflict, match="source changed"):
         SQLitePreparedCallRecoveryStore(
-            str(db_path), protector=MutatingProtector(),
+            str(db_path), protector=mutating_protector,
         )
 
-    assert MutatingProtector.mutated is False or True
+    assert mutating_protector.mutated
     with sqlite3.connect(db_path) as raw:
         assert raw.execute("PRAGMA user_version").fetchone()[0] == 5
         assert raw.execute(
