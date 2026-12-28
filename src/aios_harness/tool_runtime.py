@@ -25,6 +25,8 @@ from .kernel import (
     CheckpointStore, ExecutionBudget, ExecutionCheckpoint, ExecutionUsage,
     InMemoryCheckpointStore,
 )
+from .recovery import PreparedCallState
+from .reconciliation import RestartRecoveryClass, RestartRecoveryReconciler
 from .state import (
     RunRecord, RunState, StepRecord, StepState, transition_run, transition_step,
 )
@@ -297,6 +299,146 @@ class ApprovalGatedToolRuntime:
                 return self._finish_uncertain(pending, running, type(exc).__name__)
 
         return self._finish_result(pending, running, result)
+
+    def resume_approved(
+        self, request: ToolRunRequest, *, recovery_record_id: str,
+        tool_spec_digest: str, policy_version: str,
+        authorize_restart: Any,
+    ) -> ToolRunResult:
+        """Continue one approved call after restart with fresh H003 capability.
+
+        The host must supply authenticated request identity, current ToolSpec and
+        policy fingerprints, and an independent current-policy authorization
+        callback. A claimed call is never replayed.
+        """
+        if self.recovery_coordinator is None:
+            raise ToolRuntimePolicyError("restart continuation requires the durable D3 recovery coordinator")
+        if not callable(authorize_restart):
+            raise ValueError("authorize_restart must be a trusted host callback")
+        task, plan, tool = request.task, request.plan, request.tool_request
+        if plan.task_id != task.task_id or task.task_class is not TaskClass.EXECUTION:
+            raise ToolRuntimeIdentityError("restart task and plan identity is invalid")
+        steps = tuple(step for step in plan.steps if step.step_id == request.step_id)
+        if len(plan.steps) != 1 or len(steps) != 1:
+            raise ToolRuntimePolicyError("restart continuation supports exactly one tool step")
+        step = steps[0]
+        if step.side_effect_class is SideEffectClass.NONE or step.required_capability != (tool.tool_name, tool.action):
+            raise ToolRuntimePolicyError("restart step capability or side-effect class is invalid")
+        if (tool.task_id, tool.plan_id, tool.plan_version, tool.step_id, tool.actor_ref, tool.scope) != (
+            task.task_id, plan.plan_id, plan.version, step.step_id, task.actor_ref, task.scope
+        ) or tool.approval_ref is not None:
+            raise ToolRuntimeIdentityError("restart ToolRequest does not match trusted task and plan identity")
+        if authorize_restart(request) is not True:
+            raise ToolRuntimePolicyError("current host policy denied restart continuation")
+
+        durable_before = self.recovery_coordinator.recovery_store.get(recovery_record_id)
+        if durable_before.run_id != request.run_id or durable_before.state not in {
+            PreparedCallState.AWAITING_APPROVAL, PreparedCallState.APPROVED,
+        }:
+            raise ToolRuntimePolicyError("recovery record is not an eligible unclaimed restart candidate")
+
+        reconciler = RestartRecoveryReconciler(
+            recovery_store=self.recovery_coordinator.recovery_store,
+            approval_service=self.approval_service,
+            checkpoint_store=self.checkpoint_store,
+        )
+        inspected = reconciler.reconcile(
+            recovery_record_id, tool, tool_spec_digest=tool_spec_digest,
+            policy_version=policy_version,
+        )
+        if inspected.classification is not RestartRecoveryClass.APPROVED_WAITING_EXECUTION:
+            raise ToolRuntimePolicyError(
+                f"restart call is not eligible: {inspected.classification.value}:{inspected.reason_code}"
+            )
+
+        restored = self.recovery_coordinator.restore(recovery_record_id, tool)
+        approval = self.approval_service.get(restored.record.approval_ref)
+        if restored.approval_status is not ApprovalStatus.APPROVED or approval.status is not ApprovalStatus.APPROVED:
+            self.tool_gateway.discard_prepared(restored.prepared.prepared_call_ref)
+            raise ToolRuntimePolicyError("H004 approval changed before restart execution")
+
+        try:
+            claimed = self.recovery_coordinator.recovery_store.transition(
+                recovery_record_id, expected_version=restored.record.version,
+                new_state=PreparedCallState.EXECUTION_CLAIMED,
+                reason_code="restart_execution_claimed_before_approval_consumption",
+            )
+        except Exception:
+            self.tool_gateway.discard_prepared(restored.prepared.prepared_call_ref)
+            raise
+
+        checkpoint = self.checkpoint_store.load(request.run_id)
+        if checkpoint is None or checkpoint.run.state not in {RunState.AWAITING_APPROVAL, RunState.READY}:
+            self.tool_gateway.discard_prepared(restored.prepared.prepared_call_ref)
+            self.recovery_coordinator.recovery_store.transition(
+                recovery_record_id, expected_version=claimed.version,
+                new_state=PreparedCallState.UNKNOWN,
+                reason_code="restart_checkpoint_unavailable_after_claim",
+            )
+            raise ToolRuntimePolicyError("checkpoint unavailable after durable claim; execution was not attempted")
+        checkpoint_steps = [item for item in checkpoint.steps if item.step_id == request.step_id]
+        if (len(checkpoint_steps) != 1 or checkpoint.run.task_id != task.task_id
+            or checkpoint.plan != plan or checkpoint.run.run_id != request.run_id):
+            self.tool_gateway.discard_prepared(restored.prepared.prepared_call_ref)
+            self.recovery_coordinator.recovery_store.transition(
+                recovery_record_id, expected_version=claimed.version,
+                new_state=PreparedCallState.UNKNOWN,
+                reason_code="restart_checkpoint_binding_changed_after_claim",
+            )
+            raise ToolRuntimeIdentityError("checkpoint binding changed after durable claim")
+
+        now = datetime.now(timezone.utc)
+        run = checkpoint.run
+        step_record = checkpoint_steps[0]
+        if run.state is RunState.AWAITING_APPROVAL:
+            run = transition_run(run, RunState.READY, actor="h010d3e3", reason="restart_approval_confirmed", expected_version=run.version, at=now)
+        if step_record.state is StepState.AWAITING_APPROVAL:
+            step_record = transition_step(step_record, StepState.READY, actor="h010d3e3", reason="restart_approval_confirmed", expected_version=step_record.version, at=now)
+        if run.state is RunState.READY:
+            run = transition_run(run, RunState.RUNNING, actor="h010d3e3", reason="restart_execution_claimed", expected_version=run.version, at=now)
+        if step_record.state is StepState.READY:
+            step_record = transition_step(step_record, StepState.RUNNING, actor="h010d3e3", reason="restart_execution_claimed", expected_version=step_record.version, at=now)
+        running = replace(
+            checkpoint, run=run,
+            steps=tuple(step_record if item.step_id == request.step_id else item for item in checkpoint.steps),
+            checkpoint_version=checkpoint.checkpoint_version + 1,
+        )
+        try:
+            self.checkpoint_store.save(running, expected_version=checkpoint.checkpoint_version)
+        except Exception:
+            self.tool_gateway.discard_prepared(restored.prepared.prepared_call_ref)
+            self.recovery_coordinator.recovery_store.transition(
+                recovery_record_id, expected_version=claimed.version,
+                new_state=PreparedCallState.UNKNOWN,
+                reason_code="restart_running_checkpoint_persist_failed_after_claim",
+            )
+            raise
+
+        pending = _PendingTool(request, restored.prepared, approval, recovery_record_id)
+        try:
+            gateway_result = self.tool_gateway.invoke_prepared(
+                restored.prepared.prepared_call_ref, approval_ref=approval.approval_ref,
+            )
+        except Exception as exc:
+            self.tool_gateway.discard_prepared(restored.prepared.prepared_call_ref)
+            self.recovery_coordinator.recovery_store.transition(
+                recovery_record_id, expected_version=claimed.version,
+                new_state=PreparedCallState.UNKNOWN,
+                reason_code=f"restart_execution_uncertain_{type(exc).__name__}",
+            )
+            return self._finish_uncertain(pending, running, type(exc).__name__)
+
+        outcome = gateway_result.result.outcome
+        durable_state = (
+            PreparedCallState.SUCCEEDED if outcome is ToolOutcome.SUCCEEDED else
+            PreparedCallState.FAILED if outcome in {ToolOutcome.FAILED, ToolOutcome.REJECTED} else
+            PreparedCallState.UNKNOWN
+        )
+        self.recovery_coordinator.recovery_store.transition(
+            recovery_record_id, expected_version=claimed.version,
+            new_state=durable_state, reason_code=f"restart_adapter_{outcome.value}",
+        )
+        return self._finish_result(pending, running, gateway_result)
 
     def reject(self, run_id: str, approval_ref: str, *, approver_ref: str) -> ToolRunResult:
         with self._lock:

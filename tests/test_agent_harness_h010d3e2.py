@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from dataclasses import replace
 
 import pytest
@@ -703,3 +704,101 @@ def test_missing_checkpoint_fails_closed_without_recovery_or_tool_execution(tmp_
     assert adapter.calls == []
     assert policy.calls == 1
 
+
+
+
+def test_e3_approved_restart_restores_fresh_handle_and_executes_once(tmp_path):
+    case = make_case(tmp_path)
+    runtime, approval, adapter, policy, recovery, checkpoints, request, pending, record, _ = case
+    approval.approve(pending.approval_ref, approver_ref="approver:1")
+
+    result = runtime.resume_approved(
+        request, recovery_record_id=pending.recovery_record_id,
+        tool_spec_digest=record.tool_spec_digest, policy_version="policy:e2:v1",
+        authorize_restart=lambda submitted: submitted is request,
+    )
+
+    assert result.completed is True
+    assert result.gateway_result.result.outcome is ToolOutcome.SUCCEEDED
+    assert recovery.get(pending.recovery_record_id).state is PreparedCallState.SUCCEEDED
+    assert approval.get(pending.approval_ref).status is ApprovalStatus.CONSUMED
+    assert len(adapter.calls) == 1
+    assert policy.calls == 1
+    assert checkpoints.load(request.run_id).run.state is RunState.SUCCEEDED
+    assert checkpoints.load(request.run_id).steps[0].state is StepState.SUCCEEDED
+
+    with pytest.raises(Exception):
+        runtime.resume_approved(
+            request, recovery_record_id=pending.recovery_record_id,
+            tool_spec_digest=record.tool_spec_digest, policy_version="policy:e2:v1",
+            authorize_restart=lambda submitted: True,
+        )
+    assert len(adapter.calls) == 1
+
+
+def test_e3_current_host_policy_denial_does_not_claim_or_execute(tmp_path):
+    case = make_case(tmp_path)
+    runtime, approval, adapter, policy, recovery, _, request, pending, record, _ = case
+    approval.approve(pending.approval_ref, approver_ref="approver:1")
+
+    with pytest.raises(Exception):
+        runtime.resume_approved(
+            request, recovery_record_id=pending.recovery_record_id,
+            tool_spec_digest=record.tool_spec_digest, policy_version="policy:e2:v1",
+            authorize_restart=lambda submitted: False,
+        )
+
+    assert recovery.get(pending.recovery_record_id).state is PreparedCallState.AWAITING_APPROVAL
+    assert approval.get(pending.approval_ref).status is ApprovalStatus.APPROVED
+    assert adapter.calls == []
+    assert policy.calls == 1
+
+
+def test_e3_pending_approval_never_restores_or_executes(tmp_path):
+    case = make_case(tmp_path)
+    runtime, approval, adapter, policy, recovery, _, request, pending, record, _ = case
+
+    with pytest.raises(Exception):
+        runtime.resume_approved(
+            request, recovery_record_id=pending.recovery_record_id,
+            tool_spec_digest=record.tool_spec_digest, policy_version="policy:e2:v1",
+            authorize_restart=lambda submitted: True,
+        )
+
+    assert recovery.get(pending.recovery_record_id).state is PreparedCallState.AWAITING_APPROVAL
+    assert approval.get(pending.approval_ref).status is ApprovalStatus.PENDING
+    assert adapter.calls == []
+    assert policy.calls == 1
+
+
+
+def test_e3_two_restart_workers_race_and_only_one_invokes_adapter(tmp_path):
+    case = make_case(tmp_path)
+    runtime, approval, adapter, policy, recovery, checkpoints, request, pending, record, _ = case
+    approval.approve(pending.approval_ref, approver_ref="approver:1")
+    gate = Barrier(2)
+
+    def authorize(_submitted):
+        gate.wait(timeout=5)
+        return True
+
+    def resume():
+        try:
+            return runtime.resume_approved(
+                request, recovery_record_id=pending.recovery_record_id,
+                tool_spec_digest=record.tool_spec_digest, policy_version="policy:e2:v1",
+                authorize_restart=authorize,
+            )
+        except Exception as exc:
+            return exc
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda _: resume(), range(2)))
+
+    successful = [item for item in results if not isinstance(item, Exception)]
+    assert len(successful) == 1
+    assert successful[0].completed is True
+    assert len(adapter.calls) == 1
+    assert recovery.get(pending.recovery_record_id).state is PreparedCallState.SUCCEEDED
+    assert approval.get(pending.approval_ref).status is ApprovalStatus.CONSUMED
+    assert policy.calls == 1
