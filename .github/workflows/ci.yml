@@ -177,6 +177,7 @@ on:
       - feat/aios-agent-harness-h010d3e2-restart-reconciliation-design
       - feat/aios-agent-harness-h010d3e2-restart-reconciliation
       - feat/aios-agent-harness-h010d3e3-approved-restart-execution-design
+      - feat/aios-agent-harness-h010d3e3-approved-restart-execution
 
 jobs:
   test:
