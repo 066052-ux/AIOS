@@ -643,3 +643,42 @@ def test_migration_plan_rejects_non_contiguous_steps():
             migration_id=plan.migration_id,
             steps=plan.steps[1:],
         )
+
+
+
+def test_migration_plan_rejects_signed_semantics_that_differ_from_canonical_contract():
+    connection = _snapshot_connection()
+    snapshot = capture_recovery_migration_snapshot(connection, database_id="db:plan:semantics")
+    plan = build_recovery_migration_plan(snapshot, target_schema_version=7)
+    first = replace(
+        plan.steps[0],
+        step_id="arbitrary-migration-operation",
+    )
+    with pytest.raises(ValueError, match="canonical transition contract"):
+        RecoveryMigrationPlan(
+            database_id=plan.database_id,
+            snapshot_digest=plan.snapshot_digest,
+            source_schema_version=plan.source_schema_version,
+            target_schema_version=plan.target_schema_version,
+            migration_id=plan.migration_id,
+            steps=(first, *plan.steps[1:]),
+        )
+
+
+def test_complete_migration_bundle_authenticates_canonical_plan_payload():
+    connection = _snapshot_connection()
+    snapshot = capture_recovery_migration_snapshot(connection, database_id="db:plan:signed")
+    signer = _HMACSignerAdapter(HMACSHA256RecordProtector(
+        b"migration-key-material-32-bytes!!", key_id="kms:migration:v1",
+    ))
+    bundle = prepare_complete_recovery_migration_bundle_from_snapshot(
+        snapshot, target_schema_version=7, key_id=signer.key_id, signer=signer,
+    )
+    plan_artifact = next(
+        item for item in bundle.artifacts
+        if item.purpose == "snapshot:migration:plan"
+    )
+    assert b"schema-v7-monotonic-event-id-allocator" in plan_artifact.canonical_payload
+    verify_complete_recovery_migration_bundle_for_snapshot(
+        bundle, snapshot, signer.protector,
+    )
