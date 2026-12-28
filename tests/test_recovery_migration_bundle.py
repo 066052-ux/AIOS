@@ -679,7 +679,10 @@ def test_complete_migration_bundle_authenticates_canonical_plan_payload():
         item for item in bundle.artifacts
         if item.purpose == "snapshot:migration:plan"
     )
-    assert b"schema-v7-monotonic-event-id-allocator" in plan_artifact.canonical_payload
+    envelope = json.loads(
+        plan_artifact.canonical_payload[len(b"AIOS-H010-D3-MIGRATION-ARTIFACT-v1\\\\0"):]
+    )
+    assert b"schema-v7-monotonic-event-id-allocator" in bytes.fromhex(envelope["payload_hex"])
     verify_complete_recovery_migration_bundle_for_snapshot(
         bundle, snapshot, signer.protector,
     )
