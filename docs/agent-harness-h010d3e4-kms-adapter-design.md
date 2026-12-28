@@ -291,3 +291,11 @@ Regression coverage verifies source-map mutation isolation, exact-key lookup aft
 The store's existing `StaticPreparedCallRecordKeyResolver` now also copies the supplied verifier mapping and exposes the copy through a read-only mapping proxy. This closes the same registry-mutation window on the legacy `key_resolver` path used by the current SQLite store. Caller mutation after construction cannot replace a verifier or add a historical key; exact-key lookup continues to fail closed. A regression test covers both detached-copy behavior and rejected direct mutation.
 
 This is a registry integrity hardening only. It does not make the current resolver remote-safe: the store still calls `resolve()` from verification paths that may execute while a SQLite transaction is open. Full Gate 1 remains blocked on moving all signing and verification preparation out of transaction control paths and using a strictly local verifier during commit.
+
+### 18.4 Complete bundle preparation primitive
+
+`prepare_authentication_bundle()` now accepts an explicit signer, key identity, record/CAS identity, reserved event ID, and an ordered tuple of purpose-bound canonical payloads. It signs the complete set before returning an immutable `PreparedAuthenticationBundle`; duplicate purposes, malformed payloads, and empty signer outputs are rejected. If any signer call fails, no partial bundle is returned to the caller.
+
+Regression tests cover all-artifact signing and snapshot binding, signer failure partway through preparation, duplicate/invalid payload sets, and empty signer output.
+
+This is still a preparation primitive, not SQLite store integration. The caller must invoke it outside a SQLite transaction/write lock. `SQLitePreparedCallRecoveryStore.create()` does not yet build or consume this bundle, and no claim is made that the transaction boundary has been refactored.
