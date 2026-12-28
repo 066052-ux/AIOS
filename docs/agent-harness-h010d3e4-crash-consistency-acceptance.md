@@ -194,3 +194,16 @@ The D3 claim-write failure, valid loser-cleanup scheduling, and H003 restore-aut
 - This tests a deterministic revoke-at-boundary interleaving. It does not prove every possible concurrent expiry/revocation schedule or cross-process race.
 
 The documentation-only workflow run for `0ca1910` also completed successfully in CI #1516. It is separate from the code-head evidence above.
+
+
+## Approved H004 expiry during restart reconciliation (2026-12-28)
+
+- Added `ApprovalService.expire_if_due`: a version-checked H004 transition persists APPROVED → EXPIRED when `at >= expires_at`. If a concurrent revoke/consume wins the version race, the method returns the latest durable record rather than overwriting it.
+- E2 reconciliation now checks approved-record expiry before classifying restart eligibility. An expired approval moves D3 APPROVED → EXPIRED and repairs H002 to EXPIRED/CANCELLED without touching H003 or invoking the adapter.
+- Added `test_e2_approved_h004_expiry_is_persisted_before_restart_execution`, which pins the clock at the expiry boundary and verifies H004, D3 and H002 terminal states plus zero adapter calls.
+- Code head: `fc91dd09f96890db7efe48f0732ebdc634036134`.
+- Pull-request CI run: [#1520](https://github.com/066052-ux/AIOS/actions/runs/52286330023).
+- Result: **success** (the exact-head PR workflow pytest step completed successfully).
+- Supporting source-change CI: [#1519](https://github.com/066052-ux/AIOS/actions/runs/52286303732), head `9226f48`, also completed successfully; exact combined code-and-test head evidence is #1520 above.
+
+This closes the tested expiry-at-reconciliation boundary. Expiry occurring strictly after E2 inspection but during H003 restore remains a separate interleaving to test; the adapter's H004 consume check remains the final authorization gate and must continue to fail closed.
