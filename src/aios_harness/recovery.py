@@ -110,6 +110,9 @@ class PreparedCallRecoveryRecord:
     argument_digest: str
     side_effect_class: str
     decision_ref: str
+    decision_effect: str
+    decision_reason_code: str
+    decision_request_digest: str
     approval_ref: str | None
     policy_version: str
     state: PreparedCallState
@@ -124,8 +127,8 @@ class PreparedCallRecoveryRecord:
         for name in (
             "record_id", "run_id", "task_id", "plan_id", "step_id", "actor_ref",
             "scope", "tool_name", "tool_version", "action", "resource_ref",
-            "argument_digest", "side_effect_class", "decision_ref", "policy_version",
-            "reason_code",
+            "argument_digest", "side_effect_class", "decision_ref", "decision_effect",
+            "decision_reason_code", "decision_request_digest", "policy_version", "reason_code",
         ):
             _required(getattr(self, name), name)
         for name in ("approval_ref", "adapter_idempotency_ref"):
@@ -140,8 +143,26 @@ class PreparedCallRecoveryRecord:
             raise ValueError("unsupported recovery record schema_version")
         if not isinstance(self.state, PreparedCallState):
             raise ValueError("state must be a PreparedCallState")
-        if self.side_effect_class not in {"none", "reversible", "consequential"}:
-            raise ValueError("side_effect_class is not a supported SideEffectClass value")
+        if self.side_effect_class not in {"reversible", "consequential"}:
+            raise ValueError("prepared-call recovery requires a side-effecting SideEffectClass")
+        if self.decision_effect != "require_approval":
+            raise ValueError("prepared-call recovery requires a REQUIRE_APPROVAL decision")
+        if len(self.decision_request_digest) != 64 or any(c not in "0123456789abcdef" for c in self.decision_request_digest):
+            raise ValueError("decision_request_digest must be a lowercase SHA-256 hex digest")
+        binding = {
+            "task_id": self.task_id, "plan_id": self.plan_id,
+            "plan_version": self.plan_version, "step_id": self.step_id,
+            "actor_ref": self.actor_ref, "scope": self.scope,
+            "tool_name": self.tool_name, "tool_version": self.tool_version,
+            "action": self.action, "resource_ref": self.resource_ref,
+            "side_effect_class": self.side_effect_class,
+            "arguments_digest": self.argument_digest,
+        }
+        expected_digest = hashlib.sha256(json.dumps(
+            binding, sort_keys=True, separators=(",", ":")
+        ).encode("utf-8")).hexdigest()
+        if self.decision_request_digest != expected_digest:
+            raise ValueError("decision_request_digest does not match the persisted request binding")
         for name in ("created_at", "updated_at"):
             _aware_iso(getattr(self, name), name)
         if datetime.fromisoformat(self.updated_at) < datetime.fromisoformat(self.created_at):
