@@ -164,6 +164,8 @@ from .reconciliation import (
 
 from .migration import (
     PreparedRecoveryMigrationArtifact,
+    RecoveryMigrationSnapshotConflict,
+    assert_recovery_migration_snapshot_unchanged,
     PreparedRecoveryMigrationBundle,
     RecoveryMigrationSnapshot,
     capture_recovery_migration_snapshot,
@@ -174,6 +176,8 @@ from .migration import (
 
 __all__ += [
     "PreparedRecoveryMigrationArtifact",
+    "RecoveryMigrationSnapshotConflict",
+    "assert_recovery_migration_snapshot_unchanged",
     "PreparedRecoveryMigrationBundle",
     "RecoveryMigrationSnapshot",
     "capture_recovery_migration_snapshot",
