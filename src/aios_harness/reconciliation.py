@@ -128,10 +128,10 @@ class RestartRecoveryReconciler:
             approval = None
 
         if record.state is PreparedCallState.EXECUTION_CLAIMED:
-            if approval is None or not self._approval_binding_matches(record, approval):
+            if approval is not None and not self._approval_binding_matches(record, approval):
                 return self._result(
-                    record, None if approval is None else approval.status, checkpoint,
-                    RestartRecoveryClass.CONFLICT, "claimed_approval_missing_or_mismatched", False,
+                    record, approval.status, checkpoint,
+                    RestartRecoveryClass.CONFLICT, "claimed_approval_binding_mismatch", False,
                 )
             updated = self.recovery_store.transition(
                 record.record_id, expected_version=record.version,
