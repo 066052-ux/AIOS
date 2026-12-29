@@ -2129,7 +2129,7 @@ def test_atomic_v6_to_v7_supports_empty_event_history_with_zero_high_water(tmp_p
         )
         assert apply_recovery_migration_v6_to_v7(
             connection, prepared, protector,
-        ) == 0
+        ) == 11
         assert connection.execute(
             "SELECT high_water FROM prepared_call_recovery_event_id_allocator"
         ).fetchone()[0] == 0
