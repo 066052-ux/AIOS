@@ -148,3 +148,97 @@ def test_v6_to_v7_migration_preserves_deleted_event_id_reservations():
     assert cursor.lastrowid == 14
     connection.commit()
     connection.close()
+
+
+def test_v6_to_v7_migration_rejects_duplicate_autoincrement_sequence_rows_without_mutation():
+    connection = _v6_database_with_sparse_event_ids()
+    connection.execute(
+        "INSERT INTO sqlite_sequence(name, seq) VALUES (?, ?)",
+        ("prepared_call_recovery_events", 14),
+    )
+    connection.commit()
+
+    before_records = connection.execute(
+        "SELECT record_id, payload FROM prepared_call_recovery ORDER BY record_id"
+    ).fetchall()
+    before_events = connection.execute(
+        "SELECT event_id, record_id, payload FROM prepared_call_recovery_events ORDER BY event_id"
+    ).fetchall()
+    before_sequence = connection.execute(
+        "SELECT name, seq FROM sqlite_sequence WHERE name = 'prepared_call_recovery_events' ORDER BY rowid"
+    ).fetchall()
+
+    protector = HMACSHA256RecordProtector(
+        b"migration-key-material-32-bytes!!", key_id="kms:migration:v1",
+    )
+    signer = _HMACSignerAdapter(protector)
+    inventory = ((protector.key_id, protector),)
+
+    import pytest
+
+    with pytest.raises(ValueError, match="AUTOINCREMENT sequence inventory is malformed"):
+        migrate_recovery_database(
+            connection,
+            database_id="db:v6-duplicate-event-sequence",
+            signing_key_id=protector.key_id,
+            signer=signer,
+            verifiers=inventory,
+            legacy_record_key_id=protector.key_id,
+            legacy_record_verifiers=inventory,
+        )
+
+    assert connection.execute("PRAGMA user_version").fetchone() == (6,)
+    assert connection.execute(
+        "SELECT record_id, payload FROM prepared_call_recovery ORDER BY record_id"
+    ).fetchall() == before_records
+    assert connection.execute(
+        "SELECT event_id, record_id, payload FROM prepared_call_recovery_events ORDER BY event_id"
+    ).fetchall() == before_events
+    assert connection.execute(
+        "SELECT name, seq FROM sqlite_sequence WHERE name = 'prepared_call_recovery_events' ORDER BY rowid"
+    ).fetchall() == before_sequence
+    assert not connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'prepared_call_recovery_event_id_allocator'"
+    ).fetchone()
+    assert not connection.in_transaction
+    connection.close()
+
+
+def test_v6_to_v7_migration_rejects_negative_autoincrement_sequence_without_mutation():
+    connection = _v6_database_with_sparse_event_ids()
+    connection.execute(
+        "UPDATE sqlite_sequence SET seq = -1 WHERE name = 'prepared_call_recovery_events'"
+    )
+    connection.commit()
+
+    protector = HMACSHA256RecordProtector(
+        b"migration-key-material-32-bytes!!", key_id="kms:migration:v1",
+    )
+    signer = _HMACSignerAdapter(protector)
+    inventory = ((protector.key_id, protector),)
+
+    import pytest
+
+    with pytest.raises(ValueError, match="AUTOINCREMENT sequence is malformed"):
+        migrate_recovery_database(
+            connection,
+            database_id="db:v6-negative-event-sequence",
+            signing_key_id=protector.key_id,
+            signer=signer,
+            verifiers=inventory,
+            legacy_record_key_id=protector.key_id,
+            legacy_record_verifiers=inventory,
+        )
+
+    assert connection.execute("PRAGMA user_version").fetchone() == (6,)
+    assert connection.execute(
+        "SELECT event_id FROM prepared_call_recovery_events ORDER BY event_id"
+    ).fetchall() == [(3,), (7,), (13,)]
+    assert connection.execute(
+        "SELECT seq FROM sqlite_sequence WHERE name = 'prepared_call_recovery_events'"
+    ).fetchall() == [(-1,)]
+    assert not connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'prepared_call_recovery_event_id_allocator'"
+    ).fetchone()
+    assert not connection.in_transaction
+    connection.close()
