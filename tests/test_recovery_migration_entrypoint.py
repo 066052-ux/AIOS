@@ -190,8 +190,8 @@ def test_explicit_migration_entrypoint_migrates_real_empty_historical_schemas_to
     connection.close()
 
 
-@pytest.mark.parametrize("source_version", [1, 2])
-def test_explicit_v1_v2_to_v7_migration_preserves_real_record_and_legacy_event_authenticity(source_version):
+@pytest.mark.parametrize("source_version", [1, 2, 3, 4, 5])
+def test_explicit_v1_v5_to_v7_migration_preserves_real_record_and_legacy_event_authenticity(source_version):
     import hashlib
     import json
     from datetime import datetime, timezone
@@ -202,6 +202,9 @@ def test_explicit_v1_v2_to_v7_migration_preserves_real_record_and_legacy_event_a
         PreparedCallState,
         _canonical,
         _legacy_anchor_payload,
+        _legacy_prefix_digest,
+        _canonical_event_chain_head,
+        _EVENT_CHAIN_HEAD_AUTH_DOMAIN,
     )
 
     class HMACSigner:
@@ -265,7 +268,9 @@ def test_explicit_v1_v2_to_v7_migration_preserves_real_record_and_legacy_event_a
     raw_payload = _canonical(record)
     connection = _historical_empty_recovery_database(source_version)
     connection.execute(
-        "INSERT INTO prepared_call_recovery VALUES (?, ?, ?, ?, ?, ?)",
+        "INSERT INTO prepared_call_recovery "
+        "(record_id, record_version, state, payload_json, authenticator, updated_at) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
         (
             record.record_id, record.version, record.state.value,
             raw_payload.decode("utf-8"),
@@ -284,6 +289,62 @@ def test_explicit_v1_v2_to_v7_migration_preserves_real_record_and_legacy_event_a
         (record.record_id, event_payload, record.updated_at),
     )
     connection.commit()
+
+    if source_version >= 3:
+        event_row = connection.execute(
+            "SELECT event_id, record_id, record_version, event_type, payload_json, created_at "
+            "FROM prepared_call_recovery_events WHERE record_id = ?",
+            (record.record_id,),
+        ).fetchone()
+        event_dict = dict(zip(
+            ("event_id", "record_id", "record_version", "event_type", "payload_json", "created_at"),
+            event_row,
+        ))
+        prefix_digest = _legacy_prefix_digest([event_dict])
+        anchored_at = record.updated_at
+        anchor_payload = _legacy_anchor_payload(
+            record_id=record.record_id,
+            prefix_last_event_id=event_row[0],
+            prefix_record_version=event_row[2],
+            prefix_digest=prefix_digest,
+            key_id=protector.key_id,
+            anchored_at=anchored_at,
+        )
+        connection.execute(
+            "INSERT INTO prepared_call_recovery_legacy_anchors "
+            "(record_id, prefix_last_event_id, prefix_record_version, prefix_digest, "
+            "key_id, protocol_version, anchored_at, authenticator) "
+            "VALUES (?, ?, ?, ?, ?, 1, ?, ?)",
+            (
+                record.record_id, event_row[0], event_row[2], prefix_digest,
+                protector.key_id, anchored_at, protector.protect(anchor_payload),
+            ),
+        )
+        if source_version >= 4:
+            canonical_head = _canonical_event_chain_head(
+                record_id=record.record_id,
+                last_event_id=event_row[0],
+                last_record_version=event_row[2],
+                chain_digest=prefix_digest,
+                key_id=protector.key_id,
+            )
+            connection.execute(
+                "INSERT INTO prepared_call_recovery_event_chain_heads "
+                "(record_id, last_event_id, last_record_version, chain_digest, "
+                "key_id, protocol_version, authenticator) "
+                "VALUES (?, ?, ?, ?, ?, 1, ?)",
+                (
+                    record.record_id, event_row[0], event_row[2],
+                    prefix_digest, protector.key_id,
+                    protector.protect(_EVENT_CHAIN_HEAD_AUTH_DOMAIN + canonical_head),
+                ),
+            )
+        if source_version >= 5:
+            connection.execute(
+                "UPDATE prepared_call_recovery SET key_id = ? WHERE record_id = ?",
+                (protector.key_id, record.record_id),
+            )
+        connection.commit()
 
     before_record = connection.execute(
         "SELECT record_id, record_version, state, payload_json, authenticator, updated_at "
