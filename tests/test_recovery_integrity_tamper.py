@@ -2167,8 +2167,8 @@ def test_atomic_v6_to_v7_verification_failure_rolls_back_without_schema_change(t
         connection.close()
 
 
-def test_atomic_v6_to_v7_rejects_event_autoincrement_sequence_truncation(tmp_path):
-    db_path = tmp_path / "atomic-v6-v7-sequence-tamper.db"
+def test_atomic_v6_to_v7_preserves_deleted_event_autoincrement_high_water(tmp_path):
+    db_path = tmp_path / "atomic-v6-v7-deleted-event-high-water.db"
     connection = _schema_v6_migration_fixture(db_path)
     connection.execute(
         "DELETE FROM prepared_call_recovery_events WHERE event_id = 11"
@@ -2177,15 +2177,15 @@ def test_atomic_v6_to_v7_rejects_event_autoincrement_sequence_truncation(tmp_pat
     protector = HMACSHA256RecordProtector(_KEY)
     try:
         prepared = _prepare_v6_to_v7_fixture(
-            connection, protector, "recovery-db:atomic-v6-v7-sequence-tamper",
+            connection, protector, "recovery-db:atomic-v6-v7-deleted-event-high-water",
         )
-        with pytest.raises(ValueError, match="AUTOINCREMENT sequence does not match"):
-            apply_recovery_migration_v6_to_v7(connection, prepared, protector)
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 6
+        assert apply_recovery_migration_v6_to_v7(
+            connection, prepared, protector,
+        ) == 0
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 7
         assert connection.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' "
-            "AND name='prepared_call_recovery_event_id_allocator'"
-        ).fetchone() is None
+            "SELECT high_water FROM prepared_call_recovery_event_id_allocator"
+        ).fetchone()[0] == 11
     finally:
         connection.close()
 
