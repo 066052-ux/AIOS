@@ -188,3 +188,182 @@ def test_explicit_migration_entrypoint_migrates_real_empty_historical_schemas_to
         "SELECT singleton, high_water FROM prepared_call_recovery_event_id_allocator"
     ).fetchall() == [(1, 0)]
     connection.close()
+
+
+def test_explicit_v1_to_v7_migration_preserves_real_record_and_legacy_event_authenticity():
+    import hashlib
+    import json
+    from datetime import datetime, timezone
+
+    from aios_harness.recovery import (
+        HMACSHA256RecordProtector,
+        PreparedCallRecoveryRecord,
+        PreparedCallState,
+        _canonical,
+        _legacy_anchor_payload,
+    )
+
+    class HMACSigner:
+        def __init__(self, protector):
+            self.protector = protector
+            self.key_id = protector.key_id
+
+        def sign(self, key_id: str, canonical_payload: bytes) -> bytes:
+            assert key_id == self.key_id
+            return self.protector.protect(canonical_payload)
+
+    now = datetime.now(timezone.utc).isoformat()
+    binding = {
+        "task_id": "task:migration-data",
+        "plan_id": "plan:migration-data",
+        "plan_version": 1,
+        "step_id": "step:migration-data",
+        "actor_ref": "actor:migration-data",
+        "scope": "tenant:migration-data",
+        "tool_name": "crm",
+        "tool_version": "v1",
+        "action": "update_customer",
+        "resource_ref": "customer:migration-data",
+        "side_effect_class": "consequential",
+        "arguments_digest": hashlib.sha256(b"migration-arguments").hexdigest(),
+    }
+    request_digest = hashlib.sha256(
+        json.dumps(binding, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    record = PreparedCallRecoveryRecord(
+        record_id="recovery:migration-data",
+        run_id="run:migration-data",
+        task_id=binding["task_id"],
+        plan_id=binding["plan_id"],
+        plan_version=1,
+        step_id=binding["step_id"],
+        actor_ref=binding["actor_ref"],
+        scope=binding["scope"],
+        tool_name=binding["tool_name"],
+        tool_version=binding["tool_version"],
+        action=binding["action"],
+        resource_ref=binding["resource_ref"],
+        tool_spec_digest=hashlib.sha256(b"migration-tool-spec").hexdigest(),
+        argument_digest=binding["arguments_digest"],
+        idempotency_key_digest=None,
+        side_effect_class=binding["side_effect_class"],
+        decision_ref="decision:migration-data",
+        decision_effect="require_approval",
+        decision_reason_code="approval_required",
+        decision_request_digest=request_digest,
+        approval_ref=None,
+        policy_version="policy:migration-data:v1",
+        state=PreparedCallState.PREPARED,
+        version=1,
+        created_at=now,
+        updated_at=now,
+    )
+    protector = HMACSHA256RecordProtector(
+        b"migration-data-key-material-32bytes", key_id="legacy:migration-data:v1",
+    )
+    raw_payload = _canonical(record)
+    connection = sqlite3.connect(":memory:")
+    connection.executescript("""
+        CREATE TABLE prepared_call_recovery (
+            record_id TEXT PRIMARY KEY,
+            record_version INTEGER NOT NULL CHECK(record_version > 0),
+            state TEXT NOT NULL,
+            payload_json TEXT NOT NULL,
+            authenticator BLOB NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE TABLE prepared_call_recovery_events (
+            event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            record_id TEXT NOT NULL,
+            record_version INTEGER NOT NULL,
+            event_type TEXT NOT NULL,
+            payload_json TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            UNIQUE(record_id, record_version),
+            FOREIGN KEY(record_id) REFERENCES prepared_call_recovery(record_id) ON DELETE RESTRICT
+        );
+        CREATE INDEX idx_prepared_call_recovery_events
+            ON prepared_call_recovery_events(record_id, event_id);
+        PRAGMA user_version = 1;
+    """)
+    connection.execute(
+        "INSERT INTO prepared_call_recovery VALUES (?, ?, ?, ?, ?, ?)",
+        (
+            record.record_id, record.version, record.state.value,
+            raw_payload.decode("utf-8"),
+            protector.protect(raw_payload),
+            record.updated_at,
+        ),
+    )
+    event_payload = json.dumps(
+        {"state": record.state.value, "reason_code": record.reason_code},
+        sort_keys=True, separators=(",", ":"),
+    )
+    connection.execute(
+        "INSERT INTO prepared_call_recovery_events "
+        "(event_id, record_id, record_version, event_type, payload_json, created_at) "
+        "VALUES (41, ?, 1, 'record.created', ?, ?)",
+        (record.record_id, event_payload, record.updated_at),
+    )
+    connection.commit()
+
+    before_record = connection.execute(
+        "SELECT record_id, record_version, state, payload_json, authenticator, updated_at "
+        "FROM prepared_call_recovery"
+    ).fetchall()
+    before_events = connection.execute(
+        "SELECT event_id, record_id, record_version, event_type, payload_json, created_at "
+        "FROM prepared_call_recovery_events"
+    ).fetchall()
+    inventory = ((protector.key_id, protector),)
+
+    result = migration.migrate_recovery_database(
+        connection,
+        database_id="recovery-db:non-empty-v1",
+        signing_key_id=protector.key_id,
+        signer=HMACSigner(protector),
+        verifiers=inventory,
+        legacy_record_key_id=protector.key_id,
+        legacy_record_verifiers=inventory,
+    )
+
+    assert result == 7
+    assert connection.execute("PRAGMA user_version").fetchone()[0] == 7
+    assert connection.execute(
+        "SELECT record_id, record_version, state, payload_json, authenticator, updated_at "
+        "FROM prepared_call_recovery"
+    ).fetchall() == before_record
+    assert connection.execute(
+        "SELECT event_id, record_id, record_version, event_type, payload_json, created_at "
+        "FROM prepared_call_recovery_events"
+    ).fetchall() == before_events
+
+    event = connection.execute(
+        "SELECT integrity_status, protocol_version, key_id, previous_digest, "
+        "event_digest, authenticator FROM prepared_call_recovery_events "
+        "WHERE record_id = ?", (record.record_id,),
+    ).fetchone()
+    assert event == ("legacy_unverified", None, None, None, None, None)
+
+    anchor = connection.execute(
+        "SELECT record_id, prefix_last_event_id, prefix_record_version, prefix_digest, "
+        "key_id, protocol_version, anchored_at, authenticator "
+        "FROM prepared_call_recovery_legacy_anchors WHERE record_id = ?",
+        (record.record_id,),
+    ).fetchone()
+    assert anchor is not None
+    assert anchor[0:3] == (record.record_id, 41, 1)
+    assert anchor[4:6] == (protector.key_id, 1)
+    assert protector.verify(
+        _legacy_anchor_payload(
+            record_id=anchor[0],
+            prefix_last_event_id=anchor[1],
+            prefix_record_version=anchor[2],
+            prefix_digest=anchor[3],
+            key_id=anchor[4],
+            anchored_at=anchor[6],
+        ),
+        anchor[7],
+    )
+    assert not connection.in_transaction
+    connection.close()
