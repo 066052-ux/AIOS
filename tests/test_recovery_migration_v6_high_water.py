@@ -97,12 +97,13 @@ def test_v6_to_v7_migration_preserves_multiple_records_sparse_event_ids_and_allo
         "SELECT singleton, high_water FROM prepared_call_recovery_event_id_allocator"
     ).fetchall() == [(1, 13)]
 
+    assert not connection.in_transaction
     cursor = connection.execute(
         "INSERT INTO prepared_call_recovery_events(record_id, payload) VALUES (?, ?)",
         ("r3", b"event-after-migration"),
     )
     assert cursor.lastrowid == 14
-    assert not connection.in_transaction
+    connection.commit()
     connection.close()
 
 
@@ -139,10 +140,11 @@ def test_v6_to_v7_migration_preserves_deleted_event_id_reservations():
     assert connection.execute(
         "SELECT singleton, high_water FROM prepared_call_recovery_event_id_allocator"
     ).fetchall() == [(1, 13)]
+    assert not connection.in_transaction
     cursor = connection.execute(
         "INSERT INTO prepared_call_recovery_events(record_id, payload) VALUES (?, ?)",
         ("r3", b"event-after-deletion-and-migration"),
     )
     assert cursor.lastrowid == 14
-    assert not connection.in_transaction
+    connection.commit()
     connection.close()
