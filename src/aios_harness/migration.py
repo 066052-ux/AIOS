@@ -1110,11 +1110,9 @@ def _snapshot_event_id_high_water(snapshot: RecoveryMigrationSnapshot) -> int:
         ):
             raise ValueError("recovery event AUTOINCREMENT sequence is malformed")
         sequence_value = entry[1]
-    if sequence_value != maximum:
-        raise ValueError(
-            "recovery event AUTOINCREMENT sequence does not match visible event history"
-        )
-    return maximum
+    # AUTOINCREMENT remembers IDs that may no longer have visible event rows.
+    # Preserve that reservation watermark so deleted event IDs are never reused.
+    return max(maximum, sequence_value)
 
 
 def apply_recovery_migration_v6_to_v7(
@@ -2246,7 +2244,6 @@ def apply_recovery_migration_v4_to_v5(
         if connection.in_transaction:
             connection.execute("ROLLBACK")
         raise
-
 
 @dataclass(frozen=True, slots=True)
 class PreparedRecoveryEventIdentityHead:
