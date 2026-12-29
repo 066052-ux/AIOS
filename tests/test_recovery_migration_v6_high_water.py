@@ -242,3 +242,113 @@ def test_v6_to_v7_migration_rejects_negative_autoincrement_sequence_without_muta
     ).fetchone()
     assert not connection.in_transaction
     connection.close()
+
+
+def test_v6_to_v7_migration_recovers_high_water_when_sequence_row_is_missing():
+    connection = _v6_database_with_sparse_event_ids()
+    connection.execute(
+        "DELETE FROM sqlite_sequence WHERE name = 'prepared_call_recovery_events'"
+    )
+    connection.commit()
+
+    protector = HMACSHA256RecordProtector(
+        b"migration-key-material-32-bytes!!", key_id="kms:migration:v1",
+    )
+    signer = _HMACSignerAdapter(protector)
+    inventory = ((protector.key_id, protector),)
+
+    migrate_recovery_database(
+        connection,
+        database_id="db:v6-missing-event-sequence",
+        signing_key_id=protector.key_id,
+        signer=signer,
+        verifiers=inventory,
+        legacy_record_key_id=protector.key_id,
+        legacy_record_verifiers=inventory,
+    )
+
+    assert connection.execute(
+        "SELECT singleton, high_water FROM prepared_call_recovery_event_id_allocator"
+    ).fetchall() == [(1, 13)]
+    cursor = connection.execute(
+        "INSERT INTO prepared_call_recovery_events(record_id, payload) VALUES (?, ?)",
+        ("r3", b"event-after-missing-sequence"),
+    )
+    assert cursor.lastrowid == 14
+    connection.commit()
+    connection.close()
+
+
+def test_v6_to_v7_migration_preserves_sequence_high_water_when_all_events_are_deleted():
+    connection = _v6_database_with_sparse_event_ids()
+    connection.execute("DELETE FROM prepared_call_recovery_events")
+    connection.commit()
+
+    assert connection.execute(
+        "SELECT COUNT(*) FROM prepared_call_recovery_events"
+    ).fetchone() == (0,)
+    assert connection.execute(
+        "SELECT seq FROM sqlite_sequence WHERE name = 'prepared_call_recovery_events'"
+    ).fetchone() == (13,)
+
+    protector = HMACSHA256RecordProtector(
+        b"migration-key-material-32-bytes!!", key_id="kms:migration:v1",
+    )
+    signer = _HMACSignerAdapter(protector)
+    inventory = ((protector.key_id, protector),)
+
+    migrate_recovery_database(
+        connection,
+        database_id="db:v6-all-events-deleted",
+        signing_key_id=protector.key_id,
+        signer=signer,
+        verifiers=inventory,
+        legacy_record_key_id=protector.key_id,
+        legacy_record_verifiers=inventory,
+    )
+
+    assert connection.execute(
+        "SELECT singleton, high_water FROM prepared_call_recovery_event_id_allocator"
+    ).fetchall() == [(1, 13)]
+    cursor = connection.execute(
+        "INSERT INTO prepared_call_recovery_events(record_id, payload) VALUES (?, ?)",
+        ("r3", b"event-after-all-deleted"),
+    )
+    assert cursor.lastrowid == 14
+    connection.commit()
+    connection.close()
+
+
+def test_v6_to_v7_migration_uses_visible_maximum_when_sequence_is_behind():
+    connection = _v6_database_with_sparse_event_ids()
+    connection.execute(
+        "UPDATE sqlite_sequence SET seq = 5 WHERE name = 'prepared_call_recovery_events'"
+    )
+    connection.commit()
+
+    protector = HMACSHA256RecordProtector(
+        b"migration-key-material-32-bytes!!", key_id="kms:migration:v1",
+    )
+    signer = _HMACSignerAdapter(protector)
+    inventory = ((protector.key_id, protector),)
+
+    migrate_recovery_database(
+        connection,
+        database_id="db:v6-sequence-behind-visible-ids",
+        signing_key_id=protector.key_id,
+        signer=signer,
+        verifiers=inventory,
+        legacy_record_key_id=protector.key_id,
+        legacy_record_verifiers=inventory,
+    )
+
+    assert connection.execute(
+        "SELECT singleton, high_water FROM prepared_call_recovery_event_id_allocator"
+    ).fetchall() == [(1, 13)]
+    cursor = connection.execute(
+        "INSERT INTO prepared_call_recovery_events(record_id, payload) VALUES (?, ?)",
+        ("r3", b"event-after-behind-sequence"),
+    )
+    assert cursor.lastrowid == 14
+    connection.commit()
+    connection.close()
