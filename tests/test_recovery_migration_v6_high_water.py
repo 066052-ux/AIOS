@@ -176,7 +176,7 @@ def test_v6_to_v7_migration_rejects_duplicate_autoincrement_sequence_rows_withou
 
     import pytest
 
-    with pytest.raises(ValueError, match="AUTOINCREMENT sequence inventory is malformed"):
+    with pytest.raises(ValueError, match="snapshot event sequence inventory is malformed"):
         migrate_recovery_database(
             connection,
             database_id="db:v6-duplicate-event-sequence",
@@ -219,7 +219,7 @@ def test_v6_to_v7_migration_rejects_negative_autoincrement_sequence_without_muta
 
     import pytest
 
-    with pytest.raises(ValueError, match="AUTOINCREMENT sequence is malformed"):
+    with pytest.raises(ValueError, match="snapshot event sequence inventory is malformed"):
         migrate_recovery_database(
             connection,
             database_id="db:v6-negative-event-sequence",
