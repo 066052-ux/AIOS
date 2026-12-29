@@ -41,11 +41,30 @@ def test_migration_bundle_verification_rejects_tampered_artifact_authenticator()
         artifact,
         authenticator=b"X" * len(artifact.authenticator),
     )
-    tampered_bundle = replace(bundle, artifacts=(tampered_artifact,))
+    tampered_artifacts = (tampered_artifact,)
+    # Re-sign the modified inventory so verification reaches the individual
+    # artifact authenticator check rather than failing at manifest consistency.
+    from aios_harness.migration import _canonical_migration_manifest
+
+    tampered_manifest = _canonical_migration_manifest(
+        database_id=bundle.database_id,
+        migration_id=bundle.migration_id,
+        source_schema_version=bundle.source_schema_version,
+        target_schema_version=bundle.target_schema_version,
+        snapshot_digest=bundle.snapshot_digest,
+        key_id=bundle.key_id,
+        artifacts=tampered_artifacts,
+    )
+    tampered_bundle = replace(
+        bundle,
+        artifacts=tampered_artifacts,
+        manifest_payload=tampered_manifest,
+        manifest_authenticator=signer.protector.protect(tampered_manifest),
+    )
 
     with pytest.raises(
         ValueError,
-        match="artifact verification failed: record:tamper:legacy_anchor",
+        match="prepared migration artifact verification failed: record:tamper:legacy_anchor",
     ):
         verify_prepared_recovery_migration_bundle(
             tampered_bundle,
