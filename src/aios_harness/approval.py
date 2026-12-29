@@ -389,6 +389,36 @@ class ApprovalService:
         )
         return updated
 
+    def expire_if_due(
+        self, approval_ref: str, *, at: datetime | None = None,
+    ) -> ApprovalRecord:
+        """Persist expiry for an approved record whose authorization window elapsed.
+
+        The version-checked transition races safely with revoke/consume: on a
+        concurrent transition, return the latest durable record instead.
+        """
+        now = self._now(at)
+        current = self._get(approval_ref)
+        if current.status is not ApprovalStatus.APPROVED or now < current.expires_at:
+            return current
+        updated = replace(
+            current, status=ApprovalStatus.EXPIRED, version=current.version + 1,
+            closed_by="approval_service", closed_at=now,
+        )
+        event = self._make_event(
+            updated, ApprovalEventType.EXPIRED, "approval_service", now,
+            updated.version, "approval_expired",
+        )
+        try:
+            self._store.transition(
+                approval_ref, expected_version=current.version,
+                updated=updated, event=event,
+            )
+            return updated
+        except ApprovalVersionConflict:
+            latest = self._get(approval_ref)
+            return latest
+
     def verify(
         self,
         approval_ref: str,

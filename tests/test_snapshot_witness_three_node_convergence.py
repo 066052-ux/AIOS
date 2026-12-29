@@ -481,7 +481,11 @@ def test_concurrent_duplicate_response_delivery_is_idempotent(tmp_path):
     with ThreadPoolExecutor(max_workers=2) as pool:
         outcomes = list(pool.map(lambda _: deliver_duplicate(), range(2)))
 
-    assert {result["status"] for result in outcomes} == {"accepted"}
+    statuses = {result["status"] for result in outcomes}
+    # A racing duplicate may observe the completed inbox (already_accepted),
+    # or join the in-flight reservation and help finish it (accepted).
+    assert statuses <= {"accepted", "already_accepted"}
+    assert "accepted" in statuses
     assert chain(ledgers["node-c"], policy) == chain(ledgers["node-a"], policy)
     assert [generation for generation, _ in chain(ledgers["node-c"], policy)] == [1, 2]
 

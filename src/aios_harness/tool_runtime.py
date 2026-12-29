@@ -166,16 +166,22 @@ class ApprovalGatedToolRuntime:
         prepared = self.tool_gateway.prepare(tool)
         permission = prepared.permission_request
         if permission.side_effect_class is not step.side_effect_class:
+            self.tool_gateway.discard_prepared(prepared.prepared_call_ref)
             raise ToolRuntimePolicyError("registered ToolSpec side-effect class differs from PlanStep")
         if prepared.permission_decision.effect is not PermissionEffect.REQUIRE_APPROVAL or not prepared.requires_approval:
+            self.tool_gateway.discard_prepared(prepared.prepared_call_ref)
             raise ToolRuntimePolicyError("all side-effecting H010-D2 calls must require explicit approval")
 
         recovery_record = None
         if self.recovery_coordinator is not None:
-            recovery_record = self.recovery_coordinator.create_record(
-                run_id=request.run_id, prepared=prepared,
-                policy_version=self.recovery_policy_version,
-            )
+            try:
+                recovery_record = self.recovery_coordinator.create_record(
+                    run_id=request.run_id, prepared=prepared,
+                    policy_version=self.recovery_policy_version,
+                )
+            except Exception:
+                self.tool_gateway.discard_prepared(prepared.prepared_call_ref)
+                raise
         try:
             approval = self.approval_service.create_request(
                 permission, prepared.permission_decision, requested_by=task.actor_ref,
@@ -186,6 +192,30 @@ class ApprovalGatedToolRuntime:
                 )
         except Exception:
             self.tool_gateway.discard_prepared(prepared.prepared_call_ref)
+            # Approval creation and durable binding span H004 and D3 stores.
+            # If binding fails, compensate the still-pre-execution D3 record
+            # to ABORTED so a partially prepared call cannot remain restorable.
+            if recovery_record is not None:
+                try:
+                    current = self.recovery_coordinator.recovery_store.get(
+                        recovery_record.record_id,
+                    )
+                    if current.state in {
+                        PreparedCallState.PREPARED,
+                        PreparedCallState.AWAITING_APPROVAL,
+                        PreparedCallState.APPROVED,
+                    }:
+                        self.recovery_coordinator.recovery_store.transition(
+                            recovery_record.record_id,
+                            expected_version=current.version,
+                            new_state=PreparedCallState.ABORTED,
+                            reason_code="prepare_approval_setup_failed",
+                        )
+                except Exception:
+                    # Preserve the original preparation error. If compensation
+                    # itself fails, reconciliation must treat the record as
+                    # unresolved; never attempt execution from this path.
+                    pass
             raise
         now = datetime.now(timezone.utc)
         run = RunRecord(request.run_id, task.task_id, state=RunState.PLANNING, updated_at=now)
@@ -352,7 +382,18 @@ class ApprovalGatedToolRuntime:
             )
 
         restored = self.recovery_coordinator.restore(recovery_record_id, tool)
-        approval = self.approval_service.get(restored.record.approval_ref)
+        try:
+            approval = self.approval_service.expire_if_due(restored.record.approval_ref)
+        except Exception:
+            self.tool_gateway.discard_prepared(restored.prepared.prepared_call_ref)
+            raise
+        if approval.status is ApprovalStatus.EXPIRED:
+            self.tool_gateway.discard_prepared(restored.prepared.prepared_call_ref)
+            reconciler.reconcile(
+                recovery_record_id, tool, tool_spec_digest=tool_spec_digest,
+                policy_version=policy_version,
+            )
+            raise ToolRuntimePolicyError("H004 approval expired before restart execution")
         if restored.approval_status is not ApprovalStatus.APPROVED or approval.status is not ApprovalStatus.APPROVED:
             self.tool_gateway.discard_prepared(restored.prepared.prepared_call_ref)
             raise ToolRuntimePolicyError("H004 approval changed before restart execution")
@@ -367,7 +408,16 @@ class ApprovalGatedToolRuntime:
             self.tool_gateway.discard_prepared(restored.prepared.prepared_call_ref)
             raise
 
-        checkpoint = self.checkpoint_store.load(request.run_id)
+        try:
+            checkpoint = self.checkpoint_store.load(request.run_id)
+        except Exception:
+            self.tool_gateway.discard_prepared(restored.prepared.prepared_call_ref)
+            self.recovery_coordinator.recovery_store.transition(
+                recovery_record_id, expected_version=claimed.version,
+                new_state=PreparedCallState.UNKNOWN,
+                reason_code="restart_checkpoint_read_failed_after_claim",
+            )
+            raise
         if checkpoint is None or checkpoint.run.state not in {RunState.AWAITING_APPROVAL, RunState.READY}:
             self.tool_gateway.discard_prepared(restored.prepared.prepared_call_ref)
             self.recovery_coordinator.recovery_store.transition(
