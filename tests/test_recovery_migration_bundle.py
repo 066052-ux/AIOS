@@ -704,3 +704,45 @@ def test_schema_v7_snapshot_supports_zero_step_attestation_plan():
     assert plan.target_schema_version == 7
     assert plan.steps == ()
     assert plan.snapshot_digest == snapshot.digest
+
+def test_explicit_migration_entrypoint_applies_real_v6_database_to_v7_atomically():
+    from aios_harness.migration import migrate_recovery_database
+
+    connection = _snapshot_connection()
+    protector = HMACSHA256RecordProtector(
+        b"migration-key-material-32-bytes!!", key_id="kms:migration:v1",
+    )
+    signer = _HMACSignerAdapter(protector)
+    inventory = ((protector.key_id, protector),)
+
+    before_record = connection.execute(
+        "SELECT record_id, payload FROM prepared_call_recovery"
+    ).fetchall()
+    before_events = connection.execute(
+        "SELECT event_id, record_id, payload FROM prepared_call_recovery_events"
+    ).fetchall()
+
+    result = migrate_recovery_database(
+        connection,
+        database_id="db:real-v6-entrypoint",
+        signing_key_id=protector.key_id,
+        signer=signer,
+        verifiers=inventory,
+        legacy_record_key_id=protector.key_id,
+        legacy_record_verifiers=inventory,
+    )
+
+    assert result == 7
+    assert connection.execute("PRAGMA user_version").fetchone()[0] == 7
+    assert connection.execute(
+        "SELECT record_id, payload FROM prepared_call_recovery"
+    ).fetchall() == before_record
+    assert connection.execute(
+        "SELECT event_id, record_id, payload FROM prepared_call_recovery_events"
+    ).fetchall() == before_events
+    allocator = connection.execute(
+        "SELECT singleton, high_water FROM prepared_call_recovery_event_id_allocator"
+    ).fetchall()
+    assert allocator == [(1, 1)]
+    assert not connection.in_transaction
+    connection.close()
