@@ -498,3 +498,112 @@ def test_explicit_migration_rejects_invalid_historical_record_authenticator_with
     ).fetchall() == before_events
     assert not connection.in_transaction
     connection.close()
+
+
+
+def test_migration_sequence_rolls_back_all_applied_schema_steps_after_mid_sequence_failure(monkeypatch):
+    from aios_harness.recovery import capture_recovery_migration_snapshot
+    import aios_harness.recovery as recovery
+
+    connection = _historical_empty_recovery_database(1)
+    inventory = _inventory("migration:v1")
+    signer = _Signer()
+    prepared = migration.prepare_full_recovery_migration_sequence(
+        connection,
+        database_id="recovery-db:rollback",
+        signing_key_id="migration:v1",
+        signer=signer,
+        verifiers=inventory,
+        legacy_record_key_id="migration:v1",
+    )
+    before = capture_recovery_migration_snapshot(
+        connection, database_id="recovery-db:rollback",
+    )
+    before_schema = connection.execute(
+        "SELECT type, name, tbl_name, sql FROM sqlite_master "
+        "WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name"
+    ).fetchall()
+
+    original_apply_v5 = recovery._apply_recovery_schema_v5
+
+    def apply_v5_then_fail(conn, prepared_key_ids):
+        original_apply_v5(conn, prepared_key_ids)
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 5
+        raise RuntimeError("injected failure after schema v5 conversion")
+
+    monkeypatch.setattr(recovery, "_apply_recovery_schema_v5", apply_v5_then_fail)
+
+    with pytest.raises(RuntimeError, match="injected failure after schema v5 conversion"):
+        migration.apply_recovery_migration_sequence(
+            connection,
+            prepared,
+            verifiers=inventory,
+            legacy_record_verifiers=inventory,
+        )
+
+    after = capture_recovery_migration_snapshot(
+        connection, database_id="recovery-db:rollback",
+    )
+    after_schema = connection.execute(
+        "SELECT type, name, tbl_name, sql FROM sqlite_master "
+        "WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name"
+    ).fetchall()
+    assert after.digest == before.digest
+    assert after.canonical_payload == before.canonical_payload
+    assert connection.execute("PRAGMA user_version").fetchone()[0] == 1
+    assert after_schema == before_schema
+    assert not connection.in_transaction
+    connection.close()
+
+
+def test_explicit_migration_rejects_already_v7_database_without_mutation():
+    from aios_harness.migration import capture_recovery_migration_snapshot
+
+    connection = _historical_empty_recovery_database(1)
+    inventory = _inventory("migration:v1")
+    signer = _Signer()
+    assert migration.migrate_recovery_database(
+        connection,
+        database_id="recovery-db:already-v7",
+        signing_key_id="migration:v1",
+        signer=signer,
+        verifiers=inventory,
+        legacy_record_key_id="migration:v1",
+        legacy_record_verifiers=inventory,
+    ) == 7
+
+    before = capture_recovery_migration_snapshot(
+        connection, database_id="recovery-db:already-v7",
+    )
+    before_schema = connection.execute(
+        "SELECT type, name, tbl_name, sql FROM sqlite_master "
+        "WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name"
+    ).fetchall()
+
+    with pytest.raises(
+        ValueError,
+        match="full migration preparation requires a source schema version from 1 through 6",
+    ):
+        migration.migrate_recovery_database(
+            connection,
+            database_id="recovery-db:already-v7",
+            signing_key_id="migration:v1",
+            signer=signer,
+            verifiers=inventory,
+            legacy_record_key_id="migration:v1",
+            legacy_record_verifiers=inventory,
+        )
+
+    after = capture_recovery_migration_snapshot(
+        connection, database_id="recovery-db:already-v7",
+    )
+    after_schema = connection.execute(
+        "SELECT type, name, tbl_name, sql FROM sqlite_master "
+        "WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name"
+    ).fetchall()
+    assert after.digest == before.digest
+    assert after.canonical_payload == before.canonical_payload
+    assert connection.execute("PRAGMA user_version").fetchone()[0] == 7
+    assert after_schema == before_schema
+    assert not connection.in_transaction
+    connection.close()
