@@ -774,6 +774,10 @@ def test_explicit_v6_migration_entrypoint_rolls_back_schema_primitive_failure(mo
     before_sequence = connection.execute(
         "SELECT name, seq FROM sqlite_sequence ORDER BY name, rowid"
     ).fetchall()
+    before_schema_objects = connection.execute(
+        "SELECT type, name, tbl_name, sql FROM sqlite_master "
+        "WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name"
+    ).fetchall()
     original_apply = recovery._apply_recovery_schema_v7
 
     def apply_then_fail(conn, high_water):
@@ -807,6 +811,10 @@ def test_explicit_v6_migration_entrypoint_rolls_back_schema_primitive_failure(mo
     assert connection.execute(
         "SELECT name, seq FROM sqlite_sequence ORDER BY name, rowid"
     ).fetchall() == before_sequence
+    assert connection.execute(
+        "SELECT type, name, tbl_name, sql FROM sqlite_master "
+        "WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name"
+    ).fetchall() == before_schema_objects
     assert not connection.in_transaction
     connection.close()
 
