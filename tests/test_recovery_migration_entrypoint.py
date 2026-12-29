@@ -33,8 +33,8 @@ def _inventory(*key_ids: str):
 def test_explicit_migration_entrypoint_prepares_before_atomic_apply(monkeypatch):
     connection = sqlite3.connect(":memory:")
     signer = _Signer()
-    verifier_inventory = _inventory("migration:v1", "legacy:v1")
-    legacy_inventory = _inventory("legacy:v1")
+    verifier_inventory = _inventory("migration:v1")
+    legacy_inventory = _inventory("migration:v1")
     prepared = object()
     calls = []
 
@@ -60,7 +60,7 @@ def test_explicit_migration_entrypoint_prepares_before_atomic_apply(monkeypatch)
         signing_key_id="migration:v1",
         signer=signer,
         verifiers=verifier_inventory,
-        legacy_record_key_id="legacy:v1",
+        legacy_record_key_id="migration:v1",
         legacy_record_verifiers=legacy_inventory,
     )
 
