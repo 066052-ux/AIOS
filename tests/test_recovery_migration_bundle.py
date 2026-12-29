@@ -789,6 +789,15 @@ def test_explicit_v6_migration_entrypoint_rolls_back_schema_primitive_failure(mo
         "SELECT 1 FROM sqlite_master WHERE type = 'table' "
         "AND name = 'prepared_call_recovery_event_id_allocator'"
     ).fetchone() is None
+    assert connection.execute(
+        "SELECT * FROM prepared_call_recovery ORDER BY record_id"
+    ).fetchall() == before_records
+    assert connection.execute(
+        "SELECT * FROM prepared_call_recovery_events ORDER BY event_id"
+    ).fetchall() == before_events
+    assert connection.execute(
+        "SELECT name, seq FROM sqlite_sequence ORDER BY name, rowid"
+    ).fetchall() == before_sequence
     assert not connection.in_transaction
     connection.close()
 
