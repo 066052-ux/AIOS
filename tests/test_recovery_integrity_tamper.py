@@ -2129,7 +2129,7 @@ def test_atomic_v6_to_v7_supports_empty_event_history_with_zero_high_water(tmp_p
         )
         assert apply_recovery_migration_v6_to_v7(
             connection, prepared, protector,
-        ) == 11
+        ) == 0
         assert connection.execute(
             "SELECT high_water FROM prepared_call_recovery_event_id_allocator"
         ).fetchone()[0] == 0
@@ -2181,7 +2181,7 @@ def test_atomic_v6_to_v7_preserves_deleted_event_autoincrement_high_water(tmp_pa
         )
         assert apply_recovery_migration_v6_to_v7(
             connection, prepared, protector,
-        ) == 0
+        ) == 11
         assert connection.execute("PRAGMA user_version").fetchone()[0] == 7
         assert connection.execute(
             "SELECT high_water FROM prepared_call_recovery_event_id_allocator"
