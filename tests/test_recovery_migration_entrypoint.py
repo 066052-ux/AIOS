@@ -114,3 +114,77 @@ def test_explicit_migration_entrypoint_requires_idle_connection():
     assert signer.calls == 0
     connection.rollback()
     connection.close()
+
+
+
+def _historical_empty_recovery_database(source_version: int) -> sqlite3.Connection:
+    """Build an actual historical schema version using production DDL primitives."""
+    from aios_harness.recovery import (
+        _create_recovery_base_schema,
+        _apply_recovery_schema_v2,
+        _apply_recovery_schema_v3,
+        _apply_recovery_schema_v4,
+        _apply_recovery_schema_v5,
+        _apply_recovery_schema_v6,
+    )
+
+    connection = sqlite3.connect(":memory:")
+    connection.execute("BEGIN IMMEDIATE")
+    _create_recovery_base_schema(connection)
+    connection.execute("PRAGMA user_version = 1")
+    if source_version >= 2:
+        _apply_recovery_schema_v2(connection)
+    if source_version >= 3:
+        _apply_recovery_schema_v3(connection, ())
+    if source_version >= 4:
+        _apply_recovery_schema_v4(connection, ())
+    if source_version >= 5:
+        _apply_recovery_schema_v5(connection, ())
+    if source_version >= 6:
+        _apply_recovery_schema_v6(connection, (), preserve_existing=False)
+    connection.execute("COMMIT")
+    assert connection.execute("PRAGMA user_version").fetchone()[0] == source_version
+    return connection
+
+
+@pytest.mark.parametrize("source_version", [1, 2, 3, 4, 5])
+def test_explicit_migration_entrypoint_migrates_real_empty_historical_schemas_to_v7(
+    source_version,
+):
+    """Exercise every v1-v5 source through real prepare, verify, and atomic apply."""
+    connection = _historical_empty_recovery_database(source_version)
+    signer = _Signer()
+    inventory = _inventory("migration:v1")
+
+    result = migration.migrate_recovery_database(
+        connection,
+        database_id=f"recovery-db:v{source_version}",
+        signing_key_id="migration:v1",
+        signer=signer,
+        verifiers=inventory,
+        legacy_record_key_id="migration:v1",
+        legacy_record_verifiers=inventory,
+    )
+
+    assert result == 7
+    assert connection.execute("PRAGMA user_version").fetchone()[0] == 7
+    assert not connection.in_transaction
+    assert signer.calls >= 1
+    tables = {
+        row[0]
+        for row in connection.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table'"
+        ).fetchall()
+    }
+    assert {
+        "prepared_call_recovery",
+        "prepared_call_recovery_events",
+        "prepared_call_recovery_legacy_anchors",
+        "prepared_call_recovery_event_chain_heads",
+        "prepared_call_recovery_event_id_heads",
+        "prepared_call_recovery_event_id_allocator",
+    }.issubset(tables)
+    assert connection.execute(
+        "SELECT singleton, high_water FROM prepared_call_recovery_event_id_allocator"
+    ).fetchall() == [(1, 0)]
+    connection.close()
