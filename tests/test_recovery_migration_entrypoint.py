@@ -502,7 +502,7 @@ def test_explicit_migration_rejects_invalid_historical_record_authenticator_with
 
 
 def test_migration_sequence_rolls_back_all_applied_schema_steps_after_mid_sequence_failure(monkeypatch):
-    from aios_harness.recovery import capture_recovery_migration_snapshot
+    from aios_harness.migration import capture_recovery_migration_snapshot
     import aios_harness.recovery as recovery
 
     connection = _historical_empty_recovery_database(1)
