@@ -190,7 +190,8 @@ def test_explicit_migration_entrypoint_migrates_real_empty_historical_schemas_to
     connection.close()
 
 
-def test_explicit_v1_to_v7_migration_preserves_real_record_and_legacy_event_authenticity():
+@pytest.mark.parametrize("source_version", [1, 2])
+def test_explicit_v1_v2_to_v7_migration_preserves_real_record_and_legacy_event_authenticity(source_version):
     import hashlib
     import json
     from datetime import datetime, timezone
@@ -262,30 +263,7 @@ def test_explicit_v1_to_v7_migration_preserves_real_record_and_legacy_event_auth
         b"migration-data-key-material-32bytes", key_id="legacy:migration-data:v1",
     )
     raw_payload = _canonical(record)
-    connection = sqlite3.connect(":memory:")
-    connection.executescript("""
-        CREATE TABLE prepared_call_recovery (
-            record_id TEXT PRIMARY KEY,
-            record_version INTEGER NOT NULL CHECK(record_version > 0),
-            state TEXT NOT NULL,
-            payload_json TEXT NOT NULL,
-            authenticator BLOB NOT NULL,
-            updated_at TEXT NOT NULL
-        );
-        CREATE TABLE prepared_call_recovery_events (
-            event_id INTEGER PRIMARY KEY AUTOINCREMENT,
-            record_id TEXT NOT NULL,
-            record_version INTEGER NOT NULL,
-            event_type TEXT NOT NULL,
-            payload_json TEXT NOT NULL,
-            created_at TEXT NOT NULL,
-            UNIQUE(record_id, record_version),
-            FOREIGN KEY(record_id) REFERENCES prepared_call_recovery(record_id) ON DELETE RESTRICT
-        );
-        CREATE INDEX idx_prepared_call_recovery_events
-            ON prepared_call_recovery_events(record_id, event_id);
-        PRAGMA user_version = 1;
-    """)
+    connection = _historical_empty_recovery_database(source_version)
     connection.execute(
         "INSERT INTO prepared_call_recovery VALUES (?, ?, ?, ?, ?, ?)",
         (
