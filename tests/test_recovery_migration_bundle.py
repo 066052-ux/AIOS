@@ -746,3 +746,40 @@ def test_explicit_migration_entrypoint_applies_real_v6_database_to_v7_atomically
     assert allocator == [(1, 1)]
     assert not connection.in_transaction
     connection.close()
+
+def test_explicit_v6_migration_entrypoint_rolls_back_schema_primitive_failure(monkeypatch):
+    import aios_harness.recovery as recovery
+    from aios_harness.migration import migrate_recovery_database
+
+    connection = _snapshot_connection()
+    protector = HMACSHA256RecordProtector(
+        b"migration-key-material-32-bytes!!", key_id="kms:migration:v1",
+    )
+    signer = _HMACSignerAdapter(protector)
+    inventory = ((protector.key_id, protector),)
+    original_apply = recovery._apply_recovery_schema_v7
+
+    def apply_then_fail(conn, high_water):
+        original_apply(conn, high_water)
+        raise RuntimeError("injected v7 primitive failure")
+
+    monkeypatch.setattr(recovery, "_apply_recovery_schema_v7", apply_then_fail)
+
+    with pytest.raises(RuntimeError, match="injected v7 primitive failure"):
+        migrate_recovery_database(
+            connection,
+            database_id="db:real-v6-rollback",
+            signing_key_id=protector.key_id,
+            signer=signer,
+            verifiers=inventory,
+            legacy_record_key_id=protector.key_id,
+            legacy_record_verifiers=inventory,
+        )
+
+    assert connection.execute("PRAGMA user_version").fetchone()[0] == 6
+    assert connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+        "AND name = 'prepared_call_recovery_event_id_allocator'"
+    ).fetchone() is None
+    assert not connection.in_transaction
+    connection.close()
