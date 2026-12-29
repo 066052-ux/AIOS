@@ -765,6 +765,15 @@ def test_explicit_v6_migration_entrypoint_rolls_back_schema_primitive_failure(mo
     )
     signer = _HMACSignerAdapter(protector)
     inventory = ((protector.key_id, protector),)
+    before_records = connection.execute(
+        "SELECT * FROM prepared_call_recovery ORDER BY record_id"
+    ).fetchall()
+    before_events = connection.execute(
+        "SELECT * FROM prepared_call_recovery_events ORDER BY event_id"
+    ).fetchall()
+    before_sequence = connection.execute(
+        "SELECT name, seq FROM sqlite_sequence ORDER BY name, rowid"
+    ).fetchall()
     original_apply = recovery._apply_recovery_schema_v7
 
     def apply_then_fail(conn, high_water):
