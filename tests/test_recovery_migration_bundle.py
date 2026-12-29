@@ -258,6 +258,14 @@ def _snapshot_connection():
     return connection
 
 
+
+def _v6_migration_connection():
+    """Build a genuine v6 fixture without the v7 allocator table."""
+    connection = _snapshot_connection()
+    connection.execute("DROP TABLE prepared_call_recovery_event_id_allocator")
+    connection.commit()
+    return connection
+
 def test_recovery_migration_snapshot_is_deterministic_and_read_only():
     connection = _snapshot_connection()
     before = connection.total_changes
@@ -708,7 +716,7 @@ def test_schema_v7_snapshot_supports_zero_step_attestation_plan():
 def test_explicit_migration_entrypoint_applies_real_v6_database_to_v7_atomically():
     from aios_harness.migration import migrate_recovery_database
 
-    connection = _snapshot_connection()
+    connection = _v6_migration_connection()
     protector = HMACSHA256RecordProtector(
         b"migration-key-material-32-bytes!!", key_id="kms:migration:v1",
     )
@@ -751,7 +759,7 @@ def test_explicit_v6_migration_entrypoint_rolls_back_schema_primitive_failure(mo
     import aios_harness.recovery as recovery
     from aios_harness.migration import migrate_recovery_database
 
-    connection = _snapshot_connection()
+    connection = _v6_migration_connection()
     protector = HMACSHA256RecordProtector(
         b"migration-key-material-32-bytes!!", key_id="kms:migration:v1",
     )
