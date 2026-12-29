@@ -1497,7 +1497,6 @@ def verify_prepared_recovery_migration_v2_to_v3(
     if len(expectations) != len(prepared.anchors):
         raise ValueError("prepared legacy anchor inventory is incomplete")
     from .recovery import _legacy_anchor_payload
-
     for expected, anchor in zip(expectations, prepared.anchors):
         record_id, last_event_id, record_version, prefix_digest = expected
         if (
@@ -2244,6 +2243,7 @@ def apply_recovery_migration_v4_to_v5(
         if connection.in_transaction:
             connection.execute("ROLLBACK")
         raise
+
 
 @dataclass(frozen=True, slots=True)
 class PreparedRecoveryEventIdentityHead:
