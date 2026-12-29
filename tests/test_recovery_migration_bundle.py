@@ -791,3 +791,56 @@ def test_explicit_v6_migration_entrypoint_rolls_back_schema_primitive_failure(mo
     ).fetchone() is None
     assert not connection.in_transaction
     connection.close()
+
+
+
+def test_explicit_migration_rejects_source_change_between_prepare_and_atomic_apply():
+    from aios_harness.migration import migrate_recovery_database
+
+    connection = _v6_migration_connection()
+    protector = HMACSHA256RecordProtector(
+        b"migration-key-material-32-bytes!!", key_id="kms:migration:v1",
+    )
+
+    class MutatingSigner:
+        key_id = protector.key_id
+
+        def __init__(self):
+            self.mutated = False
+
+        def sign(self, key_id: str, canonical_payload: bytes) -> bytes:
+            assert key_id == self.key_id
+            if not self.mutated:
+                self.mutated = True
+                connection.execute(
+                    "UPDATE prepared_call_recovery SET payload = ? WHERE record_id = 'r1'",
+                    (b"concurrent-writer",),
+                )
+                connection.commit()
+            return protector.protect(canonical_payload)
+
+    signer = MutatingSigner()
+    inventory = ((protector.key_id, protector),)
+
+    with pytest.raises(RecoveryMigrationSnapshotConflict):
+        migrate_recovery_database(
+            connection,
+            database_id="db:prepare-apply-source-race",
+            signing_key_id=protector.key_id,
+            signer=signer,
+            verifiers=inventory,
+            legacy_record_key_id=protector.key_id,
+            legacy_record_verifiers=inventory,
+        )
+
+    assert signer.mutated
+    assert connection.execute("PRAGMA user_version").fetchone()[0] == 6
+    assert connection.execute(
+        "SELECT payload FROM prepared_call_recovery WHERE record_id = 'r1'"
+    ).fetchone() == (b"concurrent-writer",)
+    assert connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+        "AND name = 'prepared_call_recovery_event_id_allocator'"
+    ).fetchone() is None
+    assert not connection.in_transaction
+    connection.close()
