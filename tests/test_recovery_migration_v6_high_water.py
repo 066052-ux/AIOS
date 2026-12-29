@@ -1,0 +1,106 @@
+from __future__ import annotations
+
+import sqlite3
+
+from aios_harness.migration import migrate_recovery_database
+from aios_harness.recovery import HMACSHA256RecordProtector
+
+
+class _HMACSignerAdapter:
+    def __init__(self, protector):
+        self.protector = protector
+        self.key_id = protector.key_id
+
+    def sign(self, key_id: str, canonical_payload: bytes) -> bytes:
+        assert key_id == self.key_id
+        return self.protector.protect(canonical_payload)
+
+
+def _v6_database_with_sparse_event_ids() -> sqlite3.Connection:
+    connection = sqlite3.connect(":memory:")
+    connection.execute("PRAGMA user_version = 6")
+    connection.execute(
+        "CREATE TABLE prepared_call_recovery (record_id TEXT PRIMARY KEY, payload BLOB NOT NULL)"
+    )
+    connection.execute(
+        "CREATE TABLE prepared_call_recovery_events (event_id INTEGER PRIMARY KEY AUTOINCREMENT, record_id TEXT NOT NULL, payload BLOB NOT NULL)"
+    )
+    connection.execute(
+        "CREATE TABLE prepared_call_recovery_legacy_anchors (record_id TEXT PRIMARY KEY, digest TEXT NOT NULL)"
+    )
+    connection.execute(
+        "CREATE TABLE prepared_call_recovery_event_chain_heads (record_id TEXT PRIMARY KEY, digest TEXT NOT NULL)"
+    )
+    connection.execute(
+        "CREATE TABLE prepared_call_recovery_event_id_heads (record_id TEXT PRIMARY KEY, digest TEXT NOT NULL)"
+    )
+    connection.executemany(
+        "INSERT INTO prepared_call_recovery(record_id, payload) VALUES (?, ?)",
+        [("r1", b"record-1"), ("r2", b"record-2"), ("r3", b"record-3")],
+    )
+    connection.executemany(
+        "INSERT INTO prepared_call_recovery_legacy_anchors(record_id, digest) VALUES (?, ?)",
+        [("r1", "anchor-1"), ("r2", "anchor-2"), ("r3", "anchor-3")],
+    )
+    connection.executemany(
+        "INSERT INTO prepared_call_recovery_event_chain_heads(record_id, digest) VALUES (?, ?)",
+        [("r1", "chain-1"), ("r2", "chain-2"), ("r3", "chain-3")],
+    )
+    connection.executemany(
+        "INSERT INTO prepared_call_recovery_event_id_heads(record_id, digest) VALUES (?, ?)",
+        [("r1", "identity-1"), ("r2", "identity-2"), ("r3", "identity-3")],
+    )
+    # Deliberately insert out of order and leave gaps in the historical IDs.
+    connection.executemany(
+        "INSERT INTO prepared_call_recovery_events(event_id, record_id, payload) VALUES (?, ?, ?)",
+        [(13, "r3", b"event-13"), (3, "r1", b"event-3"), (7, "r2", b"event-7")],
+    )
+    connection.commit()
+    return connection
+
+
+def test_v6_to_v7_migration_preserves_multiple_records_sparse_event_ids_and_allocator_high_water():
+    connection = _v6_database_with_sparse_event_ids()
+    protector = HMACSHA256RecordProtector(
+        b"migration-key-material-32-bytes!!", key_id="kms:migration:v1",
+    )
+    signer = _HMACSignerAdapter(protector)
+    inventory = ((protector.key_id, protector),)
+
+    before_records = connection.execute(
+        "SELECT record_id, payload FROM prepared_call_recovery ORDER BY record_id"
+    ).fetchall()
+    before_events = connection.execute(
+        "SELECT event_id, record_id, payload FROM prepared_call_recovery_events ORDER BY event_id"
+    ).fetchall()
+    assert [row[0] for row in before_events] == [3, 7, 13]
+
+    result = migrate_recovery_database(
+        connection,
+        database_id="db:v6-sparse-event-high-water",
+        signing_key_id=protector.key_id,
+        signer=signer,
+        verifiers=inventory,
+        legacy_record_key_id=protector.key_id,
+        legacy_record_verifiers=inventory,
+    )
+
+    assert result == 7
+    assert connection.execute("PRAGMA user_version").fetchone()[0] == 7
+    assert connection.execute(
+        "SELECT record_id, payload FROM prepared_call_recovery ORDER BY record_id"
+    ).fetchall() == before_records
+    assert connection.execute(
+        "SELECT event_id, record_id, payload FROM prepared_call_recovery_events ORDER BY event_id"
+    ).fetchall() == before_events
+    assert connection.execute(
+        "SELECT singleton, high_water FROM prepared_call_recovery_event_id_allocator"
+    ).fetchall() == [(1, 13)]
+
+    cursor = connection.execute(
+        "INSERT INTO prepared_call_recovery_events(record_id, payload) VALUES (?, ?)",
+        ("r3", b"event-after-migration"),
+    )
+    assert cursor.lastrowid == 14
+    assert not connection.in_transaction
+    connection.close()
