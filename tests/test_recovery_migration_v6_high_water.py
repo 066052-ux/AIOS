@@ -104,3 +104,45 @@ def test_v6_to_v7_migration_preserves_multiple_records_sparse_event_ids_and_allo
     assert cursor.lastrowid == 14
     assert not connection.in_transaction
     connection.close()
+
+
+def test_v6_to_v7_migration_preserves_deleted_event_id_reservations():
+    connection = _v6_database_with_sparse_event_ids()
+    connection.execute(
+        "DELETE FROM prepared_call_recovery_events WHERE event_id = 13"
+    )
+    connection.commit()
+
+    assert connection.execute(
+        "SELECT MAX(event_id) FROM prepared_call_recovery_events"
+    ).fetchone() == (7,)
+    assert connection.execute(
+        "SELECT seq FROM sqlite_sequence WHERE name = 'prepared_call_recovery_events'"
+    ).fetchone() == (13,)
+
+    protector = HMACSHA256RecordProtector(
+        b"migration-key-material-32-bytes!!", key_id="kms:migration:v1",
+    )
+    signer = _HMACSignerAdapter(protector)
+    inventory = ((protector.key_id, protector),)
+
+    migrate_recovery_database(
+        connection,
+        database_id="db:v6-deleted-event-high-water",
+        signing_key_id=protector.key_id,
+        signer=signer,
+        verifiers=inventory,
+        legacy_record_key_id=protector.key_id,
+        legacy_record_verifiers=inventory,
+    )
+
+    assert connection.execute(
+        "SELECT singleton, high_water FROM prepared_call_recovery_event_id_allocator"
+    ).fetchall() == [(1, 13)]
+    cursor = connection.execute(
+        "INSERT INTO prepared_call_recovery_events(record_id, payload) VALUES (?, ?)",
+        ("r3", b"event-after-deletion-and-migration"),
+    )
+    assert cursor.lastrowid == 14
+    assert not connection.in_transaction
+    connection.close()
