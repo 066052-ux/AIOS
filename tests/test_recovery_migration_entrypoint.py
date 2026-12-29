@@ -367,3 +367,134 @@ def test_explicit_v1_to_v7_migration_preserves_real_record_and_legacy_event_auth
     )
     assert not connection.in_transaction
     connection.close()
+
+
+def test_explicit_migration_rejects_invalid_historical_record_authenticator_without_mutation():
+    import hashlib
+    import json
+    from datetime import datetime, timezone
+
+    from aios_harness.recovery import (
+        HMACSHA256RecordProtector,
+        PreparedCallRecoveryRecord,
+        PreparedCallState,
+        _canonical,
+    )
+
+    class HMACSigner:
+        def __init__(self, protector):
+            self.protector = protector
+            self.key_id = protector.key_id
+
+        def sign(self, key_id: str, canonical_payload: bytes) -> bytes:
+            assert key_id == self.key_id
+            return self.protector.protect(canonical_payload)
+
+    now = datetime.now(timezone.utc).isoformat()
+    binding = {
+        "task_id": "task:invalid-auth",
+        "plan_id": "plan:invalid-auth",
+        "plan_version": 1,
+        "step_id": "step:invalid-auth",
+        "actor_ref": "actor:invalid-auth",
+        "scope": "tenant:invalid-auth",
+        "tool_name": "crm",
+        "tool_version": "v1",
+        "action": "update_customer",
+        "resource_ref": "customer:invalid-auth",
+        "side_effect_class": "consequential",
+        "arguments_digest": hashlib.sha256(b"invalid-auth-arguments").hexdigest(),
+    }
+    request_digest = hashlib.sha256(
+        json.dumps(binding, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    record = PreparedCallRecoveryRecord(
+        record_id="recovery:invalid-auth",
+        run_id="run:invalid-auth",
+        task_id=binding["task_id"],
+        plan_id=binding["plan_id"],
+        plan_version=1,
+        step_id=binding["step_id"],
+        actor_ref=binding["actor_ref"],
+        scope=binding["scope"],
+        tool_name=binding["tool_name"],
+        tool_version=binding["tool_version"],
+        action=binding["action"],
+        resource_ref=binding["resource_ref"],
+        tool_spec_digest=hashlib.sha256(b"tool-spec").hexdigest(),
+        argument_digest=binding["arguments_digest"],
+        idempotency_key_digest=None,
+        side_effect_class=binding["side_effect_class"],
+        decision_ref="decision:invalid-auth",
+        decision_effect="require_approval",
+        decision_reason_code="approval_required",
+        decision_request_digest=request_digest,
+        approval_ref=None,
+        policy_version="policy:invalid-auth:v1",
+        state=PreparedCallState.PREPARED,
+        version=1,
+        created_at=now,
+        updated_at=now,
+    )
+    protector = HMACSHA256RecordProtector(
+        b"invalid-auth-migration-key-material", key_id="legacy:invalid-auth:v1",
+    )
+    raw_payload = _canonical(record)
+    connection = _historical_empty_recovery_database(1)
+    connection.execute(
+        "INSERT INTO prepared_call_recovery VALUES (?, ?, ?, ?, ?, ?)",
+        (
+            record.record_id, record.version, record.state.value,
+            raw_payload.decode("utf-8"), b"\x00" * 32, record.updated_at,
+        ),
+    )
+    event_payload = json.dumps(
+        {"state": record.state.value, "reason_code": record.reason_code},
+        sort_keys=True, separators=(",", ":"),
+    )
+    connection.execute(
+        "INSERT INTO prepared_call_recovery_events "
+        "(event_id, record_id, record_version, event_type, payload_json, created_at) "
+        "VALUES (73, ?, 1, 'record.created', ?, ?)",
+        (record.record_id, event_payload, record.updated_at),
+    )
+    connection.commit()
+
+    before_version = connection.execute("PRAGMA user_version").fetchone()[0]
+    before_tables = connection.execute(
+        "SELECT name, sql FROM sqlite_master WHERE type IN ('table', 'index', 'trigger') ORDER BY type, name"
+    ).fetchall()
+    before_records = connection.execute(
+        "SELECT * FROM prepared_call_recovery ORDER BY record_id"
+    ).fetchall()
+    before_events = connection.execute(
+        "SELECT * FROM prepared_call_recovery_events ORDER BY event_id"
+    ).fetchall()
+    inventory = ((protector.key_id, protector),)
+
+    with pytest.raises(
+        ValueError,
+        match="legacy recovery record authentication failed: recovery:invalid-auth",
+    ):
+        migration.migrate_recovery_database(
+            connection,
+            database_id="recovery-db:invalid-auth",
+            signing_key_id=protector.key_id,
+            signer=HMACSigner(protector),
+            verifiers=inventory,
+            legacy_record_key_id=protector.key_id,
+            legacy_record_verifiers=inventory,
+        )
+
+    assert connection.execute("PRAGMA user_version").fetchone()[0] == before_version == 1
+    assert connection.execute(
+        "SELECT name, sql FROM sqlite_master WHERE type IN ('table', 'index', 'trigger') ORDER BY type, name"
+    ).fetchall() == before_tables
+    assert connection.execute(
+        "SELECT * FROM prepared_call_recovery ORDER BY record_id"
+    ).fetchall() == before_records
+    assert connection.execute(
+        "SELECT * FROM prepared_call_recovery_events ORDER BY event_id"
+    ).fetchall() == before_events
+    assert not connection.in_transaction
+    connection.close()
