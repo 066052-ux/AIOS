@@ -449,6 +449,73 @@ class SQLitePreparedCallRecoveryStore:
                 self._db.execute("ROLLBACK")
                 raise
 
+    def record_provider_operation_ref(
+        self, record_id: str, *, expected_version: int,
+        provider_operation_ref: str,
+    ) -> PreparedCallRecoveryRecord:
+        """Bind one opaque provider operation reference while execution is claimed."""
+        _required(record_id, "record_id")
+        _required(provider_operation_ref, "provider_operation_ref")
+        if isinstance(expected_version, bool) or not isinstance(expected_version, int) or expected_version < 1:
+            raise ValueError("expected_version must be a positive integer")
+        now = datetime.now(timezone.utc).isoformat()
+        with self._lock:
+            try:
+                self._db.execute("BEGIN IMMEDIATE")
+                row = self._db.execute(
+                    "SELECT * FROM prepared_call_recovery WHERE record_id = ?", (record_id,)
+                ).fetchone()
+                if row is None:
+                    raise RecoveryRecordNotFound(record_id)
+                current = self._load_row(row)
+                if current.version != expected_version:
+                    raise RecoveryVersionConflict(
+                        f"recovery version conflict: expected {expected_version}, current {current.version}"
+                    )
+                if current.state is not PreparedCallState.EXECUTION_CLAIMED:
+                    raise RecoveryTransitionError("provider operation reference requires EXECUTION_CLAIMED state")
+                if current.provider_operation_ref is not None:
+                    if current.provider_operation_ref == provider_operation_ref:
+                        raise RecoveryTransitionError("provider operation reference is immutable and already recorded")
+                    raise RecoveryIntegrityError("provider operation reference cannot be replaced")
+                updated = replace(
+                    current, version=current.version + 1, updated_at=now,
+                    provider_operation_ref=provider_operation_ref,
+                    reason_code="provider_operation_reference_recorded",
+                )
+                raw = _canonical(updated).decode("utf-8")
+                mac = self._protector.protect(raw.encode("utf-8"))
+                if not isinstance(mac, bytes) or not mac:
+                    raise RecoveryProtectionError("record protector must return non-empty bytes")
+                event = json.dumps({
+                    "provider_operation_ref_digest": hashlib.sha256(provider_operation_ref.encode("utf-8")).hexdigest(),
+                    "state": current.state.value,
+                }, sort_keys=True, separators=(",", ":"))
+                self._db.execute(
+                    "UPDATE prepared_call_recovery SET record_version=?, state=?, payload_json=?, authenticator=?, updated_at=? WHERE record_id=? AND record_version=?",
+                    (updated.version, updated.state.value, raw, mac, now, record_id, expected_version),
+                )
+                if self._db.execute("SELECT changes()").fetchone()[0] != 1:
+                    raise RecoveryVersionConflict("recovery record changed concurrently")
+                self._db.execute(
+                    "INSERT INTO prepared_call_recovery_events(record_id, record_version, event_type, payload_json, created_at) VALUES (?, ?, ?, ?, ?)",
+                    (record_id, updated.version, "provider.operation_reference_recorded", event, now),
+                )
+                self._db.execute("COMMIT")
+                return updated
+            except (
+                RecoveryRecordNotFound, RecoveryVersionConflict, RecoveryTransitionError,
+                RecoveryIntegrityError, RecoveryProtectionError,
+            ):
+                self._db.execute("ROLLBACK")
+                raise
+            except sqlite3.Error as exc:
+                self._db.execute("ROLLBACK")
+                raise RecoveryStoreError("provider operation reference persistence failed") from exc
+            except Exception:
+                self._db.execute("ROLLBACK")
+                raise
+
     def record_provider_reconciliation(
         self, record_id: str, *, expected_version: int,
         provider_operation_ref: str, outcome: str, result_digest: str,
