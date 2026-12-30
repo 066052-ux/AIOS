@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+import sqlite3
 import multiprocessing
 import os
 import threading
@@ -549,3 +550,63 @@ def test_supervisor_rejects_invalid_restart_policy():
             restart_backoff_seconds=2,
             max_restart_backoff_seconds=1,
         )
+
+
+class SQLiteIdempotentReceiver:
+    """Model a receiver that atomically records an idempotency key and its effect."""
+    def __init__(self, database, *, crash_after_first_commit=False):
+        self.database = database
+        self.crash_after_first_commit = crash_after_first_commit
+        self.attempts = 0
+        with sqlite3.connect(database) as db:
+            db.execute("CREATE TABLE IF NOT EXISTS receipts (event_id TEXT PRIMARY KEY)")
+            db.execute("CREATE TABLE IF NOT EXISTS effects (event_id TEXT PRIMARY KEY)")
+
+    def deliver(self, envelope):
+        self.attempts += 1
+        with sqlite3.connect(self.database) as db:
+            db.execute("BEGIN IMMEDIATE")
+            inserted = db.execute(
+                "INSERT OR IGNORE INTO receipts(event_id) VALUES (?)",
+                (envelope.event_id,),
+            ).rowcount
+            if inserted:
+                db.execute(
+                    "INSERT INTO effects(event_id) VALUES (?)",
+                    (envelope.event_id,),
+                )
+            db.commit()
+        if self.crash_after_first_commit:
+            self.crash_after_first_commit = False
+            raise SystemExit("simulated sender crash after receiver commit")
+
+
+def test_receiver_deduplicates_same_event_id_across_crash_redelivery(tmp_path):
+    outbox = SQLiteAuditOutbox(str(tmp_path / "audit.db"))
+    receiver_db = str(tmp_path / "receiver.db")
+    outbox.enqueue(make_event())
+    t0 = datetime.now(timezone.utc) + timedelta(seconds=1)
+    receiver = SQLiteIdempotentReceiver(receiver_db, crash_after_first_commit=True)
+
+    first = AuditDispatcher(
+        outbox, receiver, worker_id="sender-crashed",
+        lease_seconds=5, clock=lambda: t0,
+    )
+    with pytest.raises(SystemExit):
+        first.dispatch_once()
+    assert outbox.status().delivering == 1
+
+    restarted = AuditDispatcher(
+        outbox, receiver, worker_id="sender-restarted",
+        lease_seconds=5, clock=lambda: t0 + timedelta(seconds=6),
+    )
+    result = restarted.dispatch_once()
+    assert result.outcome == "delivered"
+    assert receiver.attempts == 2
+
+    with sqlite3.connect(receiver_db) as db:
+        receipts = db.execute("SELECT COUNT(*) FROM receipts").fetchone()[0]
+        effects = db.execute("SELECT COUNT(*) FROM effects").fetchone()[0]
+    assert receipts == 1
+    assert effects == 1
+    assert outbox.status().delivered == 1
