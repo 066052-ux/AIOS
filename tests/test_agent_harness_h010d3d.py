@@ -66,7 +66,7 @@ def request(**updates):
     return ToolRequest(**values)
 
 
-def make_stack(tmp_path, *, outcome=ToolOutcome.SUCCEEDED, key=b"k" * 32, schema=None):
+def make_stack(tmp_path, *, outcome=ToolOutcome.SUCCEEDED, key=b"k" * 32, schema=None, idempotency_supported=False):
     recovery_store = SQLitePreparedCallRecoveryStore(
         str(tmp_path / "recovery.db"),
         protector=HMACSHA256RecordProtector(key),
@@ -84,6 +84,7 @@ def make_stack(tmp_path, *, outcome=ToolOutcome.SUCCEEDED, key=b"k" * 32, schema
             "additionalProperties": False,
         },
         side_effect_class=SideEffectClass.CONSEQUENTIAL,
+        idempotency_supported=idempotency_supported,
     )
     registry.register(spec, adapter)
     policy = Policy()
@@ -324,5 +325,47 @@ def test_adapter_success_with_terminal_persistence_failure_remains_claimed_and_n
     with pytest.raises(RecoveryBindingError):
         coordinator.execute_approved(record.record_id, tool)
     assert len(adapter.calls) == 1
+    approval_store._connection.close()
+    recovery.close()
+
+
+def test_idempotency_key_is_forwarded_unchanged_after_durable_restart(tmp_path):
+    recovery, approval_store, approval, registry, adapter, policy, gateway, coordinator = make_stack(
+        tmp_path, idempotency_supported=True,
+    )
+    stable_key = "aios:task:d3d:step:d3d:operation:1"
+    tool = request(idempotency_key=stable_key)
+    prepared = gateway.prepare(tool)
+    record = coordinator.create_record(
+        run_id="run:idempotency", prepared=prepared, policy_version="policy:v1",
+    )
+    approval_record = approval.create_request(
+        prepared.permission_request, prepared.permission_decision,
+        requested_by=tool.actor_ref,
+    )
+    coordinator.bind_approval(record.record_id, approval_record.approval_ref)
+    approval.approve(approval_record.approval_ref, approver_ref="approver:1")
+
+    # Restore in a fresh gateway/coordinator: only the caller-supplied key digest
+    # is persisted, while the original key must be rebound and forwarded unchanged.
+    approval2 = ApprovalService(
+        ActorAuthorizer(), store=SQLiteApprovalStore(tmp_path / "approval.db"),
+    )
+    gateway2 = ToolGateway(
+        registry, policy, approval_verifier=approval2,
+        prepared_call_restore_authorizer=SQLitePreparedCallRestoreAuthorizer(recovery, approval2),
+    )
+    coordinator2 = PreparedCallRecoveryCoordinator(
+        recovery_store=recovery, approval_service=approval2, tool_gateway=gateway2,
+    )
+    result = coordinator2.execute_approved(record.record_id, tool)
+
+    assert result.record.state is PreparedCallState.SUCCEEDED
+    assert len(adapter.calls) == 1
+    assert adapter.calls[0].idempotency_key == stable_key
+    assert record.idempotency_key_digest is not None
+    assert record.idempotency_key_digest != stable_key
+    assert approval2.get(approval_record.approval_ref).status is ApprovalStatus.CONSUMED
+    approval2._store._connection.close()
     approval_store._connection.close()
     recovery.close()
