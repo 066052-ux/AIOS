@@ -281,3 +281,33 @@ This entry supersedes earlier implementation-status statements above only for th
 - Exact integrated HEAD `3d9fa20308f55423d086cc0b1405b5eb8f9f77eb` completed GitHub Actions run [52714385511](https://github.com/066052-ux/AIOS/actions/runs/52714385511) with conclusion **success**, including dependency installation and `pytest -q`.
 - Scope boundary: these results validate the authenticated recovery-store event chain and the specific cross-process cases named above. They do not establish that the separate H010-D3 orchestration acceptance matrix is complete, that all H004/H002/H003 cross-store crash boundaries are covered, that H007 external audit-sink failures are covered, or that external side effects are exactly-once. The earlier H010-D3 UNVERIFIED rows remain UNVERIFIED until their own named tests and exact-head evidence exist.
 - Terminology boundary: the authenticated `prepared_call_recovery_events` chain is not interchangeable with a separately delivered H007 audit sink. Claims about one must not be generalized to the other.
+
+
+## H007 external audit delivery boundary (2026-12-30)
+
+The current H007 implementation provides **in-process audit review and operational telemetry primitives**, not a durable external audit-delivery subsystem:
+
+- `AuditReviewer` evaluates approval-event sequences for structural/state anomalies. It consumes an event sequence supplied by the caller; it does not persist or transport that sequence.
+- `OperationalTelemetry` delegates metrics to a `MetricRecorder`. The provided `InMemoryMetricRecorder` is explicitly process-local and bounded; it is not a durable audit log or external sink.
+- `ApprovalStore.list_events()` exposes approval events from the configured approval store. This is a source of approval history, not a delivery queue and not an authenticated H007 sink acknowledgement.
+
+Accordingly, the existing H007 unit and integration tests establish review/telemetry behavior and a governed in-process flow only. They do **not** establish durable audit delivery, cross-process delivery ownership, retry safety, retention of undelivered records, or recovery after a crash between sink acceptance and local acknowledgement.
+
+### Required H007 delivery acceptance before claiming completion
+
+| Scenario | Required invariant | Current status |
+|---|---|---|
+| Durable enqueue | Audit envelope survives process restart; event identity is stable and unique | UNVERIFIED / no outbox implementation |
+| Duplicate enqueue | Same event identity cannot create multiple logical outbox records | UNVERIFIED |
+| Concurrent workers | Lease/claim is atomic across independent processes | UNVERIFIED |
+| Sink timeout or rejection | Delivery remains pending with bounded retry metadata; no sensitive payload in logs | UNVERIFIED |
+| Crash before send | Lease expiry permits safe redelivery | UNVERIFIED |
+| Crash after sink accepts but before local acknowledgement | Delivery is at-least-once; sink must deduplicate by stable event ID | UNVERIFIED |
+| Acknowledge ownership | A stale or non-owner worker cannot acknowledge another worker's claim | UNVERIFIED |
+| Dead-letter / operator replay | Exhausted delivery is visible and replay is explicit, audited, and idempotency-preserving | UNVERIFIED |
+| Payload minimization | Allowlisted metadata only; no raw tool arguments, credentials, secrets, or raw idempotency keys | UNVERIFIED |
+| Retention / legal hold | Expiry assessment does not silently delete undelivered or held events | UNVERIFIED |
+
+**Semantic boundary:** a future outbox can provide durable at-least-once delivery attempts. It cannot independently guarantee exactly-once effects at an arbitrary external sink. The receiver must support idempotent ingestion keyed by the stable event ID, and the unavoidable send/ack crash window must remain explicit.
+
+Do not label H007 external audit delivery complete until the outbox, worker ownership, retry/dead-letter path, process-restart tests, and exact-head CI evidence exist. This section is a gap specification, not an implementation claim.
