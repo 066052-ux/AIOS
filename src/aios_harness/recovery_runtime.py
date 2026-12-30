@@ -192,6 +192,8 @@ class PreparedCallRecoveryCoordinator:
             raise ValueError("actor_ref must be a non-empty string")
         record = self.recovery_store.get(record_id)
         if record.state is PreparedCallState.PREPARED:
+            if actor_ref != record.actor_ref:
+                raise RecoveryBindingError("only the task actor may cancel before an approval is bound")
             return self.recovery_store.transition(
                 record_id, expected_version=record.version,
                 new_state=PreparedCallState.ABORTED,
@@ -214,6 +216,8 @@ class PreparedCallRecoveryCoordinator:
         current = self.recovery_store.get(record_id)
         if current.state is PreparedCallState.AWAITING_APPROVAL:
             return self.synchronize_approval(record_id)
+        if current.state is PreparedCallState.REVOKED:
+            return current
         if current.state is PreparedCallState.APPROVED:
             return self.recovery_store.transition(
                 record_id, expected_version=current.version,
