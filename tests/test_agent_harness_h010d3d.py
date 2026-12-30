@@ -12,7 +12,7 @@ from aios_harness.gateway import (
     ToolRegistry, ToolRequest, ToolSpec,
 )
 from aios_harness.recovery import (
-    HMACSHA256RecordProtector, PreparedCallState, RecoveryVersionConflict,
+    HMACSHA256RecordProtector, PreparedCallState, RecoveryIntegrityError, RecoveryVersionConflict,
     SQLitePreparedCallRecoveryStore,
 )
 from aios_harness.recovery_runtime import (
@@ -459,6 +459,26 @@ def test_provider_reconciliation_terminal_result_cannot_be_overwritten(tmp_path)
 
     assert len(adapter.calls) == 1
     assert len(adapter.lookup_calls) == 1
+    approval._store._connection.close()
+    recovery.close()
+
+
+def test_recovery_audit_events_are_authenticated_and_tampering_is_detected(tmp_path):
+    recovery, approval_store, approval, adapter, coordinator, record, tool = _create_consumed_unknown_call(tmp_path)
+
+    events = recovery.list_events(record.record_id)
+    assert events
+    assert all(event["integrity_status"] == "verified" for event in events)
+
+    recovery._db.execute("DROP TRIGGER prepared_call_recovery_events_no_update")
+    recovery._db.execute(
+        "UPDATE prepared_call_recovery_events SET payload_json=? WHERE record_id=? AND event_type=?",
+        ('{"outcome":"SUCCEEDED"}', record.record_id, "provider.operation_reference_recorded"),
+    )
+
+    with pytest.raises(RecoveryIntegrityError, match="audit event authentication failed"):
+        recovery.list_events(record.record_id)
+
     approval._store._connection.close()
     recovery.close()
 
