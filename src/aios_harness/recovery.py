@@ -258,7 +258,7 @@ class SQLitePreparedCallRecoveryStore:
     transition and its audit event are committed in one local transaction.
     """
 
-    SCHEMA_VERSION = 1
+    SCHEMA_VERSION = 2
 
     def __init__(
         self, database: str, *, protector: PreparedCallRecordProtector,
@@ -315,6 +315,7 @@ class SQLitePreparedCallRecoveryStore:
                 event_type TEXT NOT NULL,
                 payload_json TEXT NOT NULL,
                 created_at TEXT NOT NULL,
+                authenticator BLOB,
                 UNIQUE(record_id, record_version),
                 FOREIGN KEY(record_id) REFERENCES prepared_call_recovery(record_id) ON DELETE RESTRICT
             );
@@ -327,7 +328,37 @@ class SQLitePreparedCallRecoveryStore:
                 BEFORE DELETE ON prepared_call_recovery_events
                 BEGIN SELECT RAISE(ABORT, 'recovery audit events are append-only'); END;
         """)
+        event_columns = {
+            row["name"] for row in self._db.execute(
+                "PRAGMA table_info(prepared_call_recovery_events)"
+            ).fetchall()
+        }
+        if "authenticator" not in event_columns:
+            self._db.execute(
+                "ALTER TABLE prepared_call_recovery_events ADD COLUMN authenticator BLOB"
+            )
         self._db.execute(f"PRAGMA user_version = {self.SCHEMA_VERSION}")
+
+    def _insert_event(
+        self, *, record_id: str, record_version: int, event_type: str,
+        payload_json: str, created_at: str,
+    ) -> None:
+        canonical = json.dumps({
+            "record_id": record_id,
+            "record_version": record_version,
+            "event_type": event_type,
+            "payload_json": payload_json,
+            "created_at": created_at,
+        }, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        authenticator = self._protector.protect(
+            b"AIOS-H010-D3-AUDIT-EVENT-v1\\0" + canonical
+        )
+        if not isinstance(authenticator, bytes) or not authenticator:
+            raise RecoveryProtectionError("event protector must return non-empty bytes")
+        self._db.execute(
+            "INSERT INTO prepared_call_recovery_events(record_id, record_version, event_type, payload_json, created_at, authenticator) VALUES (?, ?, ?, ?, ?, ?)",
+            (record_id, record_version, event_type, payload_json, created_at, authenticator),
+        )
 
     def _load_row(self, row: sqlite3.Row) -> PreparedCallRecoveryRecord:
         raw = row["payload_json"]
@@ -358,9 +389,10 @@ class SQLitePreparedCallRecoveryStore:
                     "INSERT INTO prepared_call_recovery(record_id, record_version, state, payload_json, authenticator, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
                     (record.record_id, record.version, record.state.value, raw, mac, record.updated_at),
                 )
-                self._db.execute(
-                    "INSERT INTO prepared_call_recovery_events(record_id, record_version, event_type, payload_json, created_at) VALUES (?, ?, ?, ?, ?)",
-                    (record.record_id, record.version, "record.created", event, record.updated_at),
+                self._insert_event(
+                    record_id=record.record_id, record_version=record.version,
+                    event_type="record.created", payload_json=event,
+                    created_at=record.updated_at,
                 )
                 self._db.execute("COMMIT")
             except sqlite3.IntegrityError as exc:
@@ -433,9 +465,9 @@ class SQLitePreparedCallRecoveryStore:
                 )
                 if self._db.execute("SELECT changes()").fetchone()[0] != 1:
                     raise RecoveryVersionConflict("recovery record changed concurrently")
-                self._db.execute(
-                    "INSERT INTO prepared_call_recovery_events(record_id, record_version, event_type, payload_json, created_at) VALUES (?, ?, ?, ?, ?)",
-                    (record_id, updated.version, "record.transitioned", event, now),
+                self._insert_event(
+                    record_id=record_id, record_version=updated.version,
+                    event_type="record.transitioned", payload_json=event, created_at=now,
                 )
                 self._db.execute("COMMIT")
                 return updated
@@ -497,9 +529,9 @@ class SQLitePreparedCallRecoveryStore:
                 )
                 if self._db.execute("SELECT changes()").fetchone()[0] != 1:
                     raise RecoveryVersionConflict("recovery record changed concurrently")
-                self._db.execute(
-                    "INSERT INTO prepared_call_recovery_events(record_id, record_version, event_type, payload_json, created_at) VALUES (?, ?, ?, ?, ?)",
-                    (record_id, updated.version, "provider.operation_reference_recorded", event, now),
+                self._insert_event(
+                    record_id=record_id, record_version=updated.version,
+                    event_type="provider.operation_reference_recorded", payload_json=event, created_at=now,
                 )
                 self._db.execute("COMMIT")
                 return updated
@@ -580,9 +612,9 @@ class SQLitePreparedCallRecoveryStore:
                 )
                 if self._db.execute("SELECT changes()").fetchone()[0] != 1:
                     raise RecoveryVersionConflict("recovery record changed concurrently")
-                self._db.execute(
-                    "INSERT INTO prepared_call_recovery_events(record_id, record_version, event_type, payload_json, created_at) VALUES (?, ?, ?, ?, ?)",
-                    (record_id, updated.version, "provider.reconciliation_recorded", event, now),
+                self._insert_event(
+                    record_id=record_id, record_version=updated.version,
+                    event_type="provider.reconciliation_recorded", payload_json=event, created_at=now,
                 )
                 self._db.execute("COMMIT")
                 return updated
@@ -607,15 +639,37 @@ class SQLitePreparedCallRecoveryStore:
             raise ValueError("limit must be between 1 and 1000")
         with self._lock:
             rows = self._db.execute(
-                "SELECT event_id, record_id, record_version, event_type, payload_json, created_at FROM prepared_call_recovery_events WHERE record_id=? AND event_id>? ORDER BY event_id LIMIT ?",
+                "SELECT event_id, record_id, record_version, event_type, payload_json, created_at, authenticator FROM prepared_call_recovery_events WHERE record_id=? AND event_id>? ORDER BY event_id LIMIT ?",
                 (record_id, after_event_id, limit),
             ).fetchall()
         try:
-            return tuple({
-                "event_id": row["event_id"], "record_id": row["record_id"],
-                "record_version": row["record_version"], "event_type": row["event_type"],
-                "payload": json.loads(row["payload_json"]), "created_at": row["created_at"],
-            } for row in rows)
+            events = []
+            for row in rows:
+                if row["authenticator"] is None:
+                    integrity_status = "legacy_unverified"
+                else:
+                    canonical = json.dumps({
+                        "record_id": row["record_id"],
+                        "record_version": row["record_version"],
+                        "event_type": row["event_type"],
+                        "payload_json": row["payload_json"],
+                        "created_at": row["created_at"],
+                    }, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+                    if not self._protector.verify(
+                        b"AIOS-H010-D3-AUDIT-EVENT-v1\\0" + canonical,
+                        row["authenticator"],
+                    ):
+                        raise RecoveryIntegrityError(
+                            f"recovery audit event authentication failed: {row['event_id']}"
+                        )
+                    integrity_status = "verified"
+                events.append({
+                    "event_id": row["event_id"], "record_id": row["record_id"],
+                    "record_version": row["record_version"], "event_type": row["event_type"],
+                    "payload": json.loads(row["payload_json"]), "created_at": row["created_at"],
+                    "integrity_status": integrity_status,
+                })
+            return tuple(events)
         except json.JSONDecodeError as exc:
             raise RecoveryIntegrityError("stored recovery event JSON is malformed") from exc
 
