@@ -4,8 +4,8 @@ import multiprocessing
 import pytest
 
 from aios_harness.audit_outbox import (
-    AuditEnvelope, AuditEventConflict, AuditLeaseLost, AuditOutboxError,
-    SQLiteAuditOutbox,
+    AuditDispatcher, AuditEnvelope, AuditEventConflict, AuditLeaseLost,
+    AuditOutboxError, SQLiteAuditOutbox,
 )
 
 
@@ -141,3 +141,92 @@ def test_two_processes_cannot_claim_the_same_pending_event(tmp_path):
     claimed = [results.get(timeout=2) for _ in workers]
     assert sum(claimed) == 1
     assert SQLiteAuditOutbox(database).status().delivering == 1
+
+
+class RecordingSink:
+    def __init__(self):
+        self.event_ids = []
+    def deliver(self, envelope):
+        self.event_ids.append(envelope.event_id)
+
+
+class AcceptThenCrashSink:
+    def __init__(self, received):
+        self.received = received
+    def deliver(self, envelope):
+        self.received.append(envelope.event_id)
+        raise SystemExit("simulated process termination after sink acceptance")
+
+
+def test_dispatcher_delivers_then_acknowledges(tmp_path):
+    outbox = SQLiteAuditOutbox(str(tmp_path / "audit.db"))
+    outbox.enqueue(make_event())
+    now = datetime.now(timezone.utc) + timedelta(seconds=1)
+    sink = RecordingSink()
+    dispatcher = AuditDispatcher(
+        outbox, sink, worker_id="dispatcher-a", clock=lambda: now,
+    )
+    result = dispatcher.dispatch_once()
+    assert result.outcome == "delivered"
+    assert result.event_id == "audit:1"
+    assert sink.event_ids == ["audit:1"]
+    assert outbox.status().delivered == 1
+
+
+def test_dispatcher_records_bounded_retry_without_leaking_sink_error(tmp_path):
+    class FailingSink:
+        def deliver(self, envelope):
+            raise RuntimeError("private payload and credentials must not be persisted")
+
+    outbox = SQLiteAuditOutbox(str(tmp_path / "audit.db"))
+    outbox.enqueue(make_event())
+    now = datetime.now(timezone.utc) + timedelta(seconds=1)
+    dispatcher = AuditDispatcher(
+        outbox, FailingSink(), worker_id="dispatcher-a",
+        base_retry_seconds=10, max_retry_seconds=10,
+        clock=lambda: now,
+    )
+    result = dispatcher.dispatch_once()
+    assert result.outcome == "pending"
+    assert result.attempt_count == 1
+    assert outbox.status().pending == 1
+    with outbox._db() as db:
+        row = db.execute(
+            "SELECT last_error_code FROM aios_audit_outbox WHERE event_id='audit:1'"
+        ).fetchone()
+    assert row["last_error_code"] == "sink_delivery_failed"
+
+
+def test_sink_acceptance_before_crash_causes_safe_same_id_redelivery(tmp_path):
+    outbox = SQLiteAuditOutbox(str(tmp_path / "audit.db"))
+    outbox.enqueue(make_event())
+    t0 = datetime.now(timezone.utc) + timedelta(seconds=1)
+    received = []
+    first = AuditDispatcher(
+        outbox, AcceptThenCrashSink(received), worker_id="worker-crashed",
+        lease_seconds=5, clock=lambda: t0,
+    )
+    with pytest.raises(SystemExit):
+        first.dispatch_once()
+    assert outbox.status().delivering == 1
+
+    second_sink = RecordingSink()
+    second = AuditDispatcher(
+        outbox, second_sink, worker_id="worker-restarted",
+        lease_seconds=5, clock=lambda: t0 + timedelta(seconds=6),
+    )
+    result = second.dispatch_once()
+    assert result.outcome == "delivered"
+    assert received == ["audit:1"]
+    assert second_sink.event_ids == ["audit:1"]
+    assert outbox.status().delivered == 1
+
+
+def test_expired_worker_cannot_ack_even_before_another_worker_reclaims(tmp_path):
+    outbox = SQLiteAuditOutbox(str(tmp_path / "audit.db"))
+    outbox.enqueue(make_event())
+    t0 = datetime.now(timezone.utc) + timedelta(seconds=1)
+    delivery = outbox.claim_next("worker-a", now=t0, lease_seconds=1)
+    assert delivery is not None
+    with pytest.raises(AuditLeaseLost):
+        outbox.acknowledge(delivery, now=t0 + timedelta(seconds=2))
