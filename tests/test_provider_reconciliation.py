@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import pytest
+from datetime import datetime, timedelta, timezone
 
 from aios_harness.contracts import SideEffectClass
 from aios_harness.gateway import (
@@ -41,7 +42,10 @@ def _gateway(adapter, *, evidence_verifier=None):
         side_effect_class=SideEffectClass.CONSEQUENTIAL,
     )
     registry.register(spec, adapter)
-    return ToolGateway(registry, AllowAll(), evidence_verifier=evidence_verifier), spec
+    return ToolGateway(
+        registry, AllowAll(), evidence_verifier=evidence_verifier,
+        expected_verifier_identity="verifier:test" if evidence_verifier is not None else None,
+    ), spec
 
 
 def test_provider_lookup_is_typed_read_only_and_bound_to_exact_tool_spec():
@@ -153,7 +157,11 @@ def test_only_independent_verifier_can_upgrade_provider_evidence_trust():
             self.observations.append(observation)
             assert observation.evidence_trust is ProviderEvidenceTrust.UNVERIFIED
             assert observation.adapter_identity.endswith(".LookupAdapter")
-            return ProviderEvidenceTrust.EXTERNALLY_VERIFIED
+            from aios_harness.provider_reconciliation import EvidenceVerificationResult
+            return EvidenceVerificationResult(
+                trust=ProviderEvidenceTrust.EXTERNALLY_VERIFIED,
+                verifier_identity="verifier:test", verified_at=datetime.now(timezone.utc),
+            )
 
     verifier = IndependentVerifier()
     adapter = LookupAdapter(ProviderLookupResult(
@@ -173,7 +181,11 @@ def test_only_independent_verifier_can_upgrade_provider_evidence_trust():
 def test_invalid_independent_verifier_result_fails_closed():
     class InvalidVerifier:
         def verify(self, observation):
-            return "EXTERNALLY_VERIFIED"
+            from aios_harness.provider_reconciliation import EvidenceVerificationResult
+            return EvidenceVerificationResult(
+                trust=ProviderEvidenceTrust.EXTERNALLY_VERIFIED,
+                verifier_identity="verifier:test", verified_at=datetime.now(timezone.utc),
+            )
 
     adapter = LookupAdapter(ProviderLookupResult(ProviderOperationOutcome.SUCCEEDED))
     gateway, spec = _gateway(adapter, evidence_verifier=InvalidVerifier())
@@ -183,3 +195,56 @@ def test_invalid_independent_verifier_result_fails_closed():
             tool_spec_digest=_tool_spec_digest(spec), provider_operation_ref="provider-op:1",
         )
     assert adapter.invoke_calls == []
+
+
+def test_stale_verifier_timestamp_is_rejected():
+    from aios_harness.provider_reconciliation import EvidenceVerificationResult, ProviderEvidenceTrust
+
+    class StaleVerifier:
+        def verify(self, observation):
+            return EvidenceVerificationResult(
+                trust=ProviderEvidenceTrust.EXTERNALLY_VERIFIED,
+                verifier_identity="verifier:test",
+                verified_at=datetime.now(timezone.utc) - timedelta(minutes=10),
+            )
+
+    gateway, spec = _gateway(LookupAdapter(ProviderLookupResult(ProviderOperationOutcome.SUCCEEDED)), evidence_verifier=StaleVerifier())
+    with pytest.raises(PermissionDecisionInvalid, match="freshness"):
+        gateway.lookup_provider_operation(tool_name="billing", tool_version="v2", action="charge", tool_spec_digest=_tool_spec_digest(spec), provider_operation_ref="provider-op:stale")
+
+
+def test_verifier_identity_mismatch_is_rejected():
+    from aios_harness.provider_reconciliation import EvidenceVerificationResult, ProviderEvidenceTrust
+
+    class WrongIdentityVerifier:
+        def verify(self, observation):
+            return EvidenceVerificationResult(ProviderEvidenceTrust.EXTERNALLY_VERIFIED, "verifier:other", datetime.now(timezone.utc))
+
+    gateway, spec = _gateway(LookupAdapter(ProviderLookupResult(ProviderOperationOutcome.SUCCEEDED)), evidence_verifier=WrongIdentityVerifier())
+    with pytest.raises(PermissionDecisionInvalid, match="identity"):
+        gateway.lookup_provider_operation(tool_name="billing", tool_version="v2", action="charge", tool_spec_digest=_tool_spec_digest(spec), provider_operation_ref="provider-op:identity")
+
+
+def test_duplicate_verified_evidence_digest_is_rejected():
+    from aios_harness.provider_reconciliation import EvidenceVerificationResult, ProviderEvidenceTrust
+
+    class Verifier:
+        def verify(self, observation):
+            return EvidenceVerificationResult(ProviderEvidenceTrust.EXTERNALLY_VERIFIED, "verifier:test", datetime.now(timezone.utc))
+
+    adapter = LookupAdapter(ProviderLookupResult(ProviderOperationOutcome.SUCCEEDED, evidence_ref="same-evidence"))
+    gateway, spec = _gateway(adapter, evidence_verifier=Verifier())
+    kwargs = dict(tool_name="billing", tool_version="v2", action="charge", tool_spec_digest=_tool_spec_digest(spec), provider_operation_ref="provider-op:duplicate")
+    gateway.lookup_provider_operation(**kwargs)
+    with pytest.raises(PermissionDecisionInvalid, match="duplicate"):
+        gateway.lookup_provider_operation(**kwargs)
+
+
+def test_verifier_exception_fails_closed():
+    class BrokenVerifier:
+        def verify(self, observation):
+            raise RuntimeError("verification unavailable")
+
+    gateway, spec = _gateway(LookupAdapter(ProviderLookupResult(ProviderOperationOutcome.SUCCEEDED)), evidence_verifier=BrokenVerifier())
+    with pytest.raises(RuntimeError, match="verification unavailable"):
+        gateway.lookup_provider_operation(tool_name="billing", tool_version="v2", action="charge", tool_spec_digest=_tool_spec_digest(spec), provider_operation_ref="provider-op:error")
