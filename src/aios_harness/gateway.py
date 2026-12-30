@@ -13,7 +13,9 @@ from threading import RLock
 from typing import Any, Mapping, Protocol
 
 from .contracts import SideEffectClass, ToolCall, ToolOutcome, ToolResult
-from .provider_reconciliation import ProviderLookupResult, ProviderOperationLookup
+from .provider_reconciliation import (
+    ProviderEvidenceTrust, ProviderLookupResult, ProviderOperationLookup,
+)
 
 
 class GatewayError(RuntimeError):
@@ -777,9 +779,7 @@ class ToolGateway:
         return replace(
             result, adapter_identity=adapter_identity, observed_at=observed_at,
             evidence_digest=evidence_digest,
-            evidence_trust=__import__(
-                "aios_harness.provider_reconciliation", fromlist=["ProviderEvidenceTrust"]
-            ).ProviderEvidenceTrust.UNVERIFIED,
+            evidence_trust=ProviderEvidenceTrust.UNVERIFIED,
         )
 
     @staticmethod
