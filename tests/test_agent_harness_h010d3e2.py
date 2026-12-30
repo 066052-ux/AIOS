@@ -2321,15 +2321,16 @@ def test_e4_restore_contract_failure_does_not_leak_registered_h003_handle(tmp_pa
     def fail_contract(**_kwargs):
         raise RuntimeError("injected restored-handle contract construction failure")
 
+    prepared_before = dict(runtime.tool_gateway._prepared)
     monkeypatch.setattr(gateway_module, "PreparedToolCall", fail_contract)
     with pytest.raises(RuntimeError, match="injected restored-handle contract construction failure"):
         runtime.recovery_coordinator.restore(
             pending.recovery_record_id, request.tool_request,
         )
 
-    # Restore failed before the capability became visible to the caller; no
-    # process-local H003 handle may remain registered and unreachable.
-    assert runtime.tool_gateway._prepared == {}
+    # The pre-existing pending handle belongs to the original runtime; failed
+    # restoration must not add a second, unreachable process-local capability.
+    assert runtime.tool_gateway._prepared == prepared_before
     assert runtime.recovery_coordinator.recovery_store.get(
         pending.recovery_record_id
     ).state is PreparedCallState.APPROVED
