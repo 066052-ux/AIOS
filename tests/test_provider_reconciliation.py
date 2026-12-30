@@ -181,11 +181,7 @@ def test_only_independent_verifier_can_upgrade_provider_evidence_trust():
 def test_invalid_independent_verifier_result_fails_closed():
     class InvalidVerifier:
         def verify(self, observation):
-            from aios_harness.provider_reconciliation import EvidenceVerificationResult
-            return EvidenceVerificationResult(
-                trust=ProviderEvidenceTrust.EXTERNALLY_VERIFIED,
-                verifier_identity="verifier:test", verified_at=datetime.now(timezone.utc),
-            )
+            return "EXTERNALLY_VERIFIED"
 
     adapter = LookupAdapter(ProviderLookupResult(ProviderOperationOutcome.SUCCEEDED))
     gateway, spec = _gateway(adapter, evidence_verifier=InvalidVerifier())
