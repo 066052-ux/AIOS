@@ -487,3 +487,61 @@ def test_supervisor_stop_timeout_reports_inflight_worker_then_completes(tmp_path
 def test_supervisor_rejects_excessive_worker_count():
     with pytest.raises(ValueError, match="between 1 and 32"):
         AuditWorkerSupervisor(lambda worker_id: None, worker_count=33)
+
+
+def test_supervisor_restarts_failed_worker_with_bounded_backoff(tmp_path):
+    outbox = SQLiteAuditOutbox(str(tmp_path / "audit-supervisor-restart-failure.db"))
+    attempts = []
+    def factory(worker_id):
+        attempts.append(worker_id)
+        if len(attempts) == 1:
+            raise RuntimeError("private sink endpoint")
+        return AuditWorker(
+            AuditDispatcher(outbox, RecordingSink(), worker_id=worker_id),
+            idle_wait_seconds=0.005,
+        )
+
+    supervisor = AuditWorkerSupervisor(
+        factory, worker_count=1, max_restarts=2,
+        restart_backoff_seconds=0.001, max_restart_backoff_seconds=0.002,
+    )
+    supervisor.start()
+    deadline = time.monotonic() + 2
+    while len(attempts) < 2 and time.monotonic() < deadline:
+        time.sleep(0.001)
+    report = supervisor.stop(timeout_seconds=2)
+    assert len(attempts) == 2
+    assert report.restart_attempts == 1
+    assert report.failed_workers == 1
+    assert report.completed_workers == 1
+    assert report.alive_workers == 0
+
+
+def test_supervisor_exhausts_restart_budget_without_unbounded_retries():
+    attempts = []
+    def factory(worker_id):
+        attempts.append(worker_id)
+        raise RuntimeError("must not be surfaced")
+
+    supervisor = AuditWorkerSupervisor(
+        factory, worker_count=2, max_restarts=1,
+        restart_backoff_seconds=0, max_restart_backoff_seconds=0,
+    )
+    supervisor.start()
+    report = supervisor.stop(timeout_seconds=2)
+    assert len(attempts) == 4
+    assert report.failed_workers == 4
+    assert report.restart_attempts == 2
+    assert report.completed_workers == 0
+    assert report.alive_workers == 0
+
+
+def test_supervisor_rejects_invalid_restart_policy():
+    with pytest.raises(ValueError, match="max_restarts"):
+        AuditWorkerSupervisor(lambda worker_id: None, max_restarts=11)
+    with pytest.raises(ValueError, match="backoff"):
+        AuditWorkerSupervisor(
+            lambda worker_id: None,
+            restart_backoff_seconds=2,
+            max_restart_backoff_seconds=1,
+        )
