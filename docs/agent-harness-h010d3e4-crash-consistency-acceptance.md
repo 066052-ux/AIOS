@@ -319,7 +319,7 @@ A first standalone implementation slice now exists in `src/aios_harness/audit_ou
 - SQLite durable enqueue with stable event-ID deduplication and conflict detection.
 - Atomic `BEGIN IMMEDIATE` worker claims, lease expiry/reclaim, and lease-token fencing for acknowledge/fail.
 - Bounded error-code storage, retry scheduling, dead-letter transition, and explicit dead-letter replay.
-- Metadata key allowlist and bounded identifier syntax validation. This is input-shape validation, not a PII/secret detector; producers must supply controlled internal codes only.
+- Metadata is restricted to four allowlisted fields (`component`, `outcome`, `reason_code`, `action`); values must be lowercase controlled codes, and `outcome` uses a fixed enum. Arbitrary scope references and free-form metadata are rejected. This is still not a general PII/secret detector; producers must use non-sensitive internal codes.
 - `AuditSink` protocol and bounded `AuditDispatcher.dispatch_once()` are implemented. The dispatcher performs one claim/deliver/ack attempt, applies capped exponential retry scheduling, and stores a fixed error code rather than exception text. `AuditWorker` adds a cooperative polling loop with stop-signal support, bounded batch mode, and delivery/retry/dead-letter/lease-loss counters. The caller still owns thread/process supervision and a concrete production sink adapter.
 - Lease expiry is enforced on acknowledgement and failure transitions; an expired owner cannot mutate a delivery even before another worker reclaims it.
 
