@@ -3,7 +3,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-import json, re, sqlite3, uuid
+import json, re, sqlite3, threading, time, uuid
 from pathlib import Path
 from typing import Any, Callable, Mapping, Protocol
 
@@ -303,3 +303,90 @@ class AuditWorker:
             elif result.outcome == "lease_lost":
                 lease_lost += 1
         return AuditWorkerReport(dispatched, delivered, retried, dead, lease_lost, stop_signal.is_set())
+
+
+@dataclass(frozen=True)
+class AuditSupervisorReport:
+    worker_count: int
+    alive_workers: int
+    completed_workers: int
+    failed_workers: int
+    worker_reports: tuple[AuditWorkerReport, ...]
+
+
+class AuditWorkerSupervisor:
+    """Bounded in-process thread supervisor; process-level orchestration stays external."""
+    def __init__(
+        self,
+        worker_factory: Callable[[str], AuditWorker],
+        *,
+        worker_count: int = 1,
+        worker_id_prefix: str = "audit-worker",
+    ) -> None:
+        if not callable(worker_factory):
+            raise ValueError("worker_factory must be callable")
+        if isinstance(worker_count, bool) or not isinstance(worker_count, int) or worker_count < 1 or worker_count > 32:
+            raise ValueError("worker_count must be between 1 and 32")
+        if not isinstance(worker_id_prefix, str) or not _CODE.fullmatch(worker_id_prefix):
+            raise ValueError("worker_id_prefix must be a controlled lowercase code")
+        self.worker_factory = worker_factory
+        self.worker_count = worker_count
+        self.worker_id_prefix = worker_id_prefix
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._threads: list[threading.Thread] = []
+        self._reports: list[AuditWorkerReport] = []
+        self._failures = 0
+        self._started = False
+
+    def start(self) -> None:
+        with self._lock:
+            if any(thread.is_alive() for thread in self._threads):
+                raise AuditOutboxError("supervisor is already running")
+            self._stop = threading.Event()
+            self._threads = []
+            self._reports = []
+            self._failures = 0
+            self._started = True
+            for index in range(self.worker_count):
+                worker_id = f"{self.worker_id_prefix}-{index + 1}"
+                thread = threading.Thread(
+                    target=self._run_worker,
+                    args=(worker_id,),
+                    name=worker_id,
+                    daemon=True,
+                )
+                self._threads.append(thread)
+                thread.start()
+
+    def _run_worker(self, worker_id: str) -> None:
+        try:
+            worker = self.worker_factory(worker_id)
+            if not isinstance(worker, AuditWorker):
+                raise TypeError("worker_factory must return AuditWorker")
+            report = worker.run(self._stop)
+            with self._lock:
+                self._reports.append(report)
+        except Exception:
+            with self._lock:
+                self._failures += 1
+
+    def stop(self, *, timeout_seconds: float = 10.0) -> AuditSupervisorReport:
+        if isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, (int, float)) or timeout_seconds < 0:
+            raise ValueError("timeout_seconds must be non-negative")
+        self._stop.set()
+        deadline = time.monotonic() + float(timeout_seconds)
+        for thread in self._threads:
+            thread.join(max(0.0, deadline - time.monotonic()))
+        return self.status()
+
+    def status(self) -> AuditSupervisorReport:
+        with self._lock:
+            alive = sum(thread.is_alive() for thread in self._threads)
+            return AuditSupervisorReport(
+                self.worker_count if self._started else 0,
+                alive,
+                len(self._reports),
+                self._failures,
+                tuple(self._reports),
+            )
