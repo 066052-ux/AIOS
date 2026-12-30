@@ -6,7 +6,7 @@ import copy
 import json
 import uuid
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from enum import Enum
 from math import isfinite
 from threading import RLock
@@ -14,7 +14,7 @@ from typing import Any, Mapping, Protocol
 
 from .contracts import SideEffectClass, ToolCall, ToolOutcome, ToolResult
 from .provider_reconciliation import (
-    ProviderEvidenceTrust, ProviderLookupResult, ProviderOperationLookup, ProviderEvidenceVerifier,
+    ProviderEvidenceTrust, ProviderLookupResult, ProviderOperationLookup, ProviderEvidenceVerifier, EvidenceVerificationResult,
 )
 
 
@@ -431,6 +431,8 @@ class ToolGateway:
         approval_verifier: ApprovalVerifier | None = None,
         prepared_call_restore_authorizer: PreparedCallRestoreAuthorizer | None = None,
         evidence_verifier: ProviderEvidenceVerifier | None = None,
+        expected_verifier_identity: str | None = None,
+        evidence_max_age_seconds: float = 300.0,
         max_prepared_calls: int = 1024,
     ) -> None:
         if not isinstance(registry, ToolRegistry):
@@ -450,7 +452,15 @@ class ToolGateway:
             raise ValueError("prepared_call_restore_authorizer must implement authorize_restore")
         if evidence_verifier is not None and not callable(getattr(evidence_verifier, "verify", None)):
             raise ValueError("evidence_verifier must implement verify")
+        if evidence_verifier is not None and (not isinstance(expected_verifier_identity, str) or not expected_verifier_identity.strip()):
+            raise ValueError("expected_verifier_identity is required with evidence_verifier")
+        if isinstance(evidence_max_age_seconds, bool) or not isinstance(evidence_max_age_seconds, (int, float)) or not isfinite(evidence_max_age_seconds) or evidence_max_age_seconds <= 0:
+            raise ValueError("evidence_max_age_seconds must be finite and positive")
         self._evidence_verifier = evidence_verifier
+        self._expected_verifier_identity = expected_verifier_identity
+        self._evidence_max_age = timedelta(seconds=evidence_max_age_seconds)
+        self._verified_evidence_digests: set[str] = set()
+        self._evidence_lock = RLock()
         self._approval_verifier = approval_verifier
         self._prepared_call_restore_authorizer = prepared_call_restore_authorizer
         self._prepared: dict[str, _PreparedState] = {}
@@ -789,9 +799,27 @@ class ToolGateway:
         )
         trust = ProviderEvidenceTrust.UNVERIFIED
         if self._evidence_verifier is not None:
-            trust = self._evidence_verifier.verify(normalized)
-            if not isinstance(trust, ProviderEvidenceTrust):
-                raise PermissionDecisionInvalid("evidence verifier returned an invalid trust level")
+            if evidence_digest is None:
+                raise PermissionDecisionInvalid("evidence digest is required for independent verification")
+            with self._evidence_lock:
+                if evidence_digest in self._verified_evidence_digests:
+                    raise PermissionDecisionInvalid("duplicate provider evidence rejected")
+            verification = self._evidence_verifier.verify(normalized)
+            if not isinstance(verification, EvidenceVerificationResult):
+                raise PermissionDecisionInvalid("evidence verifier returned an invalid result")
+            now = datetime.now(timezone.utc)
+            age = now - verification.verified_at.astimezone(timezone.utc)
+            if age < timedelta(seconds=-5) or age > self._evidence_max_age:
+                raise PermissionDecisionInvalid("evidence verification timestamp is outside the allowed freshness window")
+            if verification.verifier_identity != self._expected_verifier_identity:
+                raise PermissionDecisionInvalid("evidence verifier identity mismatch")
+            if verification.trust is ProviderEvidenceTrust.UNVERIFIED:
+                raise PermissionDecisionInvalid("independent verifier did not establish evidence trust")
+            with self._evidence_lock:
+                if evidence_digest in self._verified_evidence_digests:
+                    raise PermissionDecisionInvalid("duplicate provider evidence rejected")
+                self._verified_evidence_digests.add(evidence_digest)
+            trust = verification.trust
         return replace(normalized, evidence_trust=trust)
 
     @staticmethod
