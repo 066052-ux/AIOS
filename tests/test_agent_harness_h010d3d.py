@@ -483,6 +483,22 @@ def test_recovery_audit_events_are_authenticated_and_tampering_is_detected(tmp_p
     recovery.close()
 
 
+def test_recovery_audit_event_deletion_is_detected(tmp_path):
+    recovery, approval_store, approval, adapter, coordinator, record, tool = _create_consumed_unknown_call(tmp_path)
+
+    recovery._db.execute("DROP TRIGGER prepared_call_recovery_events_no_delete")
+    recovery._db.execute(
+        "DELETE FROM prepared_call_recovery_events WHERE record_id=? AND record_version=?",
+        (record.record_id, 2),
+    )
+
+    with pytest.raises(RecoveryIntegrityError, match="sequence is incomplete"):
+        recovery.list_events(record.record_id)
+
+    approval._store._connection.close()
+    recovery.close()
+
+
 def test_provider_reconciliation_compare_and_swap_allows_only_one_concurrent_writer(tmp_path):
     recovery, approval_store, approval, adapter, coordinator, record, tool = _create_consumed_unknown_call(tmp_path)
     current = recovery.get(record.record_id)
