@@ -528,14 +528,16 @@ def test_unverified_provider_failure_does_not_finalize_recovery_state(tmp_path):
     adapter.lookup_result = ProviderLookupResult(ProviderOperationOutcome.FAILED)
     failed = coordinator.reconcile_provider_operation(record.record_id, tool)
     assert failed.record.state is PreparedCallState.UNKNOWN
-    assert failed.record.provider_reconciliation_outcome == "UNKNOWN"
+    assert failed.record.provider_reconciliation_outcome == "FAILED"
     assert failed.lookup_result.outcome is ProviderOperationOutcome.FAILED
+    assert failed.business_outcome.value == "NOT_ASSESSED"
     assert failed.lookup_result.evidence_trust.value == "UNVERIFIED"
 
     adapter.lookup_result = ProviderLookupResult(ProviderOperationOutcome.SUCCEEDED)
     succeeded = coordinator.reconcile_provider_operation(record.record_id, tool)
     assert succeeded.record.state is PreparedCallState.UNKNOWN
-    assert succeeded.record.provider_reconciliation_outcome == "UNKNOWN"
+    assert succeeded.record.provider_reconciliation_outcome == "SUCCEEDED"
+    assert succeeded.business_outcome.value == "NOT_ASSESSED"
 
     assert len(adapter.calls) == 1
     assert len(adapter.lookup_calls) == 2
