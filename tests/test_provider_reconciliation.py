@@ -1,0 +1,100 @@
+from __future__ import annotations
+
+import pytest
+
+from aios_harness.contracts import SideEffectClass
+from aios_harness.gateway import (
+    PermissionUnavailable, PermissionDecisionInvalid, ToolGateway, ToolRegistry,
+    ToolSpec, _tool_spec_digest,
+)
+from aios_harness.provider_reconciliation import (
+    ProviderLookupResult, ProviderOperationOutcome,
+)
+
+
+class AllowAll:
+    def evaluate(self, request):
+        raise AssertionError("provider lookup must not evaluate or execute a tool request")
+
+
+class LookupAdapter:
+    def __init__(self, result=None):
+        self.result = result or ProviderLookupResult(ProviderOperationOutcome.PENDING)
+        self.lookup_calls = []
+        self.invoke_calls = []
+
+    def lookup_operation(self, provider_operation_ref):
+        self.lookup_calls.append(provider_operation_ref)
+        return self.result
+
+    def invoke(self, call, *, timeout_seconds):
+        self.invoke_calls.append(call)
+        raise AssertionError("provider lookup must never invoke the adapter")
+
+
+def _gateway(adapter):
+    registry = ToolRegistry()
+    spec = ToolSpec(
+        "billing", "v2", "charge",
+        {"type": "object", "properties": {"amount": {"type": "number"}},
+         "required": ["amount"], "additionalProperties": False},
+        side_effect_class=SideEffectClass.CONSEQUENTIAL,
+    )
+    registry.register(spec, adapter)
+    return ToolGateway(registry, AllowAll()), spec
+
+
+def test_provider_lookup_is_typed_read_only_and_bound_to_exact_tool_spec():
+    adapter = LookupAdapter()
+    gateway, spec = _gateway(adapter)
+
+    result = gateway.lookup_provider_operation(
+        tool_name="billing", tool_version="v2", action="charge",
+        tool_spec_digest=_tool_spec_digest(spec),
+        provider_operation_ref="provider-op:opaque-123",
+    )
+
+    assert result.outcome is ProviderOperationOutcome.PENDING
+    assert adapter.lookup_calls == ["provider-op:opaque-123"]
+    assert adapter.invoke_calls == []
+
+
+def test_provider_lookup_rejects_tool_spec_fingerprint_mismatch():
+    adapter = LookupAdapter()
+    gateway, _ = _gateway(adapter)
+
+    with pytest.raises(PermissionDecisionInvalid):
+        gateway.lookup_provider_operation(
+            tool_name="billing", tool_version="v2", action="charge",
+            tool_spec_digest="0" * 64, provider_operation_ref="provider-op:1",
+        )
+
+    assert adapter.lookup_calls == []
+    assert adapter.invoke_calls == []
+
+
+def test_provider_lookup_fails_closed_when_adapter_has_no_lookup_capability():
+    class InvokeOnly:
+        def invoke(self, call, *, timeout_seconds):
+            raise AssertionError("must not invoke")
+
+    gateway, spec = _gateway(InvokeOnly())
+
+    with pytest.raises(PermissionUnavailable):
+        gateway.lookup_provider_operation(
+            tool_name="billing", tool_version="v2", action="charge",
+            tool_spec_digest=_tool_spec_digest(spec), provider_operation_ref="provider-op:1",
+        )
+
+
+def test_provider_lookup_rejects_untyped_adapter_response():
+    adapter = LookupAdapter(result="SUCCEEDED")
+    gateway, spec = _gateway(adapter)
+
+    with pytest.raises(PermissionDecisionInvalid):
+        gateway.lookup_provider_operation(
+            tool_name="billing", tool_version="v2", action="charge",
+            tool_spec_digest=_tool_spec_digest(spec), provider_operation_ref="provider-op:1",
+        )
+
+    assert adapter.invoke_calls == []
