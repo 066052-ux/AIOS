@@ -1,5 +1,6 @@
 from datetime import datetime, timedelta, timezone
 import multiprocessing
+import os
 
 import pytest
 
@@ -243,3 +244,48 @@ def test_expired_worker_cannot_fail_delivery_after_lease_deadline(tmp_path):
             delivery, error_code="sink_delivery_failed",
             retry_at=t0 + timedelta(seconds=3), now=t0 + timedelta(seconds=2),
         )
+
+
+class FileAcceptThenCrashSink:
+    def __init__(self, receiver_log):
+        self.receiver_log = receiver_log
+    def deliver(self, envelope):
+        with open(self.receiver_log, "a", encoding="utf-8") as handle:
+            handle.write(envelope.event_id + "\\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os._exit(23)
+
+
+def _crash_dispatch_process(database, receiver_log, at):
+    outbox = SQLiteAuditOutbox(database)
+    dispatcher = AuditDispatcher(
+        outbox, FileAcceptThenCrashSink(receiver_log),
+        worker_id="crashed-process", lease_seconds=5, clock=lambda: at,
+    )
+    dispatcher.dispatch_once()
+
+
+def test_real_process_crash_after_sink_acceptance_redelivers_stable_event_id(tmp_path):
+    database = str(tmp_path / "audit-crash.db")
+    receiver_log = str(tmp_path / "receiver.log")
+    SQLiteAuditOutbox(database).enqueue(make_event())
+    at = datetime.now(timezone.utc) + timedelta(seconds=1)
+    ctx = multiprocessing.get_context("spawn")
+    worker = ctx.Process(
+        target=_crash_dispatch_process, args=(database, receiver_log, at),
+    )
+    worker.start()
+    worker.join(timeout=10)
+    assert worker.exitcode == 23
+    assert open(receiver_log, encoding="utf-8").read().splitlines() == ["audit:1"]
+    assert SQLiteAuditOutbox(database).status().delivering == 1
+
+    restarted = AuditDispatcher(
+        SQLiteAuditOutbox(database), RecordingSink(),
+        worker_id="restarted-process", lease_seconds=5,
+        clock=lambda: at + timedelta(seconds=6),
+    )
+    result = restarted.dispatch_once()
+    assert result.outcome == "delivered"
+    assert SQLiteAuditOutbox(database).status().delivered == 1
