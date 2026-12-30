@@ -311,3 +311,17 @@ Accordingly, the existing H007 unit and integration tests establish review/telem
 **Semantic boundary:** a future outbox can provide durable at-least-once delivery attempts. It cannot independently guarantee exactly-once effects at an arbitrary external sink. The receiver must support idempotent ingestion keyed by the stable event ID, and the unavoidable send/ack crash window must remain explicit.
 
 Do not label H007 external audit delivery complete until the outbox, worker ownership, retry/dead-letter path, process-restart tests, and exact-head CI evidence exist. This section is a gap specification, not an implementation claim.
+
+### H007 durable outbox implementation slice (2026-12-30)
+
+A first standalone implementation slice now exists in `src/aios_harness/audit_outbox.py`:
+
+- SQLite durable enqueue with stable event-ID deduplication and conflict detection.
+- Atomic `BEGIN IMMEDIATE` worker claims, lease expiry/reclaim, and lease-token fencing for acknowledge/fail.
+- Bounded error-code storage, retry scheduling, dead-letter transition, and explicit dead-letter replay.
+- Strict metadata key/value validation; raw tool arguments and credentials are not accepted as fields by the outbox contract.
+- Sink/network I/O remains caller-owned. The module does not yet provide a production sink adapter, background dispatcher, backoff policy, or external receiver idempotency contract.
+
+Focused tests cover reopen durability, duplicate/conflicting enqueue, metadata rejection, lease expiry and stale-worker fencing, retry/dead-letter/replay, and independent-process claim contention. The latest test commit is awaiting exact-head CI; no H007 delivery acceptance row is promoted to PASS until that CI succeeds and the remaining sink/ack crash-window tests are added.
+
+The delivery guarantee remains at-least-once attempts only. A crash after external sink acceptance and before local acknowledgement can cause redelivery; receiver-side idempotency keyed by event ID is mandatory.
