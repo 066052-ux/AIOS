@@ -13,6 +13,7 @@ from threading import RLock
 from typing import Any, Mapping, Protocol
 
 from .contracts import SideEffectClass, ToolCall, ToolOutcome, ToolResult
+from .provider_reconciliation import ProviderLookupResult, ProviderOperationLookup
 
 
 class GatewayError(RuntimeError):
@@ -737,6 +738,28 @@ class ToolGateway:
                 completed_at=completed, retryable=retryable, error_code=error_code,
             )
             return GatewayResult(call, normalized)
+
+    def lookup_provider_operation(
+        self, *, tool_name: str, tool_version: str, action: str,
+        tool_spec_digest: str, provider_operation_ref: str,
+    ) -> ProviderLookupResult:
+        """Query provider state without restoring or invoking a tool capability."""
+        if not isinstance(provider_operation_ref, str) or not provider_operation_ref.strip():
+            raise ValueError("provider_operation_ref must be a non-empty opaque identifier")
+        if not isinstance(tool_spec_digest, str) or not tool_spec_digest.strip():
+            raise ValueError("tool_spec_digest must be a non-empty digest")
+        spec, adapter = self._registry.resolve(tool_name, tool_version, action)
+        if _tool_spec_digest(spec) != tool_spec_digest:
+            raise PermissionDecisionInvalid("provider lookup ToolSpec fingerprint mismatch")
+        lookup = getattr(adapter, "lookup_operation", None)
+        if not callable(lookup):
+            raise PermissionUnavailable("adapter does not support provider operation lookup")
+        if not isinstance(adapter, ProviderOperationLookup):
+            raise PermissionUnavailable("adapter does not implement the typed provider lookup contract")
+        result = lookup(provider_operation_ref)
+        if not isinstance(result, ProviderLookupResult):
+            raise PermissionDecisionInvalid("adapter returned an invalid provider lookup result")
+        return result
 
     @staticmethod
     def _validate_decision(
