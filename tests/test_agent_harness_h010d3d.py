@@ -94,7 +94,7 @@ def make_stack(tmp_path, *, outcome=ToolOutcome.SUCCEEDED, key=b"k" * 32, schema
     )
     coordinator = PreparedCallRecoveryCoordinator(
         recovery_store=recovery_store, approval_service=approval,
-        tool_gateway=gateway, restore_authorizer=authorizer,
+        tool_gateway=gateway,
     )
     return recovery_store, approval_store, approval, registry, adapter, policy, gateway, coordinator
 
@@ -125,7 +125,7 @@ def test_durable_restore_after_restart_consumes_original_approval_once(tmp_path)
     )
     coordinator2 = PreparedCallRecoveryCoordinator(
         recovery_store=recovery, approval_service=approval2,
-        tool_gateway=gateway2, restore_authorizer=authorizer2,
+        tool_gateway=gateway2,
     )
     result = coordinator2.execute_approved(record.record_id, tool)
 
@@ -254,7 +254,7 @@ def test_changed_registered_tool_schema_fails_closed_after_restart(tmp_path):
     )
     changed_coordinator = PreparedCallRecoveryCoordinator(
         recovery_store=recovery, approval_service=approval,
-        tool_gateway=changed_gateway, restore_authorizer=changed_authorizer,
+        tool_gateway=changed_gateway,
     )
     with pytest.raises(ToolSchemaError):
         changed_coordinator.restore(record.record_id, tool)

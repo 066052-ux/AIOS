@@ -86,7 +86,7 @@ def make_runtime(tmp_path, *, outcome=ToolOutcome.SUCCEEDED):
     )
     coordinator = PreparedCallRecoveryCoordinator(
         recovery_store=recovery_store, approval_service=approval,
-        tool_gateway=gateway, restore_authorizer=restore_authorizer,
+        tool_gateway=gateway,
     )
     checkpoints = InMemoryCheckpointStore()
     runtime = ApprovalGatedToolRuntime(

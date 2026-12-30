@@ -88,7 +88,7 @@ def make_case(tmp_path):
     )
     coordinator = PreparedCallRecoveryCoordinator(
         recovery_store=recovery, approval_service=approval,
-        tool_gateway=gateway, restore_authorizer=restore_authorizer,
+        tool_gateway=gateway,
     )
     checkpoints = SQLiteCheckpointStore(str(tmp_path / "checkpoints.db"))
     runtime = ApprovalGatedToolRuntime(
