@@ -638,13 +638,24 @@ class SQLitePreparedCallRecoveryStore:
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1000:
             raise ValueError("limit must be between 1 and 1000")
         with self._lock:
-            rows = self._db.execute(
-                "SELECT event_id, record_id, record_version, event_type, payload_json, created_at, authenticator FROM prepared_call_recovery_events WHERE record_id=? AND event_id>? ORDER BY event_id LIMIT ?",
-                (record_id, after_event_id, limit),
+            record_row = self._db.execute(
+                "SELECT record_version FROM prepared_call_recovery WHERE record_id=?",
+                (record_id,),
+            ).fetchone()
+            if record_row is None:
+                raise RecoveryRecordNotFound(record_id)
+            all_rows = self._db.execute(
+                "SELECT event_id, record_id, record_version, event_type, payload_json, created_at, authenticator FROM prepared_call_recovery_events WHERE record_id=? ORDER BY record_version",
+                (record_id,),
             ).fetchall()
         try:
+            if len(all_rows) != record_row["record_version"] or any(
+                row["record_version"] != index
+                for index, row in enumerate(all_rows, start=1)
+            ):
+                raise RecoveryIntegrityError("recovery audit event sequence is incomplete or reordered")
             events = []
-            for row in rows:
+            for row in all_rows:
                 if row["authenticator"] is None:
                     integrity_status = "legacy_unverified"
                 else:
@@ -669,7 +680,11 @@ class SQLitePreparedCallRecoveryStore:
                     "payload": json.loads(row["payload_json"]), "created_at": row["created_at"],
                     "integrity_status": integrity_status,
                 })
-            return tuple(events)
+            page = [
+                event for event in events
+                if event["event_id"] > after_event_id
+            ][:limit]
+            return tuple(page)
         except json.JSONDecodeError as exc:
             raise RecoveryIntegrityError("stored recovery event JSON is malformed") from exc
 
