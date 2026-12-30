@@ -364,3 +364,43 @@ def test_outbox_rejects_uncontrolled_scope_and_outcome_metadata(tmp_path):
     )
     with pytest.raises(ValueError, match="fixed value"):
         outbox.enqueue(freeform_outcome)
+
+
+def test_outbox_health_reports_due_backlog_and_oldest_age_without_event_data(tmp_path):
+    outbox = SQLiteAuditOutbox(str(tmp_path / "audit-health.db"))
+    outbox.enqueue(make_event("audit:health:1"))
+    outbox.enqueue(make_event("audit:health:2"))
+    now = datetime.now(timezone.utc) + timedelta(seconds=2)
+    delivery = outbox.claim_next("health-worker", now=now, lease_seconds=30)
+    assert delivery is not None
+
+    health = outbox.health(now=now + timedelta(seconds=3))
+    assert health.pending_due == 1
+    assert health.delivering == 1
+    assert health.expired_leases == 0
+    assert health.dead_letter == 0
+    assert health.oldest_pending_age_seconds >= 0
+    assert health.oldest_delivery_lease_remaining_seconds is not None
+    assert health.oldest_delivery_lease_remaining_seconds > 0
+    assert not hasattr(health, "event_id")
+
+
+def test_outbox_health_counts_expired_leases_and_dead_letters(tmp_path):
+    outbox = SQLiteAuditOutbox(str(tmp_path / "audit-health.db"))
+    outbox.enqueue(make_event("audit:health:expired"))
+    outbox.enqueue(make_event("audit:health:dead"))
+    t0 = datetime.now(timezone.utc) + timedelta(seconds=1)
+
+    expired = outbox.claim_next("worker-expired", now=t0, lease_seconds=1)
+    assert expired is not None
+    dead = outbox.claim_next("worker-dead", now=t0 + timedelta(seconds=2))
+    assert dead is not None
+    assert outbox.fail(
+        dead, error_code="sink_failed", retry_at=t0 + timedelta(seconds=3),
+        max_attempts=1, now=t0 + timedelta(seconds=2),
+    ) == "dead"
+
+    health = outbox.health(now=t0 + timedelta(seconds=3))
+    assert health.expired_leases == 1
+    assert health.dead_letter == 1
+    assert health.delivering == 1
