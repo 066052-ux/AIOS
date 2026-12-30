@@ -98,3 +98,45 @@ def test_provider_lookup_rejects_untyped_adapter_response():
         )
 
     assert adapter.invoke_calls == []
+
+
+def test_gateway_stamps_unverified_evidence_provenance_and_digest():
+    from aios_harness.provider_reconciliation import ProviderEvidenceTrust
+
+    adapter = LookupAdapter(ProviderLookupResult(
+        ProviderOperationOutcome.SUCCEEDED,
+        provider_status_code="200",
+        evidence_ref="provider://opaque/operation-7",
+        evidence_trust=ProviderEvidenceTrust.PROVIDER_SIGNED,
+    ))
+    gateway, spec = _gateway(adapter)
+
+    result = gateway.lookup_provider_operation(
+        tool_name="billing", tool_version="v2", action="charge",
+        tool_spec_digest=_tool_spec_digest(spec),
+        provider_operation_ref="provider-op:opaque-123",
+    )
+
+    assert result.evidence_trust is ProviderEvidenceTrust.UNVERIFIED
+    assert result.adapter_identity.endswith(".LookupAdapter")
+    assert result.observed_at is not None and result.observed_at.tzinfo is not None
+    assert len(result.evidence_digest) == 64
+    assert result.evidence_ref == "provider://opaque/operation-7"
+
+
+def test_provider_lookup_never_treats_opaque_evidence_ref_as_business_verification():
+    from aios_harness.provider_reconciliation import ProviderEvidenceTrust
+
+    adapter = LookupAdapter(ProviderLookupResult(
+        ProviderOperationOutcome.SUCCEEDED, evidence_ref="https://provider.invalid/receipt/123",
+    ))
+    gateway, spec = _gateway(adapter)
+    result = gateway.lookup_provider_operation(
+        tool_name="billing", tool_version="v2", action="charge",
+        tool_spec_digest=_tool_spec_digest(spec), provider_operation_ref="provider-op:1",
+    )
+
+    assert result.outcome is ProviderOperationOutcome.SUCCEEDED
+    assert result.evidence_trust is ProviderEvidenceTrust.UNVERIFIED
+    assert result.evidence_ref is not None
+    assert result.evidence_digest is not None
