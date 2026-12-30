@@ -410,6 +410,10 @@ class PreparedCallRecoveryCoordinator:
             "outcome": lookup.outcome.value,
             "provider_status_code": lookup.provider_status_code,
             "evidence_ref": lookup.evidence_ref,
+            "adapter_identity": lookup.adapter_identity,
+            "observed_at": lookup.observed_at.isoformat() if lookup.observed_at else None,
+            "evidence_digest": lookup.evidence_digest,
+            "evidence_trust": lookup.evidence_trust.value,
         }
         result_digest = hashlib.sha256(json.dumps(
             digest_payload, sort_keys=True, separators=(",", ":"),
