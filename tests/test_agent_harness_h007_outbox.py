@@ -55,7 +55,7 @@ def test_outbox_rejects_unapproved_metadata_fields_and_values(tmp_path):
         "audit:bad-value", "tool.completed", datetime.now(timezone.utc),
         {"outcome": "private customer email@example.com"},
     )
-    with pytest.raises(ValueError, match="bounded identifiers"):
+    with pytest.raises(ValueError, match="controlled lowercase codes"):
         outbox.enqueue(bad_value)
 
 
@@ -347,3 +347,20 @@ def test_worker_survives_lease_lost_after_slow_sink_call(tmp_path):
     assert report.lease_lost == 1
     assert report.delivered == 0
     assert outbox.status().delivering == 1
+
+
+def test_outbox_rejects_uncontrolled_scope_and_outcome_metadata(tmp_path):
+    outbox = SQLiteAuditOutbox(str(tmp_path / "audit.db"))
+    scope = AuditEnvelope(
+        "audit:scope", "tool.completed", datetime.now(timezone.utc),
+        {"component": "tool_gateway", "scope_ref": "customer_123"},
+    )
+    with pytest.raises(ValueError, match="allowlisted"):
+        outbox.enqueue(scope)
+
+    freeform_outcome = AuditEnvelope(
+        "audit:outcome", "tool.completed", datetime.now(timezone.utc),
+        {"component": "tool_gateway", "outcome": "customer_email"},
+    )
+    with pytest.raises(ValueError, match="fixed value"):
+        outbox.enqueue(freeform_outcome)
