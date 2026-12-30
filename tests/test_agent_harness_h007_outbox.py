@@ -388,18 +388,18 @@ def test_outbox_health_reports_due_backlog_and_oldest_age_without_event_data(tmp
 
 def test_outbox_health_counts_expired_leases_and_dead_letters(tmp_path):
     outbox = SQLiteAuditOutbox(str(tmp_path / "audit-health.db"))
-    outbox.enqueue(make_event("audit:health:expired"))
     outbox.enqueue(make_event("audit:health:dead"))
+    outbox.enqueue(make_event("audit:health:expired"))
     t0 = datetime.now(timezone.utc) + timedelta(seconds=1)
 
-    expired = outbox.claim_next("worker-expired", now=t0, lease_seconds=1)
-    assert expired is not None
-    dead = outbox.claim_next("worker-dead", now=t0 + timedelta(seconds=2))
+    dead = outbox.claim_next("worker-dead", now=t0)
     assert dead is not None
     assert outbox.fail(
         dead, error_code="sink_failed", retry_at=t0 + timedelta(seconds=3),
-        max_attempts=1, now=t0 + timedelta(seconds=2),
+        max_attempts=1, now=t0,
     ) == "dead"
+    expired = outbox.claim_next("worker-expired", now=t0, lease_seconds=1)
+    assert expired is not None
 
     health = outbox.health(now=t0 + timedelta(seconds=3))
     assert health.pending_total == 0
