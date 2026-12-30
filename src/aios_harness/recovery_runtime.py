@@ -8,6 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
+import json
 import uuid
 
 from .approval import ApprovalService, ApprovalStatus
@@ -19,6 +20,7 @@ from .recovery import (
     PreparedCallRecoveryRecord, PreparedCallState,
     RecoveryStoreError, SQLitePreparedCallRecoveryStore,
 )
+from .provider_reconciliation import ProviderLookupResult
 
 
 class RecoveryCoordinatorError(RuntimeError):
@@ -44,6 +46,12 @@ class RestoredPreparedCall:
 class RecoveryExecutionResult:
     record: PreparedCallRecoveryRecord
     gateway_result: GatewayResult
+
+
+@dataclass(frozen=True)
+class ProviderReconciliationResult:
+    record: PreparedCallRecoveryRecord
+    lookup_result: ProviderLookupResult
 
 
 class SQLitePreparedCallRestoreAuthorizer:
@@ -287,6 +295,83 @@ class PreparedCallRecoveryCoordinator:
                 "adapter returned but terminal recovery state was not persisted; reconcile and never replay"
             ) from exc
         return RecoveryExecutionResult(final, result)
+
+    def reconcile_provider_operation(
+        self, record_id: str, request: ToolRequest,
+    ) -> ProviderReconciliationResult:
+        """Read provider state and persist its typed observation; never invoke the tool."""
+        if not isinstance(request, ToolRequest):
+            raise ValueError("request must be a ToolRequest")
+        record = self.recovery_store.get(record_id)
+        if record.state not in {PreparedCallState.UNKNOWN, PreparedCallState.EXECUTION_CLAIMED}:
+            raise RecoveryBindingError("provider reconciliation requires UNKNOWN or interrupted EXECUTION_CLAIMED state")
+        if not record.provider_operation_ref:
+            raise RecoveryBindingError("provider operation reference is unavailable; manual reconciliation required")
+        arguments_digest = hashlib.sha256(json.dumps(
+            request.arguments, sort_keys=True, separators=(",", ":"),
+            ensure_ascii=False, allow_nan=False,
+        ).encode("utf-8")).hexdigest()
+        expected = (
+            record.task_id, record.plan_id, record.plan_version, record.step_id,
+            record.actor_ref, record.scope, record.tool_name, record.tool_version,
+            record.action, record.resource_ref, record.argument_digest,
+        )
+        actual = (
+            request.task_id, request.plan_id, request.plan_version, request.step_id,
+            request.actor_ref, request.scope, request.tool_name, request.tool_version,
+            request.action, request.resource_ref, arguments_digest,
+        )
+        if actual != expected:
+            raise RecoveryBindingError("provider reconciliation request does not match the durable task and argument binding")
+        key_digest = hashlib.sha256(request.idempotency_key.encode("utf-8")).hexdigest() if request.idempotency_key else None
+        if key_digest != record.idempotency_key_digest:
+            raise RecoveryBindingError("provider reconciliation idempotency binding mismatch")
+        if not record.approval_ref:
+            raise RecoveryBindingError("provider reconciliation requires the original approval binding")
+        approval = self.approval_service.get(record.approval_ref)
+        if (
+            approval.status is not ApprovalStatus.CONSUMED
+            or approval.permission_request.request_digest != record.decision_request_digest
+            or approval.decision_ref != record.decision_ref
+            or approval.requested_by != record.actor_ref
+        ):
+            raise RecoveryBindingError("provider reconciliation approval binding is not consumed and exact")
+        if record.state is PreparedCallState.EXECUTION_CLAIMED:
+            record = self.recovery_store.transition(
+                record_id, expected_version=record.version,
+                new_state=PreparedCallState.UNKNOWN,
+                reason_code="provider_reconciliation_started_after_interrupted_claim",
+            )
+        try:
+            lookup = self.tool_gateway.lookup_provider_operation(
+                tool_name=record.tool_name, tool_version=record.tool_version,
+                action=record.action, tool_spec_digest=record.tool_spec_digest,
+                provider_operation_ref=record.provider_operation_ref,
+            )
+        except Exception as exc:
+            raise RecoveryExecutionUncertain(
+                "provider lookup failed; recovery remains UNKNOWN and automatic replay is prohibited"
+            ) from exc
+        digest_payload = {
+            "outcome": lookup.outcome.value,
+            "provider_status_code": lookup.provider_status_code,
+            "evidence_ref": lookup.evidence_ref,
+        }
+        result_digest = hashlib.sha256(json.dumps(
+            digest_payload, sort_keys=True, separators=(",", ":"),
+            ensure_ascii=False, allow_nan=False,
+        ).encode("utf-8")).hexdigest()
+        try:
+            persisted = self.recovery_store.record_provider_reconciliation(
+                record_id, expected_version=record.version,
+                provider_operation_ref=record.provider_operation_ref,
+                outcome=lookup.outcome.value, result_digest=result_digest,
+            )
+        except Exception as exc:
+            raise RecoveryExecutionUncertain(
+                "provider observation was obtained but could not be persisted; recovery remains uncertain and must not replay"
+            ) from exc
+        return ProviderReconciliationResult(persisted, lookup)
 
     def mark_interrupted_claim_unknown(self, record_id: str) -> PreparedCallRecoveryRecord:
         """Close a crash-left EXECUTION_CLAIMED record without invoking the adapter."""
