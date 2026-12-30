@@ -184,6 +184,34 @@ class PreparedCallRecoveryCoordinator:
             reason_code="approval_bound", approval_ref=approval_ref,
         )
 
+    def cancel_before_execution(
+        self, record_id: str, *, actor_ref: str,
+    ) -> PreparedCallRecoveryRecord:
+        """Cancel only before an execution claim; never imply in-flight effects were stopped."""
+        if not isinstance(actor_ref, str) or not actor_ref.strip():
+            raise ValueError("actor_ref must be a non-empty string")
+        record = self.recovery_store.get(record_id)
+        if record.state is PreparedCallState.PREPARED:
+            return self.recovery_store.transition(
+                record_id, expected_version=record.version,
+                new_state=PreparedCallState.ABORTED,
+                reason_code="cancelled_before_approval",
+            )
+        if record.state not in {
+            PreparedCallState.AWAITING_APPROVAL, PreparedCallState.APPROVED,
+        }:
+            raise RecoveryBindingError(
+                f"cancellation is only supported before execution claim; current state is {record.state.value}"
+            )
+        if not record.approval_ref:
+            raise RecoveryBindingError("pre-execution cancellation requires a bound approval")
+        # Revoke first: if the recovery CAS loses a race, the approval remains closed.
+        # If execution consumed it first, revoke fails and cancellation is not reported.
+        self.approval_service.revoke(
+            record.approval_ref, actor_ref=actor_ref,
+            reason_code="task_cancelled_before_execution",
+        )
+        return self.synchronize_approval(record_id)
     def synchronize_approval(self, record_id: str) -> PreparedCallRecoveryRecord:
         """Reflect an H004 approval transition that committed before a process crash."""
         record = self.recovery_store.get(record_id)
