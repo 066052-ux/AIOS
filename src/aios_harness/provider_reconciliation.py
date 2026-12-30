@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 
 class ProviderOperationOutcome(str, Enum):
@@ -30,6 +30,7 @@ class ProviderLookupResult:
                 raise ValueError(f"{name} must be a non-empty string when supplied")
 
 
+@runtime_checkable
 class ProviderOperationLookup(Protocol):
     """Optional adapter capability. Implementations must perform read-only lookup."""
 
