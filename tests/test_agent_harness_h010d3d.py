@@ -52,7 +52,7 @@ class Adapter:
 
     def invoke(self, call, *, timeout_seconds):
         self.calls.append(call)
-        return AdapterResult(self.outcome, normalized_output_ref="result:1")
+        return AdapterResult(self.outcome, normalized_output_ref="result:1", provider_operation_ref="provider-op:1")
 
 
 def request(**updates):
