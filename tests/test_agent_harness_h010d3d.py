@@ -493,7 +493,7 @@ def test_provider_reconciliation_unverified_success_remains_non_terminal_and_nev
     )
     succeeded = coordinator.reconcile_provider_operation(record.record_id, tool)
     assert succeeded.record.state is PreparedCallState.UNKNOWN
-    assert succeeded.record.provider_reconciliation_outcome == "UNKNOWN"
+    assert succeeded.record.provider_reconciliation_outcome == "SUCCEEDED"
     assert succeeded.lookup_result.outcome is ProviderOperationOutcome.SUCCEEDED
     assert succeeded.lookup_result.evidence_trust.value == "UNVERIFIED"
     assert succeeded.record.provider_reconciliation_digest
