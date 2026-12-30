@@ -1,6 +1,6 @@
 from .audit_outbox import (
     AuditDelivery, AuditDispatcher, AuditDispatchResult, AuditEnvelope,
-    AuditEventConflict, AuditLeaseLost, AuditOutboxError, AuditOutboxStatus,
+    AuditEventConflict, AuditLeaseLost, AuditOutboxError, AuditOutboxHealth, AuditOutboxStatus,
     AuditSink, AuditWorker, AuditWorkerReport, SQLiteAuditOutbox,
 )
 from .model_gateway import (
