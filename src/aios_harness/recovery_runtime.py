@@ -20,7 +20,7 @@ from .recovery import (
     PreparedCallRecoveryRecord, PreparedCallState,
     RecoveryStoreError, SQLitePreparedCallRecoveryStore,
 )
-from .provider_reconciliation import ProviderLookupResult
+from .provider_reconciliation import BusinessOutcome, ProviderLookupResult
 
 
 class RecoveryCoordinatorError(RuntimeError):
