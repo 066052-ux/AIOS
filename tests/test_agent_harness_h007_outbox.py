@@ -251,7 +251,7 @@ class FileAcceptThenCrashSink:
         self.receiver_log = receiver_log
     def deliver(self, envelope):
         with open(self.receiver_log, "a", encoding="utf-8") as handle:
-            handle.write(envelope.event_id + "\\n")
+            handle.write(envelope.event_id + "\n")
             handle.flush()
             os.fsync(handle.fileno())
         os._exit(23)
