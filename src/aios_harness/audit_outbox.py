@@ -53,6 +53,15 @@ class AuditOutboxStatus:
     delivered:int
     dead_letter:int
 
+@dataclass(frozen=True)
+class AuditOutboxHealth:
+    pending_due:int
+    delivering:int
+    expired_leases:int
+    dead_letter:int
+    oldest_pending_age_seconds:float
+    oldest_delivery_lease_remaining_seconds:float|None
+
 class SQLiteAuditOutbox:
     """SQLite outbox. Sink I/O is caller-owned; delivery is at-least-once."""
     SCHEMA_VERSION=1
@@ -150,6 +159,30 @@ class SQLiteAuditOutbox:
         with self._db() as c: rows=c.execute("SELECT status,COUNT(*) AS n FROM aios_audit_outbox GROUP BY status").fetchall()
         d={r["status"]:r["n"] for r in rows}
         return AuditOutboxStatus(d.get("pending",0),d.get("delivering",0),d.get("delivered",0),d.get("dead",0))
+
+    def health(self,*,now:datetime)->AuditOutboxHealth:
+        """Return aggregate queue health only; never exposes event IDs or payloads."""
+        at=_ts(now)
+        with self._db() as c:
+            row=c.execute("""SELECT
+              SUM(CASE WHEN status='pending' AND next_attempt_at<=? THEN 1 ELSE 0 END) AS pending_due,
+              SUM(CASE WHEN status='delivering' THEN 1 ELSE 0 END) AS delivering,
+              SUM(CASE WHEN status='delivering' AND lease_until<=? THEN 1 ELSE 0 END) AS expired_leases,
+              SUM(CASE WHEN status='dead' THEN 1 ELSE 0 END) AS dead_letter,
+              MIN(CASE WHEN status='pending' THEN created_at END) AS oldest_pending_at,
+              MIN(CASE WHEN status='delivering' THEN lease_until END) AS earliest_lease_until
+              FROM aios_audit_outbox""",(at,at)).fetchone()
+        oldest_age=0.0
+        if row["oldest_pending_at"] is not None:
+            oldest_age=max(0.0,(now.astimezone(timezone.utc)-datetime.fromisoformat(row["oldest_pending_at"])).total_seconds())
+        lease_remaining=None
+        if row["earliest_lease_until"] is not None:
+            lease_remaining=(datetime.fromisoformat(row["earliest_lease_until"])-now.astimezone(timezone.utc)).total_seconds()
+        return AuditOutboxHealth(
+            int(row["pending_due"] or 0),int(row["delivering"] or 0),
+            int(row["expired_leases"] or 0),int(row["dead_letter"] or 0),
+            oldest_age,lease_remaining,
+        )
 
 
 class AuditSink(Protocol):
