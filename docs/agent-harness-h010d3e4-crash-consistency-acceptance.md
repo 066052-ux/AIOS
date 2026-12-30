@@ -320,8 +320,9 @@ A first standalone implementation slice now exists in `src/aios_harness/audit_ou
 - Atomic `BEGIN IMMEDIATE` worker claims, lease expiry/reclaim, and lease-token fencing for acknowledge/fail.
 - Bounded error-code storage, retry scheduling, dead-letter transition, and explicit dead-letter replay.
 - Strict metadata key/value validation; raw tool arguments and credentials are not accepted as fields by the outbox contract.
-- Sink/network I/O remains caller-owned. The module does not yet provide a production sink adapter, background dispatcher, backoff policy, or external receiver idempotency contract.
+- `AuditSink` protocol and bounded `AuditDispatcher.dispatch_once()` are implemented. The dispatcher performs one claim/deliver/ack attempt, applies capped exponential retry scheduling, and stores a fixed error code rather than exception text. A long-running scheduler and concrete production sink adapter remain deployment-owned.
+- Lease expiry is enforced on acknowledgement and failure transitions; an expired owner cannot mutate a delivery even before another worker reclaims it.
 
-Focused tests cover reopen durability, duplicate/conflicting enqueue, metadata rejection, lease expiry and stale-worker fencing, retry/dead-letter/replay, and independent-process claim contention. The latest test commit is awaiting exact-head CI; no H007 delivery acceptance row is promoted to PASS until that CI succeeds and the remaining sink/ack crash-window tests are added.
+Focused tests cover reopen durability, duplicate/conflicting enqueue, metadata rejection, lease expiry and stale-worker fencing, retry/dead-letter/replay, independent-process claim contention, sink failure redaction, and a real spawned-process termination after sink acceptance followed by same-event-ID redelivery. Exact-head CI passed on `0ed318c304bb5decab1711b5f0a04791cb6c4160`: 803 passed in 10.58s (run 52724891935).
 
-The delivery guarantee remains at-least-once attempts only. A crash after external sink acceptance and before local acknowledgement can cause redelivery; receiver-side idempotency keyed by event ID is mandatory.
+The delivery guarantee remains at-least-once attempts only. A real spawned-process test proves that a crash after sink acceptance and before local acknowledgement leaves the lease recoverable and causes the same stable event ID to be redelivered. Receiver-side idempotency keyed by event ID is mandatory. No exactly-once external effect is claimed.
