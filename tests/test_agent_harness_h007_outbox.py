@@ -528,6 +528,9 @@ def test_supervisor_exhausts_restart_budget_without_unbounded_retries():
         restart_backoff_seconds=0, max_restart_backoff_seconds=0,
     )
     supervisor.start()
+    deadline = time.monotonic() + 2
+    while supervisor.status().alive_workers and time.monotonic() < deadline:
+        time.sleep(0.001)
     report = supervisor.stop(timeout_seconds=2)
     assert len(attempts) == 4
     assert report.failed_workers == 4
