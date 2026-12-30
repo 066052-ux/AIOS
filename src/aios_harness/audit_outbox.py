@@ -55,6 +55,7 @@ class AuditOutboxStatus:
 
 @dataclass(frozen=True)
 class AuditOutboxHealth:
+    pending_total:int
     pending_due:int
     delivering:int
     expired_leases:int
@@ -165,6 +166,7 @@ class SQLiteAuditOutbox:
         at=_ts(now)
         with self._db() as c:
             row=c.execute("""SELECT
+              SUM(CASE WHEN status='pending' THEN 1 ELSE 0 END) AS pending_total,
               SUM(CASE WHEN status='pending' AND next_attempt_at<=? THEN 1 ELSE 0 END) AS pending_due,
               SUM(CASE WHEN status='delivering' THEN 1 ELSE 0 END) AS delivering,
               SUM(CASE WHEN status='delivering' AND lease_until<=? THEN 1 ELSE 0 END) AS expired_leases,
@@ -179,8 +181,9 @@ class SQLiteAuditOutbox:
         if row["earliest_lease_until"] is not None:
             lease_remaining=(datetime.fromisoformat(row["earliest_lease_until"])-now.astimezone(timezone.utc)).total_seconds()
         return AuditOutboxHealth(
-            int(row["pending_due"] or 0),int(row["delivering"] or 0),
-            int(row["expired_leases"] or 0),int(row["dead_letter"] or 0),
+            int(row["pending_total"] or 0),int(row["pending_due"] or 0),
+            int(row["delivering"] or 0),int(row["expired_leases"] or 0),
+            int(row["dead_letter"] or 0),
             oldest_age,lease_remaining,
         )
 
