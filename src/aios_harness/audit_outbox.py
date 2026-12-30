@@ -1,0 +1,144 @@
+"""Durable at-least-once external audit delivery outbox (H007)."""
+from __future__ import annotations
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+import json, re, sqlite3, uuid
+from pathlib import Path
+from typing import Any, Mapping
+
+class AuditOutboxError(RuntimeError): pass
+class AuditLeaseLost(AuditOutboxError): pass
+class AuditEventConflict(AuditOutboxError): pass
+
+_KEYS=frozenset({"component","outcome","reason_code","action","scope_ref"})
+_VALUE=re.compile(r"^[A-Za-z0-9_.:/-]{1,160}$")
+_CODE=re.compile(r"^[a-z][a-z0-9_.-]{0,63}$")
+
+def _ts(v: datetime)->str:
+    if not isinstance(v,datetime) or v.tzinfo is None or v.utcoffset() is None: raise ValueError("timestamp must be timezone-aware")
+    return v.astimezone(timezone.utc).isoformat()
+
+def _meta(v: Mapping[str,Any])->str:
+    if not isinstance(v,Mapping): raise ValueError("metadata must be a mapping")
+    out={}
+    for k,x in v.items():
+        if k not in _KEYS: raise ValueError("metadata contains a non-allowlisted field")
+        if not isinstance(x,str) or not _VALUE.fullmatch(x): raise ValueError("metadata values must be bounded identifiers")
+        out[k]=x
+    return json.dumps(out,sort_keys=True,separators=(",",":"))
+
+@dataclass(frozen=True)
+class AuditEnvelope:
+    event_id:str
+    event_type:str
+    occurred_at:datetime
+    metadata:Mapping[str,str]
+
+@dataclass(frozen=True)
+class AuditDelivery:
+    envelope:AuditEnvelope
+    attempt_count:int
+    lease_owner:str
+    lease_token:str
+    lease_until:datetime
+
+@dataclass(frozen=True)
+class AuditOutboxStatus:
+    pending:int
+    delivering:int
+    delivered:int
+    dead_letter:int
+
+class SQLiteAuditOutbox:
+    """SQLite outbox. Sink I/O is caller-owned; delivery is at-least-once."""
+    SCHEMA_VERSION=1
+    def __init__(self,database:str,*,timeout_seconds:float=10.0):
+        if not isinstance(database,str) or not database.strip() or database==":memory:": raise ValueError("database must be a persistent file path")
+        if isinstance(timeout_seconds,bool) or not isinstance(timeout_seconds,(int,float)) or timeout_seconds<=0: raise ValueError("timeout_seconds must be positive")
+        self.database=database; self.timeout_seconds=float(timeout_seconds)
+        Path(database).parent.mkdir(parents=True,exist_ok=True); self._init()
+    def _db(self):
+        c=sqlite3.connect(self.database,timeout=self.timeout_seconds,isolation_level=None)
+        c.row_factory=sqlite3.Row; c.execute("PRAGMA busy_timeout=%d"%int(self.timeout_seconds*1000))
+        c.execute("PRAGMA foreign_keys=ON"); c.execute("PRAGMA journal_mode=WAL"); c.execute("PRAGMA synchronous=FULL")
+        return c
+    def _init(self):
+        with self._db() as c:
+            if c.execute("PRAGMA user_version").fetchone()[0]>self.SCHEMA_VERSION: raise AuditOutboxError("database schema is newer than this runtime")
+            c.executescript("""
+            CREATE TABLE IF NOT EXISTS aios_audit_outbox(
+              event_id TEXT PRIMARY KEY,event_type TEXT NOT NULL,occurred_at TEXT NOT NULL,
+              metadata_json TEXT NOT NULL,status TEXT NOT NULL CHECK(status IN ('pending','delivering','delivered','dead')),
+              attempt_count INTEGER NOT NULL DEFAULT 0 CHECK(attempt_count>=0),next_attempt_at TEXT NOT NULL,
+              lease_owner TEXT,lease_token TEXT,lease_until TEXT,last_error_code TEXT,
+              created_at TEXT NOT NULL,delivered_at TEXT);
+            CREATE INDEX IF NOT EXISTS idx_aios_audit_claim ON aios_audit_outbox(status,next_attempt_at,lease_until,created_at);
+            """)
+            c.execute(f"PRAGMA user_version={self.SCHEMA_VERSION}")
+    @staticmethod
+    def _id(v):
+        if not isinstance(v,str) or not v.strip() or len(v)>200: raise ValueError("event_id must be bounded non-empty text")
+        return v
+    def enqueue(self,e:AuditEnvelope)->bool:
+        if not isinstance(e,AuditEnvelope): raise ValueError("envelope must be AuditEnvelope")
+        eid=self._id(e.event_id)
+        if not isinstance(e.event_type,str) or not _VALUE.fullmatch(e.event_type): raise ValueError("event_type must be a bounded identifier")
+        occurred=_ts(e.occurred_at); meta=_meta(e.metadata); now=datetime.now(timezone.utc).isoformat()
+        with self._db() as c:
+            c.execute("BEGIN IMMEDIATE")
+            row=c.execute("SELECT event_type,occurred_at,metadata_json FROM aios_audit_outbox WHERE event_id=?",(eid,)).fetchone()
+            if row:
+                if (row["event_type"],row["occurred_at"],row["metadata_json"])!=(e.event_type,occurred,meta): raise AuditEventConflict("event_id reused with different content")
+                c.commit(); return False
+            c.execute("INSERT INTO aios_audit_outbox(event_id,event_type,occurred_at,metadata_json,status,next_attempt_at,created_at) VALUES(?,?,?,?,'pending',?,?)",(eid,e.event_type,occurred,meta,now,now))
+            c.commit(); return True
+    def claim_next(self,worker_id:str,*,now:datetime,lease_seconds:float=30.0)->AuditDelivery|None:
+        if not isinstance(worker_id,str) or not worker_id.strip() or len(worker_id)>160: raise ValueError("worker_id must be bounded non-empty text")
+        if isinstance(lease_seconds,bool) or not isinstance(lease_seconds,(int,float)) or lease_seconds<=0: raise ValueError("lease_seconds must be positive")
+        n=_ts(now); until=now+timedelta(seconds=float(lease_seconds)); token=uuid.uuid4().hex
+        with self._db() as c:
+            c.execute("BEGIN IMMEDIATE")
+            row=c.execute("""SELECT * FROM aios_audit_outbox WHERE
+              (status='pending' AND next_attempt_at<=?) OR (status='delivering' AND lease_until<=?)
+              ORDER BY created_at,event_id LIMIT 1""",(n,n)).fetchone()
+            if row is None: c.commit(); return None
+            changed=c.execute("""UPDATE aios_audit_outbox SET status='delivering',attempt_count=attempt_count+1,
+              lease_owner=?,lease_token=?,lease_until=? WHERE event_id=? AND
+              ((status='pending' AND next_attempt_at<=?) OR (status='delivering' AND lease_until<=?))""",
+              (worker_id,token,_ts(until),row["event_id"],n,n)).rowcount
+            if changed!=1: c.rollback(); return None
+            c.commit()
+        env=AuditEnvelope(row["event_id"],row["event_type"],datetime.fromisoformat(row["occurred_at"]),json.loads(row["metadata_json"]))
+        return AuditDelivery(env,row["attempt_count"]+1,worker_id,token,until)
+    def acknowledge(self,d:AuditDelivery,*,now:datetime)->None:
+        at=_ts(now)
+        with self._db() as c:
+            c.execute("BEGIN IMMEDIATE")
+            n=c.execute("""UPDATE aios_audit_outbox SET status='delivered',delivered_at=?,lease_owner=NULL,lease_token=NULL,lease_until=NULL
+              WHERE event_id=? AND status='delivering' AND lease_owner=? AND lease_token=?""",
+              (at,d.envelope.event_id,d.lease_owner,d.lease_token)).rowcount
+            if n!=1: raise AuditLeaseLost("delivery lease is no longer owned by this worker")
+            c.commit()
+    def fail(self,d:AuditDelivery,*,error_code:str,retry_at:datetime,max_attempts:int=8)->str:
+        if not isinstance(error_code,str) or not _CODE.fullmatch(error_code): raise ValueError("error_code must be a bounded non-sensitive code")
+        if isinstance(max_attempts,bool) or not isinstance(max_attempts,int) or max_attempts<1: raise ValueError("max_attempts must be positive")
+        status="dead" if d.attempt_count>=max_attempts else "pending"; retry=_ts(retry_at)
+        with self._db() as c:
+            c.execute("BEGIN IMMEDIATE")
+            n=c.execute("""UPDATE aios_audit_outbox SET status=?,next_attempt_at=?,last_error_code=?,lease_owner=NULL,lease_token=NULL,lease_until=NULL
+              WHERE event_id=? AND status='delivering' AND lease_owner=? AND lease_token=?""",
+              (status,retry,error_code,d.envelope.event_id,d.lease_owner,d.lease_token)).rowcount
+            if n!=1: raise AuditLeaseLost("delivery lease is no longer owned by this worker")
+            c.commit()
+        return status
+    def replay_dead_letter(self,event_id:str,*,at:datetime)->None:
+        with self._db() as c:
+            c.execute("BEGIN IMMEDIATE")
+            n=c.execute("""UPDATE aios_audit_outbox SET status='pending',attempt_count=0,next_attempt_at=?,last_error_code=NULL,
+              lease_owner=NULL,lease_token=NULL,lease_until=NULL WHERE event_id=? AND status='dead'""",(_ts(at),self._id(event_id))).rowcount
+            if n!=1: raise AuditOutboxError("dead-letter event not found")
+            c.commit()
+    def status(self)->AuditOutboxStatus:
+        with self._db() as c: rows=c.execute("SELECT status,COUNT(*) AS n FROM aios_audit_outbox GROUP BY status").fetchall()
+        d={r["status"]:r["n"] for r in rows}
+        return AuditOutboxStatus(d.get("pending",0),d.get("delivering",0),d.get("delivered",0),d.get("dead",0))
