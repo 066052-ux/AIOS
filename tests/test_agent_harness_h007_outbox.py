@@ -1,6 +1,8 @@
 from datetime import datetime, timedelta, timezone
 import sqlite3
 import multiprocessing
+import hashlib
+import json
 import os
 import threading
 import time
@@ -559,17 +561,35 @@ class SQLiteIdempotentReceiver:
         self.crash_after_first_commit = crash_after_first_commit
         self.attempts = 0
         with sqlite3.connect(database) as db:
-            db.execute("CREATE TABLE IF NOT EXISTS receipts (event_id TEXT PRIMARY KEY)")
+            db.execute("CREATE TABLE IF NOT EXISTS receipts (event_id TEXT PRIMARY KEY, content_sha256 TEXT NOT NULL)")
             db.execute("CREATE TABLE IF NOT EXISTS effects (event_id TEXT PRIMARY KEY)")
 
     def deliver(self, envelope):
         self.attempts += 1
         with sqlite3.connect(self.database) as db:
             db.execute("BEGIN IMMEDIATE")
+            canonical = json.dumps(
+                {
+                    "event_id": envelope.event_id,
+                    "event_type": envelope.event_type,
+                    "occurred_at": envelope.occurred_at.isoformat(),
+                    "metadata": dict(envelope.metadata),
+                },
+                sort_keys=True,
+                separators=(",", ":"),
+            )
+            digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
             inserted = db.execute(
-                "INSERT OR IGNORE INTO receipts(event_id) VALUES (?)",
-                (envelope.event_id,),
+                "INSERT OR IGNORE INTO receipts(event_id, content_sha256) VALUES (?, ?)",
+                (envelope.event_id, digest),
             ).rowcount
+            if not inserted:
+                prior = db.execute(
+                    "SELECT content_sha256 FROM receipts WHERE event_id = ?",
+                    (envelope.event_id,),
+                ).fetchone()[0]
+                if prior != digest:
+                    raise ValueError("idempotency key reused with different event content")
             if inserted:
                 db.execute(
                     "INSERT INTO effects(event_id) VALUES (?)",
@@ -610,3 +630,23 @@ def test_receiver_deduplicates_same_event_id_across_crash_redelivery(tmp_path):
     assert receipts == 1
     assert effects == 1
     assert outbox.status().delivered == 1
+
+
+def test_receiver_rejects_same_id_with_different_canonical_content(tmp_path):
+    receiver = SQLiteIdempotentReceiver(str(tmp_path / "receiver-conflict.db"))
+    original = make_event("audit:conflict")
+    receiver.deliver(original)
+    changed = AuditEnvelope(
+        original.event_id,
+        "tool.failed",
+        original.occurred_at,
+        {"component": "tool_gateway", "outcome": "failed"},
+    )
+    with pytest.raises(ValueError, match="different event content"):
+        receiver.deliver(changed)
+
+    with sqlite3.connect(receiver.database) as db:
+        receipts = db.execute("SELECT COUNT(*) FROM receipts").fetchone()[0]
+        effects = db.execute("SELECT COUNT(*) FROM effects").fetchone()[0]
+    assert receipts == 1
+    assert effects == 1
