@@ -1,12 +1,13 @@
 from datetime import datetime, timedelta, timezone
 import multiprocessing
 import os
+import threading
 
 import pytest
 
 from aios_harness.audit_outbox import (
     AuditDispatcher, AuditEnvelope, AuditEventConflict, AuditLeaseLost,
-    AuditOutboxError, SQLiteAuditOutbox,
+    AuditOutboxError, AuditWorker, SQLiteAuditOutbox,
 )
 
 
@@ -289,3 +290,60 @@ def test_real_process_crash_after_sink_acceptance_redelivers_stable_event_id(tmp
     result = restarted.dispatch_once()
     assert result.outcome == "delivered"
     assert SQLiteAuditOutbox(database).status().delivered == 1
+
+
+
+def test_worker_processes_a_bounded_batch_and_reports_counts(tmp_path):
+    outbox = SQLiteAuditOutbox(str(tmp_path / "audit.db"))
+    outbox.enqueue(make_event("audit:worker:1"))
+    outbox.enqueue(make_event("audit:worker:2"))
+    now = datetime.now(timezone.utc) + timedelta(seconds=1)
+    sink = RecordingSink()
+    dispatcher = AuditDispatcher(outbox, sink, worker_id="worker-batch", clock=lambda: now)
+    worker = AuditWorker(dispatcher, idle_wait_seconds=0.001, max_events=1)
+    stop = threading.Event()
+    report = worker.run(stop)
+    assert report.dispatched == 1
+    assert report.delivered == 1
+    assert report.retried == report.dead_lettered == report.lease_lost == 0
+    assert report.stopped is False
+    assert len(sink.event_ids) == 1
+    assert outbox.status().pending == 1
+
+
+def test_worker_stops_cooperatively_while_idle(tmp_path):
+    class StopAfterWait:
+        def __init__(self):
+            self.stopped = False
+        def is_set(self):
+            return self.stopped
+        def wait(self, timeout=None):
+            self.stopped = True
+            return True
+
+    outbox = SQLiteAuditOutbox(str(tmp_path / "audit.db"))
+    dispatcher = AuditDispatcher(outbox, RecordingSink(), worker_id="worker-idle")
+    report = AuditWorker(dispatcher, idle_wait_seconds=0.001).run(StopAfterWait())
+    assert report.dispatched == 0
+    assert report.stopped is True
+
+
+def test_worker_survives_lease_lost_after_slow_sink_call(tmp_path):
+    outbox = SQLiteAuditOutbox(str(tmp_path / "audit.db"))
+    outbox.enqueue(make_event())
+    t0 = datetime.now(timezone.utc) + timedelta(seconds=1)
+    current = [t0]
+
+    class SlowSink:
+        def deliver(self, envelope):
+            current[0] = t0 + timedelta(seconds=3)
+
+    dispatcher = AuditDispatcher(
+        outbox, SlowSink(), worker_id="slow-worker", lease_seconds=1,
+        clock=lambda: current[0],
+    )
+    report = AuditWorker(dispatcher, max_events=1).run(threading.Event())
+    assert report.dispatched == 1
+    assert report.lease_lost == 1
+    assert report.delivered == 0
+    assert outbox.status().delivering == 1
