@@ -5,7 +5,7 @@ import hashlib
 import copy
 import json
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from enum import Enum
 from math import isfinite
@@ -759,7 +759,28 @@ class ToolGateway:
         result = lookup(provider_operation_ref)
         if not isinstance(result, ProviderLookupResult):
             raise PermissionDecisionInvalid("adapter returned an invalid provider lookup result")
-        return result
+        # Provider adapters are not allowed to self-assign a higher trust tier.
+        # The gateway stamps provenance and time, and labels the observation UNVERIFIED.
+        observed_at = datetime.now(timezone.utc)
+        adapter_identity = f"{type(adapter).__module__}.{type(adapter).__qualname__}"
+        evidence_payload = {
+            "outcome": result.outcome.value,
+            "provider_status_code": result.provider_status_code,
+            "evidence_ref": result.evidence_ref,
+            "adapter_identity": adapter_identity,
+            "observed_at": observed_at.isoformat(),
+        }
+        evidence_digest = hashlib.sha256(json.dumps(
+            evidence_payload, sort_keys=True, separators=(",", ":"),
+            ensure_ascii=False, allow_nan=False,
+        ).encode("utf-8")).hexdigest()
+        return replace(
+            result, adapter_identity=adapter_identity, observed_at=observed_at,
+            evidence_digest=evidence_digest,
+            evidence_trust=__import__(
+                "aios_harness.provider_reconciliation", fromlist=["ProviderEvidenceTrust"]
+            ).ProviderEvidenceTrust.UNVERIFIED,
+        )
 
     @staticmethod
     def _validate_decision(
