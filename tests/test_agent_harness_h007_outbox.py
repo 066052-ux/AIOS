@@ -7,7 +7,7 @@ import pytest
 
 from aios_harness.audit_outbox import (
     AuditDispatcher, AuditEnvelope, AuditEventConflict, AuditLeaseLost,
-    AuditOutboxError, AuditWorker, SQLiteAuditOutbox,
+    AuditOutboxError, AuditWorker, AuditWorkerSupervisor, SQLiteAuditOutbox,
 )
 
 
@@ -407,3 +407,83 @@ def test_outbox_health_counts_expired_leases_and_dead_letters(tmp_path):
     assert health.expired_leases == 1
     assert health.dead_letter == 1
     assert health.delivering == 1
+
+
+def test_supervisor_starts_and_stops_a_bounded_worker_pool(tmp_path):
+    outbox = SQLiteAuditOutbox(str(tmp_path / "audit-supervisor.db"))
+    worker_ids = []
+    def factory(worker_id):
+        worker_ids.append(worker_id)
+        dispatcher = AuditDispatcher(outbox, RecordingSink(), worker_id=worker_id)
+        return AuditWorker(dispatcher, idle_wait_seconds=0.005)
+
+    supervisor = AuditWorkerSupervisor(factory, worker_count=3, worker_id_prefix="test-audit")
+    supervisor.start()
+    report = supervisor.stop(timeout_seconds=2)
+    assert report.worker_count == 3
+    assert report.alive_workers == 0
+    assert report.completed_workers == 3
+    assert report.failed_workers == 0
+    assert sorted(worker_ids) == ["test-audit-1", "test-audit-2", "test-audit-3"]
+
+
+def test_supervisor_can_restart_after_graceful_stop(tmp_path):
+    outbox = SQLiteAuditOutbox(str(tmp_path / "audit-supervisor-restart.db"))
+    def factory(worker_id):
+        return AuditWorker(
+            AuditDispatcher(outbox, RecordingSink(), worker_id=worker_id),
+            idle_wait_seconds=0.005,
+        )
+
+    supervisor = AuditWorkerSupervisor(factory, worker_count=1)
+    supervisor.start()
+    first = supervisor.stop(timeout_seconds=2)
+    supervisor.start()
+    second = supervisor.stop(timeout_seconds=2)
+    assert first.completed_workers == second.completed_workers == 1
+    assert second.alive_workers == 0
+
+
+def test_supervisor_reports_worker_factory_failure_without_exception_text():
+    def factory(worker_id):
+        raise RuntimeError("sensitive connection detail must not escape")
+
+    supervisor = AuditWorkerSupervisor(factory, worker_count=2)
+    supervisor.start()
+    report = supervisor.stop(timeout_seconds=2)
+    assert report.failed_workers == 2
+    assert report.completed_workers == 0
+    assert not hasattr(report, "errors")
+
+
+def test_supervisor_stop_timeout_reports_inflight_worker_then_completes(tmp_path):
+    outbox = SQLiteAuditOutbox(str(tmp_path / "audit-supervisor-timeout.db"))
+    outbox.enqueue(make_event())
+    started = threading.Event()
+    release = threading.Event()
+
+    class BlockingSink:
+        def deliver(self, envelope):
+            started.set()
+            release.wait(timeout=3)
+
+    def factory(worker_id):
+        return AuditWorker(
+            AuditDispatcher(outbox, BlockingSink(), worker_id=worker_id),
+            idle_wait_seconds=0.005,
+        )
+
+    supervisor = AuditWorkerSupervisor(factory, worker_count=1)
+    supervisor.start()
+    assert started.wait(timeout=2)
+    timed_out = supervisor.stop(timeout_seconds=0.01)
+    assert timed_out.alive_workers == 1
+    release.set()
+    completed = supervisor.stop(timeout_seconds=2)
+    assert completed.alive_workers == 0
+    assert completed.completed_workers == 1
+
+
+def test_supervisor_rejects_excessive_worker_count():
+    with pytest.raises(ValueError, match="between 1 and 32"):
+        AuditWorkerSupervisor(lambda worker_id: None, worker_count=33)
