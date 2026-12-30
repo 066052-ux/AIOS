@@ -4,6 +4,7 @@ from .audit_outbox import (
     AuditSink, AuditSupervisorReport, AuditWorker, AuditWorkerReport, AuditWorkerSupervisor, SQLiteAuditOutbox,
 )
 from .audit_health import AuditHealthAlert, AuditHealthThresholds, evaluate_audit_outbox_health
+from .audit_retention import AuditRetentionDecision, AuditRetentionPolicy, evaluate_audit_retention
 from .model_gateway import (
     FinishReason,
     MessageRole,
@@ -120,6 +121,7 @@ __all__ = [
     "PreparedCallRestoreAuthorizer", "PreparedToolCall", "ApprovalEvent", "ApprovalEventType", "ApprovalRecord", "ApprovalService",
     "ApprovalStatus", "InMemoryApprovalStore", "SQLiteApprovalStore",
     "AuditHealthAlert", "AuditHealthThresholds", "evaluate_audit_outbox_health",
+    "AuditRetentionDecision", "AuditRetentionPolicy", "evaluate_audit_retention",
     "AuditDelivery", "AuditDispatcher", "AuditDispatchResult", "AuditEnvelope",
     "AuditEventConflict", "AuditLeaseLost", "AuditOutboxError", "AuditOutboxStatus",
     "AuditSink", "AuditSupervisorReport", "AuditWorker", "AuditWorkerReport", "AuditWorkerSupervisor", "SQLiteAuditOutbox",
