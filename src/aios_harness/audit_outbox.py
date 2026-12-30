@@ -11,8 +11,8 @@ class AuditOutboxError(RuntimeError): pass
 class AuditLeaseLost(AuditOutboxError): pass
 class AuditEventConflict(AuditOutboxError): pass
 
-_KEYS=frozenset({"component","outcome","reason_code","action","scope_ref"})
-_VALUE=re.compile(r"^[A-Za-z0-9_.:/-]{1,160}$")
+_KEYS=frozenset({"component","outcome","reason_code","action"})
+_OUTCOME_VALUES=frozenset({"succeeded","failed","denied","skipped","timeout","unknown"})
 _CODE=re.compile(r"^[a-z][a-z0-9_.-]{0,63}$")
 
 def _ts(v: datetime)->str:
@@ -24,7 +24,10 @@ def _meta(v: Mapping[str,Any])->str:
     out={}
     for k,x in v.items():
         if k not in _KEYS: raise ValueError("metadata contains a non-allowlisted field")
-        if not isinstance(x,str) or not _VALUE.fullmatch(x): raise ValueError("metadata values must be bounded identifiers")
+        if not isinstance(x,str) or not _CODE.fullmatch(x):
+            raise ValueError("metadata values must be controlled lowercase codes")
+        if k=="outcome" and x not in _OUTCOME_VALUES:
+            raise ValueError("metadata outcome must use a supported fixed value")
         out[k]=x
     return json.dumps(out,sort_keys=True,separators=(",",":"))
 
@@ -87,7 +90,7 @@ class SQLiteAuditOutbox:
     def enqueue(self,e:AuditEnvelope)->bool:
         if not isinstance(e,AuditEnvelope): raise ValueError("envelope must be AuditEnvelope")
         eid=self._id(e.event_id)
-        if not isinstance(e.event_type,str) or not _VALUE.fullmatch(e.event_type): raise ValueError("event_type must be a bounded identifier")
+        if not isinstance(e.event_type,str) or not _CODE.fullmatch(e.event_type): raise ValueError("event_type must be a controlled lowercase code")
         occurred=_ts(e.occurred_at); meta=_meta(e.metadata); now=datetime.now(timezone.utc).isoformat()
         with self._db() as c:
             c.execute("BEGIN IMMEDIATE")
