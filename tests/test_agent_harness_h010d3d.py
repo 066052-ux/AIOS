@@ -677,7 +677,7 @@ def test_cancel_revoke_wins_race_and_worker_never_invokes_adapter(tmp_path, monk
 
     assert cancelled.state is PreparedCallState.REVOKED
     assert recovery.get(record.record_id).state is PreparedCallState.REVOKED
-    assert approval.get(record.approval_ref).status is ApprovalStatus.REVOKED
+    assert approval.get(recovery.get(record.record_id).approval_ref).status is ApprovalStatus.REVOKED
     assert adapter.calls == []
     approval_store._connection.close()
     recovery.close()
@@ -701,12 +701,12 @@ def test_worker_consumption_wins_race_and_cancel_does_not_report_success(tmp_pat
     with ThreadPoolExecutor(max_workers=2) as pool:
         worker_future = pool.submit(coordinator.execute_approved, record.record_id, tool)
         assert consumed.wait(timeout=5)
-        with pytest.raises(ApprovalStateError):
+        with pytest.raises(RecoveryBindingError):
             coordinator.cancel_before_execution(record.record_id, actor_ref="approver:1")
         worker_result = worker_future.result(timeout=5)
 
     assert worker_result.record.state is PreparedCallState.SUCCEEDED
-    assert approval.get(record.approval_ref).status is ApprovalStatus.CONSUMED
+    assert approval.get(recovery.get(record.record_id).approval_ref).status is ApprovalStatus.CONSUMED
     assert len(adapter.calls) == 1
     approval_store._connection.close()
     recovery.close()
