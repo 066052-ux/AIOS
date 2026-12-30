@@ -67,8 +67,25 @@ class ProviderOperationLookup(Protocol):
     def lookup_operation(self, provider_operation_ref: str) -> ProviderLookupResult: ...
 
 
+@dataclass(frozen=True)
+class EvidenceVerificationResult:
+    """Verifier-authored result bound to an explicit verifier identity and time."""
+
+    trust: ProviderEvidenceTrust
+    verifier_identity: str
+    verified_at: datetime
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.trust, ProviderEvidenceTrust):
+            raise ValueError("trust must be a ProviderEvidenceTrust")
+        if not isinstance(self.verifier_identity, str) or not self.verifier_identity.strip():
+            raise ValueError("verifier_identity must be a non-empty string")
+        if not isinstance(self.verified_at, datetime) or self.verified_at.tzinfo is None or self.verified_at.utcoffset() is None:
+            raise ValueError("verified_at must be timezone-aware")
+
+
 @runtime_checkable
 class ProviderEvidenceVerifier(Protocol):
     """Independent trust boundary; never implemented by the provider adapter."""
 
-    def verify(self, observation: ProviderLookupResult) -> ProviderEvidenceTrust: ...
+    def verify(self, observation: ProviderLookupResult) -> EvidenceVerificationResult: ...
