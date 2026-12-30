@@ -16,6 +16,14 @@ class ProviderEvidenceTrust(str, Enum):
     EXTERNALLY_VERIFIED = "EXTERNALLY_VERIFIED"
 
 
+class BusinessOutcome(str, Enum):
+    """Business-level conclusion; provider observations alone cannot set it."""
+
+    NOT_ASSESSED = "NOT_ASSESSED"
+    CONFIRMED_SUCCESS = "CONFIRMED_SUCCESS"
+    CONFIRMED_FAILURE = "CONFIRMED_FAILURE"
+
+
 class ProviderOperationOutcome(str, Enum):
     SUCCEEDED = "SUCCEEDED"
     FAILED = "FAILED"
