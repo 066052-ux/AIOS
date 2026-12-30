@@ -341,3 +341,20 @@ The delivery guarantee remains at-least-once attempts only. A real spawned-proce
 - The evaluator does not send notifications, export metrics, inspect event payloads, or provide alert deduplication/hysteresis. Those remain deployment-owned.
 - Tests cover threshold boundaries, deterministic alert ordering/codes, severity, invalid threshold rejection, and aggregate-only output.
 - This is an alert-policy primitive, not production alerting acceptance.
+
+
+## H007 receiver-side idempotency contract (2026-12-30)
+
+The sender outbox provides durable at-least-once delivery attempts. It cannot guarantee exactly-once external effects because the receiver may commit an effect while the sender crashes before recording local acknowledgement.
+
+A receiver that requires duplicate suppression must:
+
+1. Treat the stable `event_id` as an idempotency key, scoped to the receiver's tenant and operation namespace.
+2. Atomically persist the idempotency receipt and the receiver-side effect, or persist an equivalent transactional command that is itself processed idempotently.
+3. Return the prior result for a duplicate key with the same canonical event content; reject reuse of a key with different content.
+4. Retain receipts for at least the maximum sender retry, dead-letter replay, backup-restore, and disaster-recovery horizon. Expiring a receipt while the sender can still replay reopens duplicate-effect risk.
+5. Never interpret sender acknowledgement as proof of exactly-once behavior outside the receiver's own transaction boundary.
+
+A focused test now models a receiver using SQLite to atomically insert a receipt and effect. It commits, simulates sender termination before acknowledgement, then accepts the redelivery with the same event ID while keeping the effect count at one. This validates the receiver contract under the modeled transaction boundary; it does not prove that arbitrary HTTP APIs, message brokers, or third-party side effects provide atomic idempotency.
+
+**Guarantee boundary:** sender = at-least-once attempts; receiver = duplicate suppression only when it implements the contract above; end-to-end exactly-once external effects remain unclaimed.
