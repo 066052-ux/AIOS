@@ -211,7 +211,18 @@ class PreparedCallRecoveryCoordinator:
             record.approval_ref, actor_ref=actor_ref,
             reason_code="task_cancelled_before_execution",
         )
-        return self.synchronize_approval(record_id)
+        current = self.recovery_store.get(record_id)
+        if current.state is PreparedCallState.AWAITING_APPROVAL:
+            return self.synchronize_approval(record_id)
+        if current.state is PreparedCallState.APPROVED:
+            return self.recovery_store.transition(
+                record_id, expected_version=current.version,
+                new_state=PreparedCallState.REVOKED,
+                reason_code="approval_revoked_before_execution",
+            )
+        raise RecoveryBindingError(
+            f"execution state changed during cancellation; current state is {current.state.value}"
+        )
     def synchronize_approval(self, record_id: str) -> PreparedCallRecoveryRecord:
         """Reflect an H004 approval transition that committed before a process crash."""
         record = self.recovery_store.get(record_id)
