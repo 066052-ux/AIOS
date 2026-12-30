@@ -4,7 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 
 from aios_harness.approval import (
-    ApprovalService, ApprovalStatus, SQLiteApprovalStore,
+    ApprovalService, ApprovalStatus, ApprovalStateError, SQLiteApprovalStore,
 )
 from aios_harness.contracts import SideEffectClass, ToolOutcome
 from aios_harness.gateway import (
@@ -689,18 +689,19 @@ def test_worker_consumption_wins_race_and_cancel_does_not_report_success(tmp_pat
 
     recovery, approval_store, approval, adapter, coordinator, record, tool = _create_approved_call_for_race(tmp_path)
     consumed = Event()
-    original_invoke = gateway_invoke = coordinator.tool_gateway.invoke_prepared
+    original_verify = approval.verify
 
-    def invoke_after_consumption(*args, **kwargs):
-        assert approval.get(record.approval_ref).status is ApprovalStatus.CONSUMED
-        consumed.set()
-        return original_invoke(*args, **kwargs)
+    def verify_then_pause(*args, **kwargs):
+        result = original_verify(*args, **kwargs)
+        if result:
+            consumed.set()
+        return result
 
-    coordinator.tool_gateway.invoke_prepared = invoke_after_consumption
+    approval.verify = verify_then_pause
     with ThreadPoolExecutor(max_workers=2) as pool:
         worker_future = pool.submit(coordinator.execute_approved, record.record_id, tool)
         assert consumed.wait(timeout=5)
-        with pytest.raises(Exception):
+        with pytest.raises(ApprovalStateError):
             coordinator.cancel_before_execution(record.record_id, actor_ref="approver:1")
         worker_result = worker_future.result(timeout=5)
 
