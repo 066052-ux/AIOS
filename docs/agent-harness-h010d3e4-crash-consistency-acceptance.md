@@ -358,3 +358,25 @@ A receiver that requires duplicate suppression must:
 A focused test now models a receiver using SQLite to atomically insert a receipt and effect. It commits, simulates sender termination before acknowledgement, then accepts the redelivery with the same event ID while keeping the effect count at one. This validates the receiver contract under the modeled transaction boundary; it does not prove that arbitrary HTTP APIs, message brokers, or third-party side effects provide atomic idempotency.
 
 **Guarantee boundary:** sender = at-least-once attempts; receiver = duplicate suppression only when it implements the contract above; end-to-end exactly-once external effects remain unclaimed.
+
+
+### Receiver idempotency conflict handling
+
+The receiver contract is content-bound, not key-only. A receiver should store a cryptographic digest of canonical event content alongside the idempotency key. A duplicate key with the same digest returns the previously committed result; a duplicate key with a different digest is a conflict and must not mutate the original receipt or repeat the effect. The executable SQLite receiver fixture now tests both crash-redelivery suppression and same-key/different-content rejection. This remains a contract fixture, not a production receiver adapter.
+
+## H007 retention and legal-hold policy requirements (2026-12-30)
+
+No automatic outbox purge is enabled. Retention is a separate policy and must not be implemented as an unconditional age-based DELETE.
+
+Required controls before enabling deletion:
+
+1. **Retention scope:** define the record class, tenant/namespace, jurisdiction, and approved retention duration. Do not infer a legal duration from a generic default.
+2. **Legal hold precedence:** a hold always overrides normal expiry. Holds must be independently durable, auditable, scoped to exact record classes/tenants, and releasable only by an authorized workflow.
+3. **Fail-closed lookup:** if hold state is unavailable, inconsistent, or cannot be authenticated, the candidate is not deletable.
+4. **Time semantics:** persist UTC timestamps; calculate expiry using a trusted clock and a documented boundary (expiry is eligible only when `now >= retain_until`).
+5. **Deletion safety:** never purge pending, delivering, or dead-letter records. Delivered records are candidates only after retention expiry and a positive no-hold decision.
+6. **Replay horizon:** retention must exceed the maximum supported retry, operator replay, backup restore, and disaster-recovery horizon; otherwise a previously delivered event may become replayable after its receiver idempotency receipt expires.
+7. **Operational controls:** require dry-run candidate reports, bounded deletion batches, immutable audit records for policy changes and deletion counts, and a tested restore procedure.
+8. **Data minimization:** retain only allowlisted metadata; never add raw payloads or credentials to make retention easier.
+
+Acceptance tests must cover exact expiry boundaries, active/released holds, unknown hold state, nonterminal statuses, concurrent hold creation versus purge, replay after restore, and bounded batch behavior. Until those tests and an explicit jurisdiction-specific policy exist, the safe behavior is **retain; do not delete**.
