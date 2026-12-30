@@ -1,4 +1,6 @@
 import pytest
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 
 from aios_harness.approval import (
     ApprovalService, ApprovalStatus, SQLiteApprovalStore,
@@ -10,7 +12,7 @@ from aios_harness.gateway import (
     ToolRegistry, ToolRequest, ToolSpec,
 )
 from aios_harness.recovery import (
-    HMACSHA256RecordProtector, PreparedCallState,
+    HMACSHA256RecordProtector, PreparedCallState, RecoveryVersionConflict,
     SQLitePreparedCallRecoveryStore,
 )
 from aios_harness.recovery_runtime import (
@@ -457,5 +459,37 @@ def test_provider_reconciliation_terminal_result_cannot_be_overwritten(tmp_path)
 
     assert len(adapter.calls) == 1
     assert len(adapter.lookup_calls) == 1
+    approval._store._connection.close()
+    recovery.close()
+
+
+def test_provider_reconciliation_compare_and_swap_allows_only_one_concurrent_writer(tmp_path):
+    recovery, approval_store, approval, adapter, coordinator, record, tool = _create_consumed_unknown_call(tmp_path)
+    current = recovery.get(record.record_id)
+    barrier = Barrier(2)
+
+    def persist():
+        barrier.wait()
+        try:
+            recovery.record_provider_reconciliation(
+                record.record_id, expected_version=current.version,
+                provider_operation_ref=current.provider_operation_ref,
+                outcome="PENDING", result_digest="a" * 64,
+            )
+            return "committed"
+        except RecoveryVersionConflict:
+            return "conflict"
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda _: persist(), range(2)))
+
+    assert sorted(results) == ["committed", "conflict"]
+    updated = recovery.get(record.record_id)
+    assert updated.version == current.version + 1
+    assert updated.state is PreparedCallState.UNKNOWN
+    assert updated.provider_reconciliation_outcome == "PENDING"
+    events = recovery.list_events(record.record_id)
+    assert len([event for event in events if event["event_type"] == "provider.reconciliation_recorded"]) == 1
+
     approval._store._connection.close()
     recovery.close()
