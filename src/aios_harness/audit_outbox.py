@@ -120,19 +120,19 @@ class SQLiteAuditOutbox:
         with self._db() as c:
             c.execute("BEGIN IMMEDIATE")
             n=c.execute("""UPDATE aios_audit_outbox SET status='delivered',delivered_at=?,lease_owner=NULL,lease_token=NULL,lease_until=NULL
-              WHERE event_id=? AND status='delivering' AND lease_owner=? AND lease_token=?""",
-              (at,d.envelope.event_id,d.lease_owner,d.lease_token)).rowcount
+              WHERE event_id=? AND status='delivering' AND lease_owner=? AND lease_token=? AND lease_until>?""",
+              (at,d.envelope.event_id,d.lease_owner,d.lease_token,at)).rowcount
             if n!=1: raise AuditLeaseLost("delivery lease is no longer owned by this worker")
             c.commit()
     def fail(self,d:AuditDelivery,*,error_code:str,retry_at:datetime,max_attempts:int=8,now:datetime|None=None)->str:
         if not isinstance(error_code,str) or not _CODE.fullmatch(error_code): raise ValueError("error_code must be a bounded non-sensitive code")
         if isinstance(max_attempts,bool) or not isinstance(max_attempts,int) or max_attempts<1: raise ValueError("max_attempts must be positive")
-        status="dead" if d.attempt_count>=max_attempts else "pending"; retry=_ts(retry_at)
+        status="dead" if d.attempt_count>=max_attempts else "pending"; retry=_ts(retry_at); claimed_at=_ts(now or datetime.now(timezone.utc))
         with self._db() as c:
             c.execute("BEGIN IMMEDIATE")
             n=c.execute("""UPDATE aios_audit_outbox SET status=?,next_attempt_at=?,last_error_code=?,lease_owner=NULL,lease_token=NULL,lease_until=NULL
-              WHERE event_id=? AND status='delivering' AND lease_owner=? AND lease_token=?""",
-              (status,retry,error_code,d.envelope.event_id,d.lease_owner,d.lease_token)).rowcount
+              WHERE event_id=? AND status='delivering' AND lease_owner=? AND lease_token=? AND lease_until>?""",
+              (status,retry,error_code,d.envelope.event_id,d.lease_owner,d.lease_token,claimed_at)).rowcount
             if n!=1: raise AuditLeaseLost("delivery lease is no longer owned by this worker")
             c.commit()
         return status
