@@ -784,7 +784,6 @@ class ToolGateway:
             "provider_status_code": result.provider_status_code,
             "evidence_ref": result.evidence_ref,
             "adapter_identity": adapter_identity,
-            "observed_at": observed_at.isoformat(),
         }
         evidence_digest = hashlib.sha256(json.dumps(
             evidence_payload, sort_keys=True, separators=(",", ":"),
