@@ -1397,6 +1397,59 @@ def test_e4_two_independent_runtime_instances_race_claim_once(tmp_path):
     assert checkpoints_b.load(request.run_id).run.state is RunState.SUCCEEDED
 
 
+def test_e4_spawned_processes_race_d3_claim_at_most_once(tmp_path):
+    case = make_case(tmp_path)
+    runtime, approval, _, _, recovery, checkpoints, request, pending, record, _ = case
+    approval.approve(pending.approval_ref, approver_ref="approver:1")
+
+    # Ensure both child processes open independent SQLite connections after
+    # the parent releases its handles.
+    recovery.close()
+    checkpoints.close()
+    approval._store.close()
+
+    context = multiprocessing.get_context("spawn")
+    barrier = context.Barrier(2)
+    result_queue = context.Queue()
+    marker_path = str(tmp_path / "cross-process-adapter-invocations.log")
+    workers = [
+        context.Process(
+            target=_e4_concurrent_resume_worker,
+            args=(
+                str(tmp_path), request, pending.recovery_record_id,
+                record.tool_spec_digest, barrier, result_queue, marker_path,
+            ),
+        )
+        for _ in range(2)
+    ]
+    for worker in workers:
+        worker.start()
+    results = [result_queue.get(timeout=45) for _ in workers]
+    for worker in workers:
+        worker.join(15)
+    assert all(worker.exitcode == 0 for worker in workers), [
+        worker.exitcode for worker in workers
+    ]
+
+    successes = [item for item in results if item[0] == "success"]
+    failures = [item for item in results if item[0] == "error"]
+    assert len(successes) == 1, results
+    assert successes[0] == ("success", True)
+    assert len(failures) == 1, results
+    assert failures[0][1] in {"ToolRuntimePolicyError", "RecoveryVersionConflict"}
+    assert Path(marker_path).read_text(encoding="utf-8").splitlines() == ["invoked"]
+
+    reopened_recovery, reopened_approval, reopened_checkpoints = _reopen_e4_stores(tmp_path)
+    assert reopened_recovery.get(pending.recovery_record_id).state is PreparedCallState.SUCCEEDED
+    assert reopened_approval.get(pending.approval_ref).status is ApprovalStatus.CONSUMED
+    final_checkpoint = reopened_checkpoints.load(request.run_id)
+    assert final_checkpoint.run.state is RunState.SUCCEEDED
+    assert final_checkpoint.steps[0].state is StepState.SUCCEEDED
+    reopened_recovery.close()
+    reopened_approval._store.close()
+    reopened_checkpoints.close()
+
+
 def test_e4_d3_claim_write_failure_discards_restored_h003_without_invoking_adapter(tmp_path, monkeypatch):
     case = make_case(tmp_path)
     runtime, approval, adapter, _, recovery, checkpoints, request, pending, record, _ = case
@@ -1615,6 +1668,32 @@ def _reopen_e4_stores(tmp_path):
     )
     checkpoints = SQLiteCheckpointStore(str(tmp_path / "checkpoints.db"))
     return recovery, approval, checkpoints
+
+
+def _e4_concurrent_resume_worker(database_dir, request, recovery_record_id,
+                                  tool_spec_digest, barrier, result_queue, marker_path):
+    """Run restart continuation in an independent process and SQLite connections."""
+    runtime, approval, recovery, checkpoints, _ = _make_independent_runtime(
+        Path(database_dir), _ProcessMarkerAdapter(marker_path),
+    )
+
+    def authorize(_submitted):
+        barrier.wait(timeout=30)
+        return True
+
+    try:
+        result = runtime.resume_approved(
+            request, recovery_record_id=recovery_record_id,
+            tool_spec_digest=tool_spec_digest, policy_version="policy:e2:v1",
+            authorize_restart=authorize,
+        )
+        result_queue.put(("success", result.completed))
+    except Exception as exc:
+        result_queue.put(("error", type(exc).__name__, str(exc)))
+    finally:
+        recovery.close()
+        approval._store.close()
+        checkpoints.close()
 
 
 def test_e4_spawned_process_killed_after_claim_before_adapter_is_not_replayed(tmp_path):
