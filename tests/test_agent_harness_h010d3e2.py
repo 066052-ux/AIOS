@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
-from threading import Barrier
+from threading import Barrier, Event
 from dataclasses import replace
 
 import pytest
@@ -801,4 +801,46 @@ def test_e3_two_restart_workers_race_and_only_one_invokes_adapter(tmp_path):
     assert len(adapter.calls) == 1
     assert recovery.get(pending.recovery_record_id).state is PreparedCallState.SUCCEEDED
     assert approval.get(pending.approval_ref).status is ApprovalStatus.CONSUMED
+    assert policy.calls == 1
+
+
+
+def test_e3_revocation_after_claim_before_adapter_fails_closed(tmp_path):
+    case = make_case(tmp_path)
+    runtime, approval, adapter, policy, recovery, _, request, pending, record, _ = case
+    approval.approve(pending.approval_ref, approver_ref="approver:1")
+
+    entered = Event()
+    release = Event()
+    invoke_prepared = runtime.tool_gateway.invoke_prepared
+
+    def pause_before_approval_consumption(prepared_call_ref, *, approval_ref=None):
+        entered.set()
+        if not release.wait(timeout=5):
+            raise TimeoutError("test did not release adapter gate")
+        return invoke_prepared(prepared_call_ref, approval_ref=approval_ref)
+
+    runtime.tool_gateway.invoke_prepared = pause_before_approval_consumption
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(
+            runtime.resume_approved,
+            request,
+            recovery_record_id=pending.recovery_record_id,
+            tool_spec_digest=record.tool_spec_digest,
+            policy_version="policy:e2:v1",
+            authorize_restart=lambda submitted: True,
+        )
+        try:
+            assert entered.wait(timeout=5)
+            assert recovery.get(pending.recovery_record_id).state is PreparedCallState.EXECUTION_CLAIMED
+            revoked = approval.revoke(pending.approval_ref, actor_ref="approver:1")
+            assert revoked.status is ApprovalStatus.REVOKED
+        finally:
+            release.set()
+        result = future.result(timeout=10)
+
+    assert result.completed is False
+    assert adapter.calls == []
+    assert recovery.get(pending.recovery_record_id).state is PreparedCallState.UNKNOWN
+    assert approval.get(pending.approval_ref).status is ApprovalStatus.REVOKED
     assert policy.calls == 1
