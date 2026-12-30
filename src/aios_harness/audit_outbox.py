@@ -206,7 +206,7 @@ class AuditDispatcher:
             status = self.outbox.fail(
                 delivery, error_code="sink_delivery_failed",
                 retry_at=self.clock() + timedelta(seconds=delay),
-                max_attempts=self.max_attempts,
+                max_attempts=self.max_attempts, now=self.clock(),
             )
             return AuditDispatchResult(status, delivery.envelope.event_id, delivery.attempt_count)
         self.outbox.acknowledge(delivery, now=self.clock())
