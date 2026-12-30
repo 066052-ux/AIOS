@@ -185,14 +185,11 @@ class PreparedCallRecoveryRecord:
         if self.provider_reconciliation_outcome is not None:
             if self.provider_operation_ref is None:
                 raise ValueError("provider reconciliation requires a provider_operation_ref")
-            expected_state = {
-                "SUCCEEDED": PreparedCallState.SUCCEEDED,
-                "FAILED": PreparedCallState.FAILED,
-                "PENDING": PreparedCallState.UNKNOWN,
-                "UNKNOWN": PreparedCallState.UNKNOWN,
-            }[self.provider_reconciliation_outcome]
-            if self.state is not expected_state:
-                raise ValueError("provider reconciliation outcome does not match recovery state")
+            # A provider observation is not a business-level terminal decision.
+            # Keep the execution recovery state UNKNOWN until independent business
+            # evidence is verified by an explicit policy.
+            if self.state is not PreparedCallState.UNKNOWN:
+                raise ValueError("provider observation must not finalize recovery state")
         if datetime.fromisoformat(self.updated_at) < datetime.fromisoformat(self.created_at):
             raise ValueError("updated_at cannot precede created_at")
         for name in ("tool_spec_digest", "argument_digest"):
@@ -552,7 +549,7 @@ class SQLitePreparedCallRecoveryStore:
         self, record_id: str, *, expected_version: int,
         provider_operation_ref: str, outcome: str, result_digest: str,
     ) -> PreparedCallRecoveryRecord:
-        """Persist one provider observation; terminal outcomes close UNKNOWN atomically."""
+        """Persist a provider observation without asserting a business terminal state."""
         _required(record_id, "record_id")
         _required(provider_operation_ref, "provider_operation_ref")
         if outcome not in {"SUCCEEDED", "FAILED", "PENDING", "UNKNOWN"}:
@@ -565,12 +562,10 @@ class SQLitePreparedCallRecoveryStore:
         if isinstance(expected_version, bool) or not isinstance(expected_version, int) or expected_version < 1:
             raise ValueError("expected_version must be a positive integer")
         now = datetime.now(timezone.utc).isoformat()
-        new_state = {
-            "SUCCEEDED": PreparedCallState.SUCCEEDED,
-            "FAILED": PreparedCallState.FAILED,
-            "PENDING": PreparedCallState.UNKNOWN,
-            "UNKNOWN": PreparedCallState.UNKNOWN,
-        }[outcome]
+        # Provider-reported SUCCEEDED/FAILED are observations, not verified
+        # business outcomes. Recovery remains UNKNOWN until a separate verifier
+        # and business policy explicitly authorize terminalization.
+        new_state = PreparedCallState.UNKNOWN
         with self._lock:
             try:
                 self._db.execute("BEGIN IMMEDIATE")
