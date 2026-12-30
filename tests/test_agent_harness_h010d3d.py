@@ -1,3 +1,4 @@
+import sqlite3
 import pytest
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
@@ -461,6 +462,37 @@ def test_provider_reconciliation_terminal_result_cannot_be_overwritten(tmp_path)
     assert len(adapter.lookup_calls) == 1
     approval._store._connection.close()
     recovery.close()
+
+
+def test_recovery_store_migrates_schema_v1_event_table_to_v2(tmp_path):
+    database = tmp_path / "legacy-recovery.db"
+    legacy = sqlite3.connect(database)
+    legacy.execute("""
+        CREATE TABLE prepared_call_recovery_events (
+            event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            record_id TEXT NOT NULL,
+            record_version INTEGER NOT NULL,
+            event_type TEXT NOT NULL,
+            payload_json TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            UNIQUE(record_id, record_version)
+        )
+    """)
+    legacy.execute("PRAGMA user_version = 1")
+    legacy.commit()
+    legacy.close()
+
+    store = SQLitePreparedCallRecoveryStore(
+        str(database), protector=HMACSHA256RecordProtector(b"k" * 32),
+    )
+    columns = {
+        row["name"] for row in store._db.execute(
+            "PRAGMA table_info(prepared_call_recovery_events)"
+        ).fetchall()
+    }
+    assert "authenticator" in columns
+    assert store._db.execute("PRAGMA user_version").fetchone()[0] == 2
+    store.close()
 
 
 def test_recovery_audit_events_are_authenticated_and_tampering_is_detected(tmp_path):
