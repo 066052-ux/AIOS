@@ -65,3 +65,10 @@ class ProviderOperationLookup(Protocol):
     """Optional adapter capability. Implementations must perform read-only lookup."""
 
     def lookup_operation(self, provider_operation_ref: str) -> ProviderLookupResult: ...
+
+
+@runtime_checkable
+class ProviderEvidenceVerifier(Protocol):
+    """Independent trust boundary; never implemented by the provider adapter."""
+
+    def verify(self, observation: ProviderLookupResult) -> ProviderEvidenceTrust: ...
