@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+import multiprocessing
 
 import pytest
 
@@ -114,3 +115,29 @@ def test_stale_worker_cannot_ack_after_lease_reassignment(tmp_path):
 def test_outbox_requires_persistent_database(tmp_path):
     with pytest.raises(ValueError, match="persistent"):
         SQLiteAuditOutbox(":memory:")
+
+
+def _claim_in_process(database, worker_id, at, results):
+    outbox = SQLiteAuditOutbox(database)
+    delivery = outbox.claim_next(worker_id, now=at, lease_seconds=60)
+    results.put(delivery is not None)
+
+
+def test_two_processes_cannot_claim_the_same_pending_event(tmp_path):
+    database = str(tmp_path / "audit-race.db")
+    SQLiteAuditOutbox(database).enqueue(make_event())
+    at = datetime.now(timezone.utc) + timedelta(seconds=1)
+    ctx = multiprocessing.get_context("spawn")
+    results = ctx.Queue()
+    workers = [
+        ctx.Process(target=_claim_in_process, args=(database, f"worker-{i}", at, results))
+        for i in range(2)
+    ]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join(timeout=10)
+        assert worker.exitcode == 0
+    claimed = [results.get(timeout=2) for _ in workers]
+    assert sum(claimed) == 1
+    assert SQLiteAuditOutbox(database).status().delivering == 1
