@@ -124,6 +124,9 @@ class PreparedCallRecoveryRecord:
     reason_code: str = "created"
     adapter_idempotency_ref: str | None = None
     provider_operation_ref: str | None = None
+    provider_reconciliation_outcome: str | None = None
+    provider_reconciliation_digest: str | None = None
+    provider_reconciliation_at: str | None = None
     schema_version: int = 1
 
     def __post_init__(self) -> None:
@@ -168,6 +171,17 @@ class PreparedCallRecoveryRecord:
             raise ValueError("decision_request_digest does not match the persisted request binding")
         for name in ("created_at", "updated_at"):
             _aware_iso(getattr(self, name), name)
+        if self.provider_reconciliation_outcome is not None and self.provider_reconciliation_outcome not in {"SUCCEEDED", "FAILED", "PENDING", "UNKNOWN"}:
+            raise ValueError("provider_reconciliation_outcome is invalid")
+        if self.provider_reconciliation_digest is not None and (
+            len(self.provider_reconciliation_digest) != 64
+            or any(c not in "0123456789abcdef" for c in self.provider_reconciliation_digest)
+        ):
+            raise ValueError("provider_reconciliation_digest must be a lowercase SHA-256 hex digest")
+        if self.provider_reconciliation_at is not None:
+            _aware_iso(self.provider_reconciliation_at, "provider_reconciliation_at")
+        if (self.provider_reconciliation_outcome is None) != (self.provider_reconciliation_digest is None) or (self.provider_reconciliation_outcome is None) != (self.provider_reconciliation_at is None):
+            raise ValueError("provider reconciliation metadata must be set atomically")
         if datetime.fromisoformat(self.updated_at) < datetime.fromisoformat(self.created_at):
             raise ValueError("updated_at cannot precede created_at")
         for name in ("tool_spec_digest", "argument_digest"):
@@ -420,6 +434,89 @@ class SQLitePreparedCallRecoveryStore:
             except sqlite3.Error as exc:
                 self._db.execute("ROLLBACK")
                 raise RecoveryStoreError("transactional recovery transition failed") from exc
+            except Exception:
+                self._db.execute("ROLLBACK")
+                raise
+
+    def record_provider_reconciliation(
+        self, record_id: str, *, expected_version: int,
+        provider_operation_ref: str, outcome: str, result_digest: str,
+    ) -> PreparedCallRecoveryRecord:
+        """Persist one provider observation; terminal outcomes close UNKNOWN atomically."""
+        _required(record_id, "record_id")
+        _required(provider_operation_ref, "provider_operation_ref")
+        if outcome not in {"SUCCEEDED", "FAILED", "PENDING", "UNKNOWN"}:
+            raise ValueError("outcome must be a supported provider reconciliation outcome")
+        if (
+            not isinstance(result_digest, str) or len(result_digest) != 64
+            or any(c not in "0123456789abcdef" for c in result_digest)
+        ):
+            raise ValueError("result_digest must be a lowercase SHA-256 hex digest")
+        if isinstance(expected_version, bool) or not isinstance(expected_version, int) or expected_version < 1:
+            raise ValueError("expected_version must be a positive integer")
+        now = datetime.now(timezone.utc).isoformat()
+        new_state = {
+            "SUCCEEDED": PreparedCallState.SUCCEEDED,
+            "FAILED": PreparedCallState.FAILED,
+            "PENDING": PreparedCallState.UNKNOWN,
+            "UNKNOWN": PreparedCallState.UNKNOWN,
+        }[outcome]
+        with self._lock:
+            try:
+                self._db.execute("BEGIN IMMEDIATE")
+                row = self._db.execute(
+                    "SELECT * FROM prepared_call_recovery WHERE record_id = ?", (record_id,)
+                ).fetchone()
+                if row is None:
+                    raise RecoveryRecordNotFound(record_id)
+                current = self._load_row(row)
+                if current.version != expected_version:
+                    raise RecoveryVersionConflict(
+                        f"recovery version conflict: expected {expected_version}, current {current.version}"
+                    )
+                if current.state is not PreparedCallState.UNKNOWN:
+                    raise RecoveryTransitionError("provider reconciliation requires an UNKNOWN recovery record")
+                if current.provider_operation_ref != provider_operation_ref:
+                    raise RecoveryIntegrityError("provider operation reference does not match the durable record")
+                updated = replace(
+                    current, state=new_state, version=current.version + 1,
+                    updated_at=now, reason_code=f"provider_reconciliation_{outcome.lower()}",
+                    provider_reconciliation_outcome=outcome,
+                    provider_reconciliation_digest=result_digest,
+                    provider_reconciliation_at=now,
+                )
+                raw = _canonical(updated).decode("utf-8")
+                mac = self._protector.protect(raw.encode("utf-8"))
+                if not isinstance(mac, bytes) or not mac:
+                    raise RecoveryProtectionError("record protector must return non-empty bytes")
+                event = json.dumps({
+                    "outcome": outcome,
+                    "result_digest": result_digest,
+                    "provider_operation_ref_digest": hashlib.sha256(provider_operation_ref.encode("utf-8")).hexdigest(),
+                    "from_state": current.state.value,
+                    "to_state": new_state.value,
+                }, sort_keys=True, separators=(",", ":"))
+                self._db.execute(
+                    "UPDATE prepared_call_recovery SET record_version=?, state=?, payload_json=?, authenticator=?, updated_at=? WHERE record_id=? AND record_version=?",
+                    (updated.version, updated.state.value, raw, mac, now, record_id, expected_version),
+                )
+                if self._db.execute("SELECT changes()").fetchone()[0] != 1:
+                    raise RecoveryVersionConflict("recovery record changed concurrently")
+                self._db.execute(
+                    "INSERT INTO prepared_call_recovery_events(record_id, record_version, event_type, payload_json, created_at) VALUES (?, ?, ?, ?, ?)",
+                    (record_id, updated.version, "provider.reconciliation_recorded", event, now),
+                )
+                self._db.execute("COMMIT")
+                return updated
+            except (
+                RecoveryRecordNotFound, RecoveryVersionConflict, RecoveryTransitionError,
+                RecoveryIntegrityError, RecoveryProtectionError,
+            ):
+                self._db.execute("ROLLBACK")
+                raise
+            except sqlite3.Error as exc:
+                self._db.execute("ROLLBACK")
+                raise RecoveryStoreError("provider reconciliation persistence failed") from exc
             except Exception:
                 self._db.execute("ROLLBACK")
                 raise
