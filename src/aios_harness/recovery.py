@@ -182,7 +182,7 @@ class PreparedCallRecoveryRecord:
             _aware_iso(self.provider_reconciliation_at, "provider_reconciliation_at")
         if (self.provider_reconciliation_outcome is None) != (self.provider_reconciliation_digest is None) or (self.provider_reconciliation_outcome is None) != (self.provider_reconciliation_at is None):
             raise ValueError("provider reconciliation metadata must be set atomically")
-        if (self.provider_reconciliation_outcome is not None:
+        if self.provider_reconciliation_outcome is not None:
             if self.provider_operation_ref is None:
                 raise ValueError("provider reconciliation requires a provider_operation_ref")
             expected_state = {
