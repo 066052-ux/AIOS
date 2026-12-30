@@ -3,7 +3,7 @@ from .audit_outbox import (
     AuditEventConflict, AuditLeaseLost, AuditOutboxError, AuditOutboxHealth, AuditOutboxStatus,
     AuditSink, AuditSupervisorReport, AuditWorker, AuditWorkerReport, AuditWorkerSupervisor, SQLiteAuditOutbox,
 )
-from .model_gateway import (
+from .audit_health import AuditHealthAlert, AuditHealthThresholds, evaluate_audit_outbox_health\nfrom .model_gateway import (
     FinishReason,
     MessageRole,
     ModelBudgetExceeded,
@@ -118,7 +118,7 @@ __all__ = [
     "EvidenceReference", "KEEContextResponse", "KnowledgeItem",
     "PreparedCallRestoreAuthorizer", "PreparedToolCall", "ApprovalEvent", "ApprovalEventType", "ApprovalRecord", "ApprovalService",
     "ApprovalStatus", "InMemoryApprovalStore", "SQLiteApprovalStore",
-    "AuditDelivery", "AuditDispatcher", "AuditDispatchResult", "AuditEnvelope",
+    "AuditHealthAlert", "AuditHealthThresholds", "evaluate_audit_outbox_health",\n    "AuditDelivery", "AuditDispatcher", "AuditDispatchResult", "AuditEnvelope",
     "AuditEventConflict", "AuditLeaseLost", "AuditOutboxError", "AuditOutboxStatus",
     "AuditSink", "AuditSupervisorReport", "AuditWorker", "AuditWorkerReport", "AuditWorkerSupervisor", "SQLiteAuditOutbox",
     "EvidenceItem", "EvidenceStatus", "Plan", "PlanStep", "RiskTier",
