@@ -170,6 +170,79 @@ def test_pending_approval_can_be_restored_but_not_executed(tmp_path):
     recovery.close()
 
 
+def test_pending_approval_can_be_cancelled_before_execution(tmp_path):
+    recovery, approval_store, approval, registry, adapter, policy, gateway, coordinator = make_stack(tmp_path)
+    tool = request()
+    prepared = gateway.prepare(tool)
+    record = coordinator.create_record(run_id="run:cancel-pending", prepared=prepared, policy_version="policy:v1")
+    approval_record = approval.create_request(
+        prepared.permission_request, prepared.permission_decision, requested_by=tool.actor_ref,
+    )
+    coordinator.bind_approval(record.record_id, approval_record.approval_ref)
+
+    cancelled = coordinator.cancel_before_execution(
+        record.record_id, actor_ref="approver:1",
+    )
+
+    assert cancelled.state is PreparedCallState.REVOKED
+    assert approval.get(approval_record.approval_ref).status is ApprovalStatus.REVOKED
+    assert adapter.calls == []
+    approval_store._connection.close()
+    recovery.close()
+
+
+def test_approved_task_can_be_cancelled_before_execution(tmp_path):
+    recovery, approval_store, approval, registry, adapter, policy, gateway, coordinator = make_stack(tmp_path)
+    tool = request()
+    prepared = gateway.prepare(tool)
+    record = coordinator.create_record(run_id="run:cancel-approved", prepared=prepared, policy_version="policy:v1")
+    approval_record = approval.create_request(
+        prepared.permission_request, prepared.permission_decision, requested_by=tool.actor_ref,
+    )
+    coordinator.bind_approval(record.record_id, approval_record.approval_ref)
+    approval.approve(approval_record.approval_ref, approver_ref="approver:1")
+
+    cancelled = coordinator.cancel_before_execution(
+        record.record_id, actor_ref="approver:1",
+    )
+
+    assert cancelled.state is PreparedCallState.REVOKED
+    assert approval.get(approval_record.approval_ref).status is ApprovalStatus.REVOKED
+    assert adapter.calls == []
+    approval_store._connection.close()
+    recovery.close()
+
+
+def test_cancellation_is_rejected_after_execution_claim(tmp_path):
+    recovery, approval_store, approval, registry, adapter, policy, gateway, coordinator = make_stack(tmp_path)
+    tool = request()
+    prepared = gateway.prepare(tool)
+    record = coordinator.create_record(run_id="run:cancel-claimed", prepared=prepared, policy_version="policy:v1")
+    approval_record = approval.create_request(
+        prepared.permission_request, prepared.permission_decision, requested_by=tool.actor_ref,
+    )
+    coordinator.bind_approval(record.record_id, approval_record.approval_ref)
+    approval.approve(approval_record.approval_ref, approver_ref="approver:1")
+    current = recovery.get(record.record_id)
+    recovery.transition(
+        record.record_id, expected_version=current.version,
+        new_state=PreparedCallState.APPROVED, reason_code="test_approved",
+    )
+    current = recovery.get(record.record_id)
+    recovery.transition(
+        record.record_id, expected_version=current.version,
+        new_state=PreparedCallState.EXECUTION_CLAIMED, reason_code="test_claimed",
+    )
+
+    with pytest.raises(RecoveryBindingError, match="only supported before execution claim"):
+        coordinator.cancel_before_execution(record.record_id, actor_ref="approver:1")
+
+    assert approval.get(approval_record.approval_ref).status is ApprovalStatus.APPROVED
+    assert adapter.calls == []
+    approval_store._connection.close()
+    recovery.close()
+
+
 def test_changed_arguments_fail_closed(tmp_path):
     recovery, approval_store, approval, registry, adapter, policy, gateway, coordinator = make_stack(tmp_path)
     tool = request()
