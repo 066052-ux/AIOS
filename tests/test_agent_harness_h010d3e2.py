@@ -932,3 +932,52 @@ def test_e3_two_process_restart_workers_race_and_only_one_invokes_adapter(tmp_pa
     assert sum(message == ("result", True) for message in messages) == 1
     assert recovery.get(pending.recovery_record_id).state is PreparedCallState.SUCCEEDED
     assert approval.get(pending.approval_ref).status is ApprovalStatus.CONSUMED
+
+
+
+def test_e3_adapter_success_terminal_recovery_persist_failure_never_replays(tmp_path):
+    case = make_case(tmp_path)
+    runtime, approval, adapter, _, recovery, _, request, pending, record, reconciler = case
+    approval.approve(pending.approval_ref, approver_ref="approver:1")
+
+    transition = recovery.transition
+    failed_once = {"value": False}
+
+    def fail_terminal_once(record_id, *, expected_version, new_state, reason_code,
+                           approval_ref=None, adapter_idempotency_ref=None):
+        if new_state is PreparedCallState.SUCCEEDED and not failed_once["value"]:
+            failed_once["value"] = True
+            raise RuntimeError("injected terminal recovery persistence failure")
+        return transition(
+            record_id, expected_version=expected_version, new_state=new_state,
+            reason_code=reason_code, approval_ref=approval_ref,
+            adapter_idempotency_ref=adapter_idempotency_ref,
+        )
+
+    recovery.transition = fail_terminal_once
+    with pytest.raises(RuntimeError, match="injected terminal recovery persistence failure"):
+        runtime.resume_approved(
+            request, recovery_record_id=pending.recovery_record_id,
+            tool_spec_digest=record.tool_spec_digest, policy_version="policy:e2:v1",
+            authorize_restart=lambda submitted: submitted is request,
+        )
+
+    assert len(adapter.calls) == 1
+    assert recovery.get(pending.recovery_record_id).state is PreparedCallState.EXECUTION_CLAIMED
+    assert approval.get(pending.approval_ref).status is ApprovalStatus.CONSUMED
+
+    reconciled = reconciler.reconcile(
+        pending.recovery_record_id, request.tool_request,
+        tool_spec_digest=record.tool_spec_digest, policy_version="policy:e2:v1",
+    )
+    assert reconciled.classification is RestartRecoveryClass.UNKNOWN_RECONCILE
+    assert recovery.get(pending.recovery_record_id).state is PreparedCallState.UNKNOWN
+    assert reconciled.checkpoint_state is RunState.FAILED
+
+    with pytest.raises(Exception):
+        runtime.resume_approved(
+            request, recovery_record_id=pending.recovery_record_id,
+            tool_spec_digest=record.tool_spec_digest, policy_version="policy:e2:v1",
+            authorize_restart=lambda submitted: submitted is request,
+        )
+    assert len(adapter.calls) == 1
