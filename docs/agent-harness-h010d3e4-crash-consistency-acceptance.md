@@ -331,3 +331,13 @@ The delivery guarantee remains at-least-once attempts only. A real spawned-proce
 - Supervisor lifecycle validation added in code HEAD `ddcfc6543efe72bc21f086fac9eca5a219a7733b`: `test_supervisor_starts_and_stops_a_bounded_worker_pool`, `test_supervisor_can_restart_after_graceful_stop`, `test_supervisor_reports_worker_factory_failure_without_exception_text`, `test_supervisor_stop_timeout_reports_inflight_worker_then_completes`, and `test_supervisor_rejects_excessive_worker_count`. Exact-head PR CI [run 52727409112](https://github.com/066052-ux/AIOS/actions/runs/52727409112) succeeded: **814 passed in 10.32s**. An earlier health-fixture ordering error failed one test; the fixture was corrected and the exact-head run above is green.
 
 - Bounded worker restart/backoff code HEAD `ffc8245c19c5432a326e6bba5c838a446be5b55d`: [run 52728227472](https://github.com/066052-ux/AIOS/actions/runs/52728227472) succeeded; **817 passed in 9.79s**. The first run exposed a missing test-only `time` import (2 test failures); the import was added and this exact-head rerun passed.
+
+
+## H007 aggregate health alert policy (2026-12-30)
+
+- Added a pure alert evaluator over the existing aggregate-only `AuditOutboxHealth` snapshot. It performs no I/O and emits only bounded alert codes, severity, observed value, threshold, and unit.
+- Default policy: pending due backlog above 100 events and oldest pending age above 300 seconds emit WARNING; any expired lease or dead-letter event emits CRITICAL. Deployment may override each threshold, including zero.
+- Boundary semantics are strict greater-than: a metric exactly equal to its threshold does not alert. Zero thresholds therefore alert on any positive observation.
+- The evaluator does not send notifications, export metrics, inspect event payloads, or provide alert deduplication/hysteresis. Those remain deployment-owned.
+- Tests cover threshold boundaries, deterministic alert ordering/codes, severity, invalid threshold rejection, and aggregate-only output.
+- This is an alert-policy primitive, not production alerting acceptance.
