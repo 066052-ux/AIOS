@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+import multiprocessing as mp
 from threading import Barrier, Event
 from dataclasses import replace
 
@@ -844,3 +845,90 @@ def test_e3_revocation_after_claim_before_adapter_fails_closed(tmp_path):
     assert recovery.get(pending.recovery_record_id).state is PreparedCallState.UNKNOWN
     assert approval.get(pending.approval_ref).status is ApprovalStatus.REVOKED
     assert policy.calls == 1
+
+
+
+class ProcessAdapter:
+    def __init__(self, events):
+        self.events = events
+
+    def invoke(self, call, *, timeout_seconds):
+        self.events.put(("adapter", call.call_id))
+        return AdapterResult(ToolOutcome.SUCCEEDED, normalized_output_ref="result:process")
+
+
+def _resume_approved_in_process(tmp_path, request, record_id, tool_spec_digest, gate, events):
+    try:
+        recovery = SQLitePreparedCallRecoveryStore(
+            str(tmp_path / "recovery.db"),
+            protector=HMACSHA256RecordProtector(b"e" * 32),
+        )
+        approval = ApprovalService(
+            ActorAuthorizer(), store=SQLiteApprovalStore(tmp_path / "approval.db"),
+        )
+        registry = ToolRegistry()
+        registry.register(ToolSpec(
+            "crm", "v1", "update_customer",
+            {"type": "object", "properties": {"customer_id": {"type": "string"}},
+             "required": ["customer_id"], "additionalProperties": False},
+            side_effect_class=SideEffectClass.CONSEQUENTIAL,
+        ), ProcessAdapter(events))
+        gateway = ToolGateway(
+            registry, Policy(), approval_verifier=approval,
+            prepared_call_restore_authorizer=SQLitePreparedCallRestoreAuthorizer(recovery, approval),
+        )
+        coordinator = PreparedCallRecoveryCoordinator(
+            recovery_store=recovery, approval_service=approval, tool_gateway=gateway,
+        )
+        checkpoints = SQLiteCheckpointStore(str(tmp_path / "checkpoints.db"))
+        runtime = ApprovalGatedToolRuntime(
+            tool_gateway=gateway, approval_service=approval,
+            checkpoint_store=checkpoints, recovery_coordinator=coordinator,
+            recovery_policy_version="policy:e2:v1",
+        )
+
+        def authorize_restart(_submitted):
+            gate.wait(timeout=10)
+            return True
+
+        result = runtime.resume_approved(
+            request, recovery_record_id=record_id,
+            tool_spec_digest=tool_spec_digest, policy_version="policy:e2:v1",
+            authorize_restart=authorize_restart,
+        )
+        events.put(("result", result.completed))
+    except Exception as exc:
+        events.put(("error", type(exc).__name__))
+
+
+def test_e3_two_process_restart_workers_race_and_only_one_invokes_adapter(tmp_path):
+    case = make_case(tmp_path)
+    _, approval, _, _, recovery, _, request, pending, record, _ = case
+    approval.approve(pending.approval_ref, approver_ref="approver:1")
+
+    context = mp.get_context("spawn")
+    gate = context.Barrier(2)
+    events = context.Queue()
+    workers = [
+        context.Process(
+            target=_resume_approved_in_process,
+            args=(tmp_path, request, pending.recovery_record_id, record.tool_spec_digest, gate, events),
+        )
+        for _ in range(2)
+    ]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join(timeout=20)
+
+    for worker in workers:
+        if worker.is_alive():
+            worker.terminate()
+            worker.join(timeout=5)
+    assert [worker.exitcode for worker in workers] == [0, 0]
+
+    messages = [events.get(timeout=5) for _ in range(3)]
+    assert sum(message[0] == "adapter" for message in messages) == 1
+    assert sum(message == ("result", True) for message in messages) == 1
+    assert recovery.get(pending.recovery_record_id).state is PreparedCallState.SUCCEEDED
+    assert approval.get(pending.approval_ref).status is ApprovalStatus.CONSUMED
