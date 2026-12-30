@@ -375,6 +375,7 @@ def test_outbox_health_reports_due_backlog_and_oldest_age_without_event_data(tmp
     assert delivery is not None
 
     health = outbox.health(now=now + timedelta(seconds=3))
+    assert health.pending_total == 1
     assert health.pending_due == 1
     assert health.delivering == 1
     assert health.expired_leases == 0
@@ -401,6 +402,8 @@ def test_outbox_health_counts_expired_leases_and_dead_letters(tmp_path):
     ) == "dead"
 
     health = outbox.health(now=t0 + timedelta(seconds=3))
+    assert health.pending_total == 0
+    assert health.pending_due == 0
     assert health.expired_leases == 1
     assert health.dead_letter == 1
     assert health.delivering == 1
