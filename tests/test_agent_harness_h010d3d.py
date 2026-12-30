@@ -426,7 +426,7 @@ def test_provider_reconciliation_pending_then_succeeded_is_durable_and_never_rep
     reconciliation_events = [event for event in events if event["event_type"] == "provider.reconciliation_recorded"]
     assert len(reconciliation_events) == 2
     assert "evidence:success:1" not in str(reconciliation_events)
-    assert approval.get(record.approval_ref).status is ApprovalStatus.CONSUMED
+    assert approval.get(recovery.get(record.record_id).approval_ref).status is ApprovalStatus.CONSUMED
     approval._store._connection.close()
     recovery.close()
 
