@@ -1,3 +1,7 @@
+from .audit_outbox import (
+    AuditDelivery, AuditEnvelope, AuditEventConflict, AuditLeaseLost,
+    AuditOutboxError, AuditOutboxStatus, SQLiteAuditOutbox,
+)
 from .model_gateway import (
     FinishReason,
     MessageRole,
@@ -113,6 +117,8 @@ __all__ = [
     "EvidenceReference", "KEEContextResponse", "KnowledgeItem",
     "PreparedCallRestoreAuthorizer", "PreparedToolCall", "ApprovalEvent", "ApprovalEventType", "ApprovalRecord", "ApprovalService",
     "ApprovalStatus", "InMemoryApprovalStore", "SQLiteApprovalStore",
+    "AuditDelivery", "AuditEnvelope", "AuditEventConflict", "AuditLeaseLost",
+    "AuditOutboxError", "AuditOutboxStatus", "SQLiteAuditOutbox",
     "EvidenceItem", "EvidenceStatus", "Plan", "PlanStep", "RiskTier",
     "SideEffectClass", "TaskClass", "TaskEnvelope", "ToolCall",
     "ToolOutcome", "ToolResult", "RunRecord", "RunState",
