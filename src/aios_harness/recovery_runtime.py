@@ -278,6 +278,17 @@ class PreparedCallRecoveryCoordinator:
                 "adapter outcome is unknown; automatic replay is prohibited"
             ) from exc
 
+        if result.result.provider_operation_ref is not None:
+            try:
+                claimed = self.recovery_store.record_provider_operation_ref(
+                    record_id, expected_version=claimed.version,
+                    provider_operation_ref=result.result.provider_operation_ref,
+                )
+            except Exception as exc:
+                raise RecoveryExecutionUncertain(
+                    "adapter returned a provider operation reference but it could not be persisted; reconcile and never replay"
+                ) from exc
+
         target = {
             "succeeded": PreparedCallState.SUCCEEDED,
             "failed": PreparedCallState.FAILED,
