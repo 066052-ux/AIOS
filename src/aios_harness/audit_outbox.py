@@ -1,5 +1,6 @@
 """Durable at-least-once external audit delivery outbox (H007)."""
 from __future__ import annotations
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import json, re, sqlite3, uuid
@@ -57,11 +58,15 @@ class SQLiteAuditOutbox:
         if isinstance(timeout_seconds,bool) or not isinstance(timeout_seconds,(int,float)) or timeout_seconds<=0: raise ValueError("timeout_seconds must be positive")
         self.database=database; self.timeout_seconds=float(timeout_seconds)
         Path(database).parent.mkdir(parents=True,exist_ok=True); self._init()
+    @contextmanager
     def _db(self):
         c=sqlite3.connect(self.database,timeout=self.timeout_seconds,isolation_level=None)
         c.row_factory=sqlite3.Row; c.execute("PRAGMA busy_timeout=%d"%int(self.timeout_seconds*1000))
         c.execute("PRAGMA foreign_keys=ON"); c.execute("PRAGMA journal_mode=WAL"); c.execute("PRAGMA synchronous=FULL")
-        return c
+        try:
+            yield c
+        finally:
+            c.close()
     def _init(self):
         with self._db() as c:
             if c.execute("PRAGMA user_version").fetchone()[0]>self.SCHEMA_VERSION: raise AuditOutboxError("database schema is newer than this runtime")
