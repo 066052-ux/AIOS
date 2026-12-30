@@ -423,11 +423,9 @@ class PreparedCallRecoveryCoordinator:
         # A provider-side status is only an observation. Until an independent
         # verifier upgrades its trust, it must not finalize the business recovery
         # state—even when the provider reports SUCCEEDED or FAILED.
-        persisted_outcome = (
-            lookup.outcome.value
-            if lookup.evidence_trust.value != "UNVERIFIED"
-            else "UNKNOWN"
-        )
+        # Persist the provider's observation verbatim; the recovery store keeps
+        # the execution state UNKNOWN independently of this observation.
+        persisted_outcome = lookup.outcome.value
         try:
             persisted = self.recovery_store.record_provider_reconciliation(
                 record_id, expected_version=record.version,
