@@ -1,7 +1,7 @@
 from .audit_outbox import (
     AuditDelivery, AuditDispatcher, AuditDispatchResult, AuditEnvelope,
     AuditEventConflict, AuditLeaseLost, AuditOutboxError, AuditOutboxStatus,
-    AuditSink, SQLiteAuditOutbox,
+    AuditSink, AuditWorker, AuditWorkerReport, SQLiteAuditOutbox,
 )
 from .model_gateway import (
     FinishReason,
@@ -120,7 +120,7 @@ __all__ = [
     "ApprovalStatus", "InMemoryApprovalStore", "SQLiteApprovalStore",
     "AuditDelivery", "AuditDispatcher", "AuditDispatchResult", "AuditEnvelope",
     "AuditEventConflict", "AuditLeaseLost", "AuditOutboxError", "AuditOutboxStatus",
-    "AuditSink", "SQLiteAuditOutbox",
+    "AuditSink", "AuditWorker", "AuditWorkerReport", "SQLiteAuditOutbox",
     "EvidenceItem", "EvidenceStatus", "Plan", "PlanStep", "RiskTier",
     "SideEffectClass", "TaskClass", "TaskEnvelope", "ToolCall",
     "ToolOutcome", "ToolResult", "RunRecord", "RunState",
