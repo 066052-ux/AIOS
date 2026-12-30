@@ -10,6 +10,8 @@ from threading import Barrier
 
 import pytest
 
+import aios_harness.gateway as gateway_module
+
 from aios_harness.approval import ApprovalService, ApprovalStatus, SQLiteApprovalStore
 from aios_harness.contracts import (
     Plan, PlanStep, RiskTier, SideEffectClass, TaskClass, TaskEnvelope, ToolOutcome,
@@ -2309,3 +2311,26 @@ def test_recovery_store_unknown_historical_key_fails_closed(tmp_path):
     with pytest.raises(RecoveryKeyUnavailable):
         recovery_b.get(record.record_id)
     recovery_b.close()
+
+
+def test_e4_restore_contract_failure_does_not_leak_registered_h003_handle(tmp_path, monkeypatch):
+    case = make_case(tmp_path)
+    runtime, approval, _, _, _, _, request, pending, _, _ = case
+    approval.approve(pending.approval_ref, approver_ref="approver:1")
+
+    def fail_contract(**_kwargs):
+        raise RuntimeError("injected restored-handle contract construction failure")
+
+    monkeypatch.setattr(gateway_module, "PreparedToolCall", fail_contract)
+    with pytest.raises(RuntimeError, match="injected restored-handle contract construction failure"):
+        runtime.recovery_coordinator.restore(
+            pending.recovery_record_id, request.tool_request,
+        )
+
+    # Restore failed before the capability became visible to the caller; no
+    # process-local H003 handle may remain registered and unreachable.
+    assert runtime.tool_gateway._prepared == {}
+    assert runtime.recovery_coordinator.recovery_store.get(
+        pending.recovery_record_id
+    ).state is PreparedCallState.APPROVED
+

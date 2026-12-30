@@ -612,16 +612,19 @@ class ToolGateway:
         )
         prepared_ref = f"prepared:{uuid.uuid4().hex}"
         state = _PreparedState(snapshot, spec, adapter, permission_request, decision)
-        with self._prepared_lock:
-            if len(self._prepared) >= self._max_prepared_calls:
-                raise GatewayError("prepared tool call capacity reached; restore blocked")
-            self._prepared[prepared_ref] = state
-        return PreparedToolCall(
+        # Construct the return contract before registering the process-local
+        # capability. If contract construction fails, no unreachable handle leaks.
+        prepared = PreparedToolCall(
             prepared_call_ref=prepared_ref, permission_request=permission_request,
             permission_decision=decision, requires_approval=True,
             tool_spec_digest=spec_digest,
             idempotency_key_digest=idempotency_digest,
         )
+        with self._prepared_lock:
+            if len(self._prepared) >= self._max_prepared_calls:
+                raise GatewayError("prepared tool call capacity reached; restore blocked")
+            self._prepared[prepared_ref] = state
+        return prepared
 
     def discard_prepared(self, prepared_call_ref: str) -> bool:
         """Destroy an unused in-memory prepared capability without adapter invocation."""
