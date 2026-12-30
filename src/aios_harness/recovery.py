@@ -123,6 +123,7 @@ class PreparedCallRecoveryRecord:
     updated_at: str
     reason_code: str = "created"
     adapter_idempotency_ref: str | None = None
+    provider_operation_ref: str | None = None
     schema_version: int = 1
 
     def __post_init__(self) -> None:
@@ -133,7 +134,7 @@ class PreparedCallRecoveryRecord:
             "decision_reason_code", "decision_request_digest", "policy_version", "reason_code",
         ):
             _required(getattr(self, name), name)
-        for name in ("approval_ref", "adapter_idempotency_ref", "idempotency_key_digest"):
+        for name in ("approval_ref", "adapter_idempotency_ref", "provider_operation_ref", "idempotency_key_digest"):
             value = getattr(self, name)
             if value is not None:
                 _required(value, name)
