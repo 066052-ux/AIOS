@@ -52,6 +52,7 @@ class RecoveryExecutionResult:
 class ProviderReconciliationResult:
     record: PreparedCallRecoveryRecord
     lookup_result: ProviderLookupResult
+    business_outcome: BusinessOutcome = BusinessOutcome.NOT_ASSESSED
 
 
 class SQLitePreparedCallRestoreAuthorizer:
