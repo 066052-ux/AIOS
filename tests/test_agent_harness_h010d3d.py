@@ -17,6 +17,7 @@ from aios_harness.recovery_runtime import (
     PreparedCallRecoveryCoordinator, RecoveryBindingError, RecoveryExecutionUncertain,
     SQLitePreparedCallRestoreAuthorizer,
 )
+from aios_harness.provider_reconciliation import ProviderLookupResult, ProviderOperationOutcome
 
 
 class Policy:
@@ -49,10 +50,16 @@ class Adapter:
     def __init__(self, outcome=ToolOutcome.SUCCEEDED):
         self.calls = []
         self.outcome = outcome
+        self.lookup_calls = []
+        self.lookup_result = ProviderLookupResult(ProviderOperationOutcome.PENDING)
 
     def invoke(self, call, *, timeout_seconds):
         self.calls.append(call)
         return AdapterResult(self.outcome, normalized_output_ref="result:1", provider_operation_ref="provider-op:1")
+
+    def lookup_operation(self, provider_operation_ref):
+        self.lookup_calls.append(provider_operation_ref)
+        return self.lookup_result
 
 
 def request(**updates):
@@ -368,4 +375,87 @@ def test_idempotency_key_is_forwarded_unchanged_after_durable_restart(tmp_path):
     assert approval2.get(approval_record.approval_ref).status is ApprovalStatus.CONSUMED
     approval2._store._connection.close()
     approval_store._connection.close()
+    recovery.close()
+
+
+def _create_consumed_unknown_call(tmp_path):
+    recovery, approval_store, approval, registry, adapter, policy, gateway, coordinator = make_stack(
+        tmp_path, outcome=ToolOutcome.UNKNOWN,
+    )
+    tool = request()
+    prepared = gateway.prepare(tool)
+    record = coordinator.create_record(
+        run_id="run:d3d", prepared=prepared, policy_version="policy:v1",
+    )
+    approval_record = approval.create_request(
+        prepared.permission_request, prepared.permission_decision,
+        requested_by=tool.actor_ref,
+    )
+    coordinator.bind_approval(record.record_id, approval_record.approval_ref)
+    approval.approve(approval_record.approval_ref, approver_ref="approver:1")
+    executed = coordinator.execute_approved(record.record_id, tool)
+    assert executed.record.state is PreparedCallState.UNKNOWN
+    assert executed.record.provider_operation_ref == "provider-op:1"
+    return recovery, approval_store, approval, adapter, coordinator, record, tool
+
+
+def test_provider_reconciliation_pending_then_succeeded_is_durable_and_never_replays(tmp_path):
+    recovery, approval_store, approval, adapter, coordinator, record, tool = _create_consumed_unknown_call(tmp_path)
+
+    adapter.lookup_result = ProviderLookupResult(
+        ProviderOperationOutcome.PENDING, provider_status_code="processing",
+        evidence_ref="evidence:pending:1",
+    )
+    pending = coordinator.reconcile_provider_operation(record.record_id, tool)
+    assert pending.record.state is PreparedCallState.UNKNOWN
+    assert pending.record.provider_reconciliation_outcome == "PENDING"
+    assert pending.lookup_result.outcome is ProviderOperationOutcome.PENDING
+
+    adapter.lookup_result = ProviderLookupResult(
+        ProviderOperationOutcome.SUCCEEDED, provider_status_code="settled",
+        evidence_ref="evidence:success:1",
+    )
+    succeeded = coordinator.reconcile_provider_operation(record.record_id, tool)
+    assert succeeded.record.state is PreparedCallState.SUCCEEDED
+    assert succeeded.record.provider_reconciliation_outcome == "SUCCEEDED"
+    assert succeeded.record.provider_reconciliation_digest
+    assert len(adapter.calls) == 1
+    assert adapter.lookup_calls == ["provider-op:1", "provider-op:1"]
+
+    events = recovery.list_events(record.record_id)
+    reconciliation_events = [event for event in events if event["event_type"] == "provider.reconciliation_recorded"]
+    assert len(reconciliation_events) == 2
+    assert "evidence:success:1" not in str(reconciliation_events)
+    assert approval.get(record.approval_ref).status is ApprovalStatus.CONSUMED
+    approval._store._connection.close()
+    recovery.close()
+
+
+def test_provider_reconciliation_rejects_request_binding_mismatch_before_lookup(tmp_path):
+    recovery, approval_store, approval, adapter, coordinator, record, tool = _create_consumed_unknown_call(tmp_path)
+
+    with pytest.raises(RecoveryBindingError):
+        coordinator.reconcile_provider_operation(
+            record.record_id, request(arguments={"customer_id": "other-customer"}),
+        )
+
+    assert adapter.lookup_calls == []
+    assert len(adapter.calls) == 1
+    approval._store._connection.close()
+    recovery.close()
+
+
+def test_provider_reconciliation_terminal_result_cannot_be_overwritten(tmp_path):
+    recovery, approval_store, approval, adapter, coordinator, record, tool = _create_consumed_unknown_call(tmp_path)
+    adapter.lookup_result = ProviderLookupResult(ProviderOperationOutcome.FAILED)
+    failed = coordinator.reconcile_provider_operation(record.record_id, tool)
+    assert failed.record.state is PreparedCallState.FAILED
+
+    adapter.lookup_result = ProviderLookupResult(ProviderOperationOutcome.SUCCEEDED)
+    with pytest.raises(RecoveryBindingError):
+        coordinator.reconcile_provider_operation(record.record_id, tool)
+
+    assert len(adapter.calls) == 1
+    assert len(adapter.lookup_calls) == 1
+    approval._store._connection.close()
     recovery.close()
