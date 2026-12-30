@@ -14,7 +14,7 @@ from typing import Any, Mapping, Protocol
 
 from .contracts import SideEffectClass, ToolCall, ToolOutcome, ToolResult
 from .provider_reconciliation import (
-    ProviderEvidenceTrust, ProviderLookupResult, ProviderOperationLookup,
+    ProviderEvidenceTrust, ProviderLookupResult, ProviderOperationLookup, ProviderEvidenceVerifier,
 )
 
 
@@ -430,6 +430,7 @@ class ToolGateway:
         *,
         approval_verifier: ApprovalVerifier | None = None,
         prepared_call_restore_authorizer: PreparedCallRestoreAuthorizer | None = None,
+        evidence_verifier: ProviderEvidenceVerifier | None = None,
         max_prepared_calls: int = 1024,
     ) -> None:
         if not isinstance(registry, ToolRegistry):
@@ -447,6 +448,9 @@ class ToolGateway:
             getattr(prepared_call_restore_authorizer, "authorize_restore", None)
         ):
             raise ValueError("prepared_call_restore_authorizer must implement authorize_restore")
+        if evidence_verifier is not None and not callable(getattr(evidence_verifier, "verify", None)):
+            raise ValueError("evidence_verifier must implement verify")
+        self._evidence_verifier = evidence_verifier
         self._approval_verifier = approval_verifier
         self._prepared_call_restore_authorizer = prepared_call_restore_authorizer
         self._prepared: dict[str, _PreparedState] = {}
@@ -776,11 +780,19 @@ class ToolGateway:
             evidence_payload, sort_keys=True, separators=(",", ":"),
             ensure_ascii=False, allow_nan=False,
         ).encode("utf-8")).hexdigest()
-        return replace(
+        # Trust is assigned only by the separately configured verifier. Adapter
+        # claims are discarded before the verifier sees the normalized observation.
+        normalized = replace(
             result, adapter_identity=adapter_identity, observed_at=observed_at,
             evidence_digest=evidence_digest,
             evidence_trust=ProviderEvidenceTrust.UNVERIFIED,
         )
+        trust = ProviderEvidenceTrust.UNVERIFIED
+        if self._evidence_verifier is not None:
+            trust = self._evidence_verifier.verify(normalized)
+            if not isinstance(trust, ProviderEvidenceTrust):
+                raise PermissionDecisionInvalid("evidence verifier returned an invalid trust level")
+        return replace(normalized, evidence_trust=trust)
 
     @staticmethod
     def _validate_decision(
