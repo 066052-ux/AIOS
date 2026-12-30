@@ -82,7 +82,7 @@ def test_failure_moves_to_retry_then_dead_letter_and_explicit_replay(tmp_path):
     assert first is not None
     assert outbox.fail(
         first, error_code="sink_unavailable", retry_at=now + timedelta(seconds=30),
-        max_attempts=2,
+        max_attempts=2, now=now,
     ) == "pending"
     second = outbox.claim_next("worker-b", now=now + timedelta(seconds=31))
     assert second is not None and second.attempt_count == 2
@@ -93,7 +93,7 @@ def test_failure_moves_to_retry_then_dead_letter_and_explicit_replay(tmp_path):
     assert retry.attempt_count == 3
     assert outbox.fail(
         retry, error_code="sink_rejected", retry_at=now + timedelta(seconds=63),
-        max_attempts=3,
+        max_attempts=3, now=now + timedelta(seconds=62),
     ) == "dead"
     assert outbox.status().dead_letter == 1
 
@@ -230,3 +230,16 @@ def test_expired_worker_cannot_ack_even_before_another_worker_reclaims(tmp_path)
     assert delivery is not None
     with pytest.raises(AuditLeaseLost):
         outbox.acknowledge(delivery, now=t0 + timedelta(seconds=2))
+
+
+def test_expired_worker_cannot_fail_delivery_after_lease_deadline(tmp_path):
+    outbox = SQLiteAuditOutbox(str(tmp_path / "audit.db"))
+    outbox.enqueue(make_event())
+    t0 = datetime.now(timezone.utc) + timedelta(seconds=1)
+    delivery = outbox.claim_next("worker-a", now=t0, lease_seconds=1)
+    assert delivery is not None
+    with pytest.raises(AuditLeaseLost):
+        outbox.fail(
+            delivery, error_code="sink_delivery_failed",
+            retry_at=t0 + timedelta(seconds=3), now=t0 + timedelta(seconds=2),
+        )
