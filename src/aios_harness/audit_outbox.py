@@ -124,7 +124,7 @@ class SQLiteAuditOutbox:
               (at,d.envelope.event_id,d.lease_owner,d.lease_token)).rowcount
             if n!=1: raise AuditLeaseLost("delivery lease is no longer owned by this worker")
             c.commit()
-    def fail(self,d:AuditDelivery,*,error_code:str,retry_at:datetime,max_attempts:int=8)->str:
+    def fail(self,d:AuditDelivery,*,error_code:str,retry_at:datetime,max_attempts:int=8,now:datetime|None=None)->str:
         if not isinstance(error_code,str) or not _CODE.fullmatch(error_code): raise ValueError("error_code must be a bounded non-sensitive code")
         if isinstance(max_attempts,bool) or not isinstance(max_attempts,int) or max_attempts<1: raise ValueError("max_attempts must be positive")
         status="dead" if d.attempt_count>=max_attempts else "pending"; retry=_ts(retry_at)
