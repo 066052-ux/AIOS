@@ -2,8 +2,18 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 from enum import Enum
 from typing import Protocol, runtime_checkable
+
+
+class ProviderEvidenceTrust(str, Enum):
+    """How strongly an observation is authenticated; adapter output starts unverified."""
+
+    UNVERIFIED = "UNVERIFIED"
+    ADAPTER_ATTESTED = "ADAPTER_ATTESTED"
+    PROVIDER_SIGNED = "PROVIDER_SIGNED"
+    EXTERNALLY_VERIFIED = "EXTERNALLY_VERIFIED"
 
 
 class ProviderOperationOutcome(str, Enum):
@@ -20,11 +30,23 @@ class ProviderLookupResult:
     outcome: ProviderOperationOutcome
     provider_status_code: str | None = None
     evidence_ref: str | None = None
+    adapter_identity: str | None = None
+    observed_at: datetime | None = None
+    evidence_digest: str | None = None
+    evidence_trust: ProviderEvidenceTrust = ProviderEvidenceTrust.UNVERIFIED
 
     def __post_init__(self) -> None:
         if not isinstance(self.outcome, ProviderOperationOutcome):
             raise ValueError("outcome must be a ProviderOperationOutcome")
-        for name in ("provider_status_code", "evidence_ref"):
+        if not isinstance(self.evidence_trust, ProviderEvidenceTrust):
+            raise ValueError("evidence_trust must be a ProviderEvidenceTrust")
+        if self.observed_at is not None and (
+            not isinstance(self.observed_at, datetime)
+            or self.observed_at.tzinfo is None
+            or self.observed_at.utcoffset() is None
+        ):
+            raise ValueError("observed_at must be timezone-aware")
+        for name in ("provider_status_code", "evidence_ref", "adapter_identity", "evidence_digest"):
             value = getattr(self, name)
             if value is not None and (not isinstance(value, str) or not value.strip()):
                 raise ValueError(f"{name} must be a non-empty string when supplied")
