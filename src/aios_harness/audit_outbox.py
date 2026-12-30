@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import json, re, sqlite3, uuid
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping, Protocol
 
 class AuditOutboxError(RuntimeError): pass
 class AuditLeaseLost(AuditOutboxError): pass
@@ -147,3 +147,67 @@ class SQLiteAuditOutbox:
         with self._db() as c: rows=c.execute("SELECT status,COUNT(*) AS n FROM aios_audit_outbox GROUP BY status").fetchall()
         d={r["status"]:r["n"] for r in rows}
         return AuditOutboxStatus(d.get("pending",0),d.get("delivering",0),d.get("delivered",0),d.get("dead",0))
+
+
+class AuditSink(Protocol):
+    """External receiver; implementations must deduplicate by envelope.event_id."""
+    def deliver(self, envelope: AuditEnvelope) -> None: ...
+
+
+@dataclass(frozen=True)
+class AuditDispatchResult:
+    outcome: str
+    event_id: str | None
+    attempt_count: int | None
+
+
+class AuditDispatcher:
+    """One bounded delivery attempt; schedule this from an external worker loop.
+
+    The receiver must be idempotent by stable event ID. A process crash after
+    receiver acceptance and before local acknowledgement intentionally causes
+    redelivery after lease expiry.
+    """
+    def __init__(
+        self,
+        outbox: SQLiteAuditOutbox,
+        sink: AuditSink,
+        *,
+        worker_id: str,
+        lease_seconds: float = 30.0,
+        max_attempts: int = 8,
+        base_retry_seconds: float = 1.0,
+        max_retry_seconds: float = 300.0,
+        clock: Callable[[], datetime] | None = None,
+    ) -> None:
+        if not callable(getattr(sink, "deliver", None)):
+            raise ValueError("sink must implement deliver")
+        if not isinstance(worker_id, str) or not worker_id.strip():
+            raise ValueError("worker_id must be non-empty")
+        for name, value in (("lease_seconds", lease_seconds), ("base_retry_seconds", base_retry_seconds), ("max_retry_seconds", max_retry_seconds)):
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+                raise ValueError(f"{name} must be positive")
+        if isinstance(max_attempts, bool) or not isinstance(max_attempts, int) or max_attempts < 1:
+            raise ValueError("max_attempts must be positive")
+        self.outbox, self.sink, self.worker_id = outbox, sink, worker_id
+        self.lease_seconds, self.max_attempts = float(lease_seconds), max_attempts
+        self.base_retry_seconds, self.max_retry_seconds = float(base_retry_seconds), float(max_retry_seconds)
+        self.clock = clock or (lambda: datetime.now(timezone.utc))
+
+    def dispatch_once(self) -> AuditDispatchResult:
+        now = self.clock()
+        delivery = self.outbox.claim_next(self.worker_id, now=now, lease_seconds=self.lease_seconds)
+        if delivery is None:
+            return AuditDispatchResult("idle", None, None)
+        try:
+            self.sink.deliver(delivery.envelope)
+        except Exception:
+            delay = min(self.max_retry_seconds, self.base_retry_seconds * (2 ** min(delivery.attempt_count - 1, 30)))
+            status = self.outbox.fail(
+                delivery, error_code="sink_delivery_failed",
+                retry_at=self.clock() + timedelta(seconds=delay),
+                max_attempts=self.max_attempts,
+            )
+            return AuditDispatchResult(status, delivery.envelope.event_id, delivery.attempt_count)
+        self.outbox.acknowledge(delivery, now=self.clock())
+        return AuditDispatchResult("delivered", delivery.envelope.event_id, delivery.attempt_count)
