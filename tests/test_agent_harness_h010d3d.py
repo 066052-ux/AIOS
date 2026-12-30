@@ -475,7 +475,7 @@ def _create_consumed_unknown_call(tmp_path):
     return recovery, approval_store, approval, adapter, coordinator, record, tool
 
 
-def test_provider_reconciliation_pending_then_succeeded_is_durable_and_never_replays(tmp_path):
+def test_provider_reconciliation_unverified_success_remains_non_terminal_and_never_replays(tmp_path):
     recovery, approval_store, approval, adapter, coordinator, record, tool = _create_consumed_unknown_call(tmp_path)
 
     adapter.lookup_result = ProviderLookupResult(
@@ -492,8 +492,10 @@ def test_provider_reconciliation_pending_then_succeeded_is_durable_and_never_rep
         evidence_ref="evidence:success:1",
     )
     succeeded = coordinator.reconcile_provider_operation(record.record_id, tool)
-    assert succeeded.record.state is PreparedCallState.SUCCEEDED
-    assert succeeded.record.provider_reconciliation_outcome == "SUCCEEDED"
+    assert succeeded.record.state is PreparedCallState.UNKNOWN
+    assert succeeded.record.provider_reconciliation_outcome == "UNKNOWN"
+    assert succeeded.lookup_result.outcome is ProviderOperationOutcome.SUCCEEDED
+    assert succeeded.lookup_result.evidence_trust.value == "UNVERIFIED"
     assert succeeded.record.provider_reconciliation_digest
     assert len(adapter.calls) == 1
     assert adapter.lookup_calls == ["provider-op:1", "provider-op:1"]
@@ -521,18 +523,22 @@ def test_provider_reconciliation_rejects_request_binding_mismatch_before_lookup(
     recovery.close()
 
 
-def test_provider_reconciliation_terminal_result_cannot_be_overwritten(tmp_path):
+def test_unverified_provider_failure_does_not_finalize_recovery_state(tmp_path):
     recovery, approval_store, approval, adapter, coordinator, record, tool = _create_consumed_unknown_call(tmp_path)
     adapter.lookup_result = ProviderLookupResult(ProviderOperationOutcome.FAILED)
     failed = coordinator.reconcile_provider_operation(record.record_id, tool)
-    assert failed.record.state is PreparedCallState.FAILED
+    assert failed.record.state is PreparedCallState.UNKNOWN
+    assert failed.record.provider_reconciliation_outcome == "UNKNOWN"
+    assert failed.lookup_result.outcome is ProviderOperationOutcome.FAILED
+    assert failed.lookup_result.evidence_trust.value == "UNVERIFIED"
 
     adapter.lookup_result = ProviderLookupResult(ProviderOperationOutcome.SUCCEEDED)
-    with pytest.raises(RecoveryBindingError):
-        coordinator.reconcile_provider_operation(record.record_id, tool)
+    succeeded = coordinator.reconcile_provider_operation(record.record_id, tool)
+    assert succeeded.record.state is PreparedCallState.UNKNOWN
+    assert succeeded.record.provider_reconciliation_outcome == "UNKNOWN"
 
     assert len(adapter.calls) == 1
-    assert len(adapter.lookup_calls) == 1
+    assert len(adapter.lookup_calls) == 2
     approval._store._connection.close()
     recovery.close()
 
