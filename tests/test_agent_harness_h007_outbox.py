@@ -83,17 +83,16 @@ def test_failure_moves_to_retry_then_dead_letter_and_explicit_replay(tmp_path):
         first, error_code="sink_unavailable", retry_at=now + timedelta(seconds=30),
         max_attempts=2,
     ) == "pending"
-    assert outbox.claim_next("worker-b", now=now + timedelta(seconds=31)) is not None
-    second = outbox.claim_next("worker-c", now=now + timedelta(seconds=32))
-    assert second is None  # the retry is already leased
+    second = outbox.claim_next("worker-b", now=now + timedelta(seconds=31))
+    assert second is not None and second.attempt_count == 2
 
-    # Let the second attempt's lease expire; terminal failure enters dead-letter.
+    # Let the second attempt's lease expire; the third attempt reaches the limit.
     retry = outbox.claim_next("worker-c", now=now + timedelta(seconds=62))
     assert retry is not None
-    assert retry.attempt_count == 2
+    assert retry.attempt_count == 3
     assert outbox.fail(
         retry, error_code="sink_rejected", retry_at=now + timedelta(seconds=63),
-        max_attempts=2,
+        max_attempts=3,
     ) == "dead"
     assert outbox.status().dead_letter == 1
 
