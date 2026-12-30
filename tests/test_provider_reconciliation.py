@@ -32,7 +32,7 @@ class LookupAdapter:
         raise AssertionError("provider lookup must never invoke the adapter")
 
 
-def _gateway(adapter):
+def _gateway(adapter, *, evidence_verifier=None):
     registry = ToolRegistry()
     spec = ToolSpec(
         "billing", "v2", "charge",
@@ -41,7 +41,7 @@ def _gateway(adapter):
         side_effect_class=SideEffectClass.CONSEQUENTIAL,
     )
     registry.register(spec, adapter)
-    return ToolGateway(registry, AllowAll()), spec
+    return ToolGateway(registry, AllowAll(), evidence_verifier=evidence_verifier), spec
 
 
 def test_provider_lookup_is_typed_read_only_and_bound_to_exact_tool_spec():
@@ -140,3 +140,46 @@ def test_provider_lookup_never_treats_opaque_evidence_ref_as_business_verificati
     assert result.evidence_trust is ProviderEvidenceTrust.UNVERIFIED
     assert result.evidence_ref is not None
     assert result.evidence_digest is not None
+
+
+def test_only_independent_verifier_can_upgrade_provider_evidence_trust():
+    from aios_harness.provider_reconciliation import ProviderEvidenceTrust
+
+    class IndependentVerifier:
+        def __init__(self):
+            self.observations = []
+
+        def verify(self, observation):
+            self.observations.append(observation)
+            assert observation.evidence_trust is ProviderEvidenceTrust.UNVERIFIED
+            assert observation.adapter_identity.endswith(".LookupAdapter")
+            return ProviderEvidenceTrust.EXTERNALLY_VERIFIED
+
+    verifier = IndependentVerifier()
+    adapter = LookupAdapter(ProviderLookupResult(
+        ProviderOperationOutcome.SUCCEEDED,
+        evidence_trust=ProviderEvidenceTrust.PROVIDER_SIGNED,
+    ))
+    gateway, spec = _gateway(adapter, evidence_verifier=verifier)
+    result = gateway.lookup_provider_operation(
+        tool_name="billing", tool_version="v2", action="charge",
+        tool_spec_digest=_tool_spec_digest(spec), provider_operation_ref="provider-op:1",
+    )
+    assert result.evidence_trust is ProviderEvidenceTrust.EXTERNALLY_VERIFIED
+    assert len(verifier.observations) == 1
+    assert adapter.invoke_calls == []
+
+
+def test_invalid_independent_verifier_result_fails_closed():
+    class InvalidVerifier:
+        def verify(self, observation):
+            return "EXTERNALLY_VERIFIED"
+
+    adapter = LookupAdapter(ProviderLookupResult(ProviderOperationOutcome.SUCCEEDED))
+    gateway, spec = _gateway(adapter, evidence_verifier=InvalidVerifier())
+    with pytest.raises(PermissionDecisionInvalid):
+        gateway.lookup_provider_operation(
+            tool_name="billing", tool_version="v2", action="charge",
+            tool_spec_digest=_tool_spec_digest(spec), provider_operation_ref="provider-op:1",
+        )
+    assert adapter.invoke_calls == []
