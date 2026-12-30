@@ -203,11 +203,64 @@ class AuditDispatcher:
             self.sink.deliver(delivery.envelope)
         except Exception:
             delay = min(self.max_retry_seconds, self.base_retry_seconds * (2 ** min(delivery.attempt_count - 1, 30)))
-            status = self.outbox.fail(
-                delivery, error_code="sink_delivery_failed",
-                retry_at=self.clock() + timedelta(seconds=delay),
-                max_attempts=self.max_attempts, now=self.clock(),
-            )
+            try:
+                status = self.outbox.fail(
+                    delivery, error_code="sink_delivery_failed",
+                    retry_at=self.clock() + timedelta(seconds=delay),
+                    max_attempts=self.max_attempts, now=self.clock(),
+                )
+            except AuditLeaseLost:
+                return AuditDispatchResult("lease_lost", delivery.envelope.event_id, delivery.attempt_count)
             return AuditDispatchResult(status, delivery.envelope.event_id, delivery.attempt_count)
-        self.outbox.acknowledge(delivery, now=self.clock())
+        try:
+            self.outbox.acknowledge(delivery, now=self.clock())
+        except AuditLeaseLost:
+            return AuditDispatchResult("lease_lost", delivery.envelope.event_id, delivery.attempt_count)
         return AuditDispatchResult("delivered", delivery.envelope.event_id, delivery.attempt_count)
+
+
+@dataclass(frozen=True)
+class AuditWorkerReport:
+    dispatched: int
+    delivered: int
+    retried: int
+    dead_lettered: int
+    lease_lost: int
+    stopped: bool
+
+
+class AuditStopSignal(Protocol):
+    def is_set(self) -> bool: ...
+    def wait(self, timeout: float | None = None) -> bool: ...
+
+
+class AuditWorker:
+    """Cooperative bounded polling loop; caller owns thread/process supervision."""
+    def __init__(self, dispatcher: AuditDispatcher, *, idle_wait_seconds: float = 0.5, max_events: int | None = None) -> None:
+        if isinstance(idle_wait_seconds, bool) or not isinstance(idle_wait_seconds, (int, float)) or idle_wait_seconds <= 0:
+            raise ValueError("idle_wait_seconds must be positive")
+        if max_events is not None and (isinstance(max_events, bool) or not isinstance(max_events, int) or max_events < 1):
+            raise ValueError("max_events must be positive when provided")
+        self.dispatcher = dispatcher
+        self.idle_wait_seconds = float(idle_wait_seconds)
+        self.max_events = max_events
+
+    def run(self, stop_signal: AuditStopSignal) -> AuditWorkerReport:
+        if not callable(getattr(stop_signal, "is_set", None)) or not callable(getattr(stop_signal, "wait", None)):
+            raise ValueError("stop_signal must provide is_set and wait")
+        dispatched = delivered = retried = dead = lease_lost = 0
+        while not stop_signal.is_set() and (self.max_events is None or dispatched < self.max_events):
+            result = self.dispatcher.dispatch_once()
+            if result.outcome == "idle":
+                stop_signal.wait(self.idle_wait_seconds)
+                continue
+            dispatched += 1
+            if result.outcome == "delivered":
+                delivered += 1
+            elif result.outcome == "pending":
+                retried += 1
+            elif result.outcome == "dead":
+                dead += 1
+            elif result.outcome == "lease_lost":
+                lease_lost += 1
+        return AuditWorkerReport(dispatched, delivered, retried, dead, lease_lost, stop_signal.is_set())
