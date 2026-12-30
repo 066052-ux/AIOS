@@ -312,16 +312,20 @@ class AuditSupervisorReport:
     completed_workers: int
     failed_workers: int
     worker_reports: tuple[AuditWorkerReport, ...]
+    restart_attempts: int = 0
 
 
 class AuditWorkerSupervisor:
-    """Bounded in-process thread supervisor; process-level orchestration stays external."""
+    """Bounded in-process thread supervisor with bounded per-slot restart; process supervision stays external."""
     def __init__(
         self,
         worker_factory: Callable[[str], AuditWorker],
         *,
         worker_count: int = 1,
         worker_id_prefix: str = "audit-worker",
+        max_restarts: int = 2,
+        restart_backoff_seconds: float = 0.1,
+        max_restart_backoff_seconds: float = 2.0,
     ) -> None:
         if not callable(worker_factory):
             raise ValueError("worker_factory must be callable")
@@ -329,14 +333,25 @@ class AuditWorkerSupervisor:
             raise ValueError("worker_count must be between 1 and 32")
         if not isinstance(worker_id_prefix, str) or not _CODE.fullmatch(worker_id_prefix):
             raise ValueError("worker_id_prefix must be a controlled lowercase code")
+        if isinstance(max_restarts, bool) or not isinstance(max_restarts, int) or not 0 <= max_restarts <= 10:
+            raise ValueError("max_restarts must be between 0 and 10")
+        for name, value in (("restart_backoff_seconds", restart_backoff_seconds), ("max_restart_backoff_seconds", max_restart_backoff_seconds)):
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
+                raise ValueError(f"{name} must be non-negative")
+        if max_restart_backoff_seconds < restart_backoff_seconds:
+            raise ValueError("max restart backoff must be >= initial restart backoff")
         self.worker_factory = worker_factory
         self.worker_count = worker_count
         self.worker_id_prefix = worker_id_prefix
+        self.max_restarts = max_restarts
+        self.restart_backoff_seconds = float(restart_backoff_seconds)
+        self.max_restart_backoff_seconds = float(max_restart_backoff_seconds)
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._threads: list[threading.Thread] = []
         self._reports: list[AuditWorkerReport] = []
         self._failures = 0
+        self._restart_attempts = 0
         self._started = False
 
     def start(self) -> None:
@@ -347,6 +362,7 @@ class AuditWorkerSupervisor:
             self._threads = []
             self._reports = []
             self._failures = 0
+            self._restart_attempts = 0
             self._started = True
             for index in range(self.worker_count):
                 worker_id = f"{self.worker_id_prefix}-{index + 1}"
@@ -360,16 +376,30 @@ class AuditWorkerSupervisor:
                 thread.start()
 
     def _run_worker(self, worker_id: str) -> None:
-        try:
-            worker = self.worker_factory(worker_id)
-            if not isinstance(worker, AuditWorker):
-                raise TypeError("worker_factory must return AuditWorker")
-            report = worker.run(self._stop)
-            with self._lock:
-                self._reports.append(report)
-        except Exception:
-            with self._lock:
-                self._failures += 1
+        failures = 0
+        while not self._stop.is_set():
+            try:
+                worker = self.worker_factory(worker_id)
+                if not isinstance(worker, AuditWorker):
+                    raise TypeError("worker_factory must return AuditWorker")
+                report = worker.run(self._stop)
+                with self._lock:
+                    self._reports.append(report)
+                return
+            except Exception:
+                with self._lock:
+                    self._failures += 1
+                if self._stop.is_set() or failures >= self.max_restarts:
+                    return
+                failures += 1
+                with self._lock:
+                    self._restart_attempts += 1
+                delay = min(
+                    self.restart_backoff_seconds * (2 ** (failures - 1)),
+                    self.max_restart_backoff_seconds,
+                )
+                if self._stop.wait(delay):
+                    return
 
     def stop(self, *, timeout_seconds: float = 10.0) -> AuditSupervisorReport:
         if isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, (int, float)) or timeout_seconds < 0:
@@ -389,4 +419,5 @@ class AuditWorkerSupervisor:
                 len(self._reports),
                 self._failures,
                 tuple(self._reports),
+                self._restart_attempts,
             )
