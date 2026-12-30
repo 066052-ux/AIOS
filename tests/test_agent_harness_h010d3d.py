@@ -5,7 +5,7 @@ from aios_harness.approval import (
 )
 from aios_harness.contracts import SideEffectClass, ToolOutcome
 from aios_harness.gateway import (
-    AdapterResult, PermissionDecision, PermissionDecisionInvalid, PermissionEffect, ToolGateway,
+    AdapterResult, AdapterTimeout, PermissionDecision, PermissionDecisionInvalid, PermissionEffect, ToolGateway,
     ToolSchemaError,
     ToolRegistry, ToolRequest, ToolSpec,
 )
@@ -14,7 +14,7 @@ from aios_harness.recovery import (
     SQLitePreparedCallRecoveryStore,
 )
 from aios_harness.recovery_runtime import (
-    PreparedCallRecoveryCoordinator, RecoveryBindingError,
+    PreparedCallRecoveryCoordinator, RecoveryBindingError, RecoveryExecutionUncertain,
     SQLitePreparedCallRestoreAuthorizer,
 )
 
@@ -259,5 +259,70 @@ def test_changed_registered_tool_schema_fails_closed_after_restart(tmp_path):
     with pytest.raises(ToolSchemaError):
         changed_coordinator.restore(record.record_id, tool)
     assert changed_adapter.calls == []
+    approval_store._connection.close()
+    recovery.close()
+
+
+
+def test_adapter_timeout_persists_unknown_and_blocks_replay(tmp_path):
+    recovery, approval_store, approval, registry, adapter, policy, gateway, coordinator = make_stack(tmp_path)
+    tool = request()
+    prepared = gateway.prepare(tool)
+    record = coordinator.create_record(run_id="run:timeout", prepared=prepared, policy_version="policy:v1")
+    approval_record = approval.create_request(
+        prepared.permission_request, prepared.permission_decision, requested_by=tool.actor_ref,
+    )
+    coordinator.bind_approval(record.record_id, approval_record.approval_ref)
+    approval.approve(approval_record.approval_ref, approver_ref="approver:1")
+
+    def timeout_after_dispatch(call, *, timeout_seconds):
+        adapter.calls.append(call)
+        raise AdapterTimeout("provider timed out after dispatch")
+
+    adapter.invoke = timeout_after_dispatch
+    result = coordinator.execute_approved(record.record_id, tool)
+
+    assert result.gateway_result.result.outcome is ToolOutcome.UNKNOWN
+    assert result.record.state is PreparedCallState.UNKNOWN
+    assert len(adapter.calls) == 1
+    with pytest.raises(RecoveryBindingError):
+        coordinator.execute_approved(record.record_id, tool)
+    assert len(adapter.calls) == 1
+    approval_store._connection.close()
+    recovery.close()
+
+
+def test_adapter_success_with_terminal_persistence_failure_remains_claimed_and_never_replays(
+    tmp_path, monkeypatch,
+):
+    recovery, approval_store, approval, registry, adapter, policy, gateway, coordinator = make_stack(tmp_path)
+    tool = request()
+    prepared = gateway.prepare(tool)
+    record = coordinator.create_record(run_id="run:persist-failure", prepared=prepared, policy_version="policy:v1")
+    approval_record = approval.create_request(
+        prepared.permission_request, prepared.permission_decision, requested_by=tool.actor_ref,
+    )
+    coordinator.bind_approval(record.record_id, approval_record.approval_ref)
+    approval.approve(approval_record.approval_ref, approver_ref="approver:1")
+
+    original_transition = recovery.transition
+
+    def fail_terminal_success(record_id, *, expected_version, new_state, reason_code):
+        if new_state is PreparedCallState.SUCCEEDED:
+            raise RuntimeError("simulated terminal persistence failure")
+        return original_transition(
+            record_id, expected_version=expected_version,
+            new_state=new_state, reason_code=reason_code,
+        )
+
+    monkeypatch.setattr(recovery, "transition", fail_terminal_success)
+    with pytest.raises(RecoveryExecutionUncertain):
+        coordinator.execute_approved(record.record_id, tool)
+
+    assert len(adapter.calls) == 1
+    assert recovery.get(record.record_id).state is PreparedCallState.EXECUTION_CLAIMED
+    with pytest.raises(RecoveryBindingError):
+        coordinator.execute_approved(record.record_id, tool)
+    assert len(adapter.calls) == 1
     approval_store._connection.close()
     recovery.close()
