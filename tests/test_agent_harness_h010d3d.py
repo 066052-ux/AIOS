@@ -634,3 +634,78 @@ def test_provider_reconciliation_compare_and_swap_allows_only_one_concurrent_wri
 
     approval._store._connection.close()
     recovery.close()
+
+
+def _create_approved_call_for_race(tmp_path):
+    recovery, approval_store, approval, registry, adapter, policy, gateway, coordinator = make_stack(tmp_path)
+    tool = request()
+    prepared = gateway.prepare(tool)
+    record = coordinator.create_record(run_id="run:cancel-race", prepared=prepared, policy_version="policy:v1")
+    approval_record = approval.create_request(
+        prepared.permission_request, prepared.permission_decision, requested_by=tool.actor_ref,
+    )
+    coordinator.bind_approval(record.record_id, approval_record.approval_ref)
+    approval.approve(approval_record.approval_ref, approver_ref="approver:1")
+    return recovery, approval_store, approval, adapter, coordinator, record, tool
+
+
+def test_cancel_revoke_wins_race_and_worker_never_invokes_adapter(tmp_path, monkeypatch):
+    from threading import Event
+    from concurrent.futures import ThreadPoolExecutor
+
+    recovery, approval_store, approval, adapter, coordinator, record, tool = _create_approved_call_for_race(tmp_path)
+    revoke_committed = Event()
+    release_cancel = Event()
+    original_revoke = approval.revoke
+
+    def revoke_then_pause(*args, **kwargs):
+        result = original_revoke(*args, **kwargs)
+        revoke_committed.set()
+        assert release_cancel.wait(timeout=5)
+        return result
+
+    monkeypatch.setattr(approval, "revoke", revoke_then_pause)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        cancel_future = pool.submit(
+            coordinator.cancel_before_execution, record.record_id, actor_ref="approver:1",
+        )
+        assert revoke_committed.wait(timeout=5)
+        with pytest.raises(RecoveryBindingError):
+            coordinator.execute_approved(record.record_id, tool)
+        release_cancel.set()
+        cancelled = cancel_future.result(timeout=5)
+
+    assert cancelled.state is PreparedCallState.REVOKED
+    assert recovery.get(record.record_id).state is PreparedCallState.REVOKED
+    assert approval.get(record.approval_ref).status is ApprovalStatus.REVOKED
+    assert adapter.calls == []
+    approval_store._connection.close()
+    recovery.close()
+
+
+def test_worker_consumption_wins_race_and_cancel_does_not_report_success(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    recovery, approval_store, approval, adapter, coordinator, record, tool = _create_approved_call_for_race(tmp_path)
+    consumed = Event()
+    original_invoke = gateway_invoke = coordinator.tool_gateway.invoke_prepared
+
+    def invoke_after_consumption(*args, **kwargs):
+        assert approval.get(record.approval_ref).status is ApprovalStatus.CONSUMED
+        consumed.set()
+        return original_invoke(*args, **kwargs)
+
+    coordinator.tool_gateway.invoke_prepared = invoke_after_consumption
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        worker_future = pool.submit(coordinator.execute_approved, record.record_id, tool)
+        assert consumed.wait(timeout=5)
+        with pytest.raises(Exception):
+            coordinator.cancel_before_execution(record.record_id, actor_ref="approver:1")
+        worker_result = worker_future.result(timeout=5)
+
+    assert worker_result.record.state is PreparedCallState.SUCCEEDED
+    assert approval.get(record.approval_ref).status is ApprovalStatus.CONSUMED
+    assert len(adapter.calls) == 1
+    approval_store._connection.close()
+    recovery.close()
