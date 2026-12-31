@@ -252,6 +252,153 @@ class HistoricalReconciliationAttestationVerifier(Protocol):
     ) -> bool: ...
 
 
+class TemporalReconciliationTrustRegistry(Protocol):
+    """Host adapter for immutable, time-aware reconciliation trust records.
+
+    Implementations must resolve exact issuer key versions, principal/grant
+    policy versions, and immutable evidence versions. They must not substitute
+    current mutable state for the historical state requested by these times.
+    """
+
+    def verify_issuer_key_and_signature(
+        self,
+        attestation: ReconciliationAttestation,
+        *,
+        issued_at: datetime,
+        verified_at: datetime,
+    ) -> bool: ...
+
+    def verify_principal_and_grant(
+        self,
+        attestation: ReconciliationAttestation,
+        *,
+        issued_at: datetime,
+        verified_at: datetime,
+    ) -> bool: ...
+
+    def verify_evidence_manifest(
+        self,
+        attestation: ReconciliationAttestation,
+        *,
+        observed_at: datetime,
+        verified_at: datetime,
+    ) -> bool: ...
+
+
+class TemporalReconciliationAttestationVerifier:
+    """Compose the three temporal trust lookups with strict fail-closed semantics.
+
+    This is orchestration, not a registry implementation. The host must supply
+    a registry backed by its KMS/HSM, identity/policy history, and immutable
+    evidence store. Each lookup must return the literal boolean True.
+    """
+
+    def __init__(self, registry: TemporalReconciliationTrustRegistry) -> None:
+        required = (
+            "verify_issuer_key_and_signature",
+            "verify_principal_and_grant",
+            "verify_evidence_manifest",
+        )
+        if registry is None or any(
+            not callable(getattr(registry, name, None)) for name in required
+        ):
+            raise RecoveryProtectionError(
+                "temporal reconciliation trust registry is incomplete"
+            )
+        self._registry = registry
+
+    def verify_historical(
+        self,
+        attestation: ReconciliationAttestation,
+        current_record: "PreparedCallRecoveryRecord",
+        audit_event: Mapping[str, Any],
+        *,
+        verified_at: datetime,
+    ) -> bool:
+        if not isinstance(attestation, ReconciliationAttestation):
+            raise RecoveryProtectionError("historical attestation has an invalid type")
+        if not isinstance(current_record, PreparedCallRecoveryRecord):
+            raise RecoveryProtectionError("historical recovery record has an invalid type")
+        if not isinstance(audit_event, Mapping):
+            raise RecoveryProtectionError("historical audit event has an invalid type")
+        if (
+            not isinstance(verified_at, datetime)
+            or verified_at.tzinfo is None
+            or verified_at.utcoffset() is None
+        ):
+            raise RecoveryProtectionError("verified_at must be timezone-aware")
+
+        try:
+            issued_at = datetime.fromisoformat(attestation.issued_at).astimezone(timezone.utc)
+            expires_at = datetime.fromisoformat(attestation.expires_at).astimezone(timezone.utc)
+            event_time_value = audit_event.get("created_at")
+            if not isinstance(event_time_value, str):
+                raise ValueError("audit event created_at is missing")
+            event_at = datetime.fromisoformat(event_time_value).astimezone(timezone.utc)
+            checked_at = verified_at.astimezone(timezone.utc)
+        except (TypeError, ValueError) as exc:
+            raise RecoveryProtectionError("historical reconciliation timestamps are invalid") from exc
+
+        payload = audit_event.get("payload")
+        if not isinstance(payload, Mapping):
+            raise RecoveryProtectionError("historical reconciliation event payload is invalid")
+        record_bindings = (
+            attestation.record_id == current_record.record_id,
+            attestation.expected_record_version + 1 == current_record.version,
+            attestation.run_id == current_record.run_id,
+            attestation.task_id == current_record.task_id,
+            attestation.plan_id == current_record.plan_id,
+            attestation.plan_version == current_record.plan_version,
+            attestation.step_id == current_record.step_id,
+            attestation.tenant_scope == current_record.scope,
+            attestation.actor_ref == current_record.actor_ref,
+            attestation.tool_name == current_record.tool_name,
+            attestation.tool_version == current_record.tool_version,
+            attestation.action == current_record.action,
+            attestation.resource_ref == current_record.resource_ref,
+            attestation.argument_digest == current_record.argument_digest,
+            attestation.tool_spec_digest == current_record.tool_spec_digest,
+            attestation.approval_ref == current_record.approval_ref,
+        )
+        event_bindings = (
+            audit_event.get("event_type") == "record.reconciled",
+            audit_event.get("record_id") == current_record.record_id,
+            audit_event.get("record_version") == current_record.version,
+            payload.get("attestation_id") == attestation.attestation_id,
+            payload.get("expected_record_version") == attestation.expected_record_version,
+            payload.get("from_state") == PreparedCallState.UNKNOWN.value,
+            payload.get("to_state") == PreparedCallState.RECONCILED.value,
+        )
+        if not all(record_bindings) or not all(event_bindings):
+            return False
+        if not (issued_at <= event_at <= expires_at and event_at <= checked_at):
+            return False
+
+        checks = (
+            (
+                self._registry.verify_issuer_key_and_signature,
+                {"issued_at": issued_at, "verified_at": checked_at},
+            ),
+            (
+                self._registry.verify_principal_and_grant,
+                {"issued_at": issued_at, "verified_at": checked_at},
+            ),
+            (
+                self._registry.verify_evidence_manifest,
+                {"observed_at": issued_at, "verified_at": checked_at},
+            ),
+        )
+        try:
+            for check, time_args in checks:
+                if check(attestation, **time_args) is not True:
+                    return False
+        except Exception as exc:
+            raise RecoveryProtectionError(
+                "temporal reconciliation trust lookup failed"
+            ) from exc
+        return True
+
+
 class PreparedCallState(str, Enum):
     PREPARED = "prepared"
     AWAITING_APPROVAL = "awaiting_approval"
