@@ -2909,8 +2909,8 @@ class SQLitePreparedCallRecoveryStore:
     ) -> PreparedCallRecoveryRecord:
         """Reconcile UNKNOWN only with a host-verified, request-bound attestation.
 
-        Remote-signed stores fail closed until a remote reconciliation bundle is
-        implemented. The local path commits record and authenticated event atomically.
+        Local and remote-signed stores commit the record and authenticated event
+        atomically; remote signing uses a prepared bundle and full-snapshot CAS.
         """
         _required(record_id, "record_id")
         if isinstance(expected_version, bool) or not isinstance(expected_version, int) or expected_version < 1:
