@@ -468,6 +468,44 @@ def test_interrupted_claim_becomes_unknown_and_is_not_replayed(tmp_path):
     assert adapter.calls == []
 
 
+def test_unknown_recovery_state_repairs_stale_running_checkpoint_idempotently(tmp_path):
+    case = make_case(tmp_path)
+    _, approval, adapter, _, recovery, checkpoints, request, pending, record, _ = case
+    approval.approve(pending.approval_ref, approver_ref="approver:1")
+    recovery.transition(
+        pending.recovery_record_id, expected_version=2,
+        new_state=PreparedCallState.APPROVED, reason_code="approved",
+    )
+    recovery.transition(
+        pending.recovery_record_id, expected_version=3,
+        new_state=PreparedCallState.EXECUTION_CLAIMED, reason_code="claimed",
+    )
+    recovery.transition(
+        pending.recovery_record_id, expected_version=4,
+        new_state=PreparedCallState.UNKNOWN, reason_code="interrupted_after_claim",
+    )
+    _move_checkpoint_to_running(case)
+
+    first = reconcile(case)
+
+    assert first.classification is RestartRecoveryClass.UNKNOWN_RECONCILE
+    assert first.checkpoint_repaired is True
+    assert first.checkpoint_state is RunState.FAILED
+    repaired_checkpoint = checkpoints.load(request.run_id)
+    assert repaired_checkpoint.run.state is RunState.FAILED
+    assert repaired_checkpoint.steps[0].state is StepState.UNKNOWN
+    assert adapter.calls == []
+
+    second = reconcile(case)
+
+    assert second.classification is RestartRecoveryClass.UNKNOWN_RECONCILE
+    assert second.checkpoint_repaired is False
+    assert second.checkpoint_state is RunState.FAILED
+    assert checkpoints.load(request.run_id).checkpoint_version == repaired_checkpoint.checkpoint_version
+    assert recovery.get(pending.recovery_record_id).state is PreparedCallState.UNKNOWN
+    assert adapter.calls == []
+
+
 def test_terminal_success_repairs_stale_checkpoint_without_adapter(tmp_path):
     case = make_case(tmp_path)
     _, approval, adapter, _, recovery, checkpoints, request, pending, record, reconciler = case
