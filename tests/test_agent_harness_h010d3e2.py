@@ -1935,6 +1935,19 @@ def _e4_crash_worker(
 
         recovery.transition = block_terminal_transition
 
+    elif mode == "after_terminal_commit_before_checkpoint":
+        class CrashAfterTerminalCommitCheckpointStore:
+            def load(self, run_id):
+                return checkpoints.load(run_id)
+
+            def save(self, checkpoint, *, expected_version):
+                if checkpoint.run.state is RunState.SUCCEEDED:
+                    # D3 has already durably committed SUCCEEDED; terminate
+                    # before H002 can persist the terminal checkpoint.
+                    os._exit(74)
+                return checkpoints.save(checkpoint, expected_version=expected_version)
+
+        runtime.checkpoint_store = CrashAfterTerminalCommitCheckpointStore()
     else:
         raise ValueError("unknown process crash mode")
 
@@ -3167,3 +3180,57 @@ def test_e4_process_crash_after_unknown_commit_recovers_checkpoint_without_repla
         reopened_recovery.close()
         reopened_approval._store.close()
         reopened_checkpoints.close()
+
+
+
+def test_e4_process_crash_after_succeeded_commit_repairs_checkpoint_without_replay(tmp_path):
+    case = make_case(tmp_path)
+    marker_path, request, pending, record = _run_e4_process_crash(
+        tmp_path, case, "after_terminal_commit_before_checkpoint",
+    )
+    assert Path(marker_path).read_text(encoding="utf-8").splitlines() == ["invoked"]
+
+    recovery, approval, checkpoints = _reopen_e4_stores(tmp_path)
+    try:
+        # D3 terminal success is durable while H002 still reflects RUNNING.
+        assert recovery.get(pending.recovery_record_id).state is PreparedCallState.SUCCEEDED
+        assert approval.get(pending.approval_ref).status is ApprovalStatus.CONSUMED
+        interrupted = checkpoints.load(request.run_id)
+        assert interrupted.run.state is RunState.RUNNING
+        assert interrupted.steps[0].state is StepState.RUNNING
+
+        reconciler = RestartRecoveryReconciler(
+            recovery_store=recovery, approval_service=approval,
+            checkpoint_store=checkpoints,
+        )
+        repaired = reconciler.reconcile(
+            pending.recovery_record_id, request.tool_request,
+            tool_spec_digest=record.tool_spec_digest,
+            policy_version="policy:e2:v1",
+        )
+        assert repaired.classification is RestartRecoveryClass.SUCCEEDED
+        assert repaired.checkpoint_repaired is True
+        final_checkpoint = checkpoints.load(request.run_id)
+        assert final_checkpoint.run.state is RunState.SUCCEEDED
+        assert final_checkpoint.steps[0].state is StepState.SUCCEEDED
+    finally:
+        recovery.close()
+        approval._store.close()
+        checkpoints.close()
+
+    # Reopening a runtime and attempting continuation cannot replay the side effect.
+    replay_adapter = _ProcessMarkerAdapter(marker_path)
+    replay_runtime, _, replay_recovery, replay_checkpoints, _ = _make_independent_runtime(
+        tmp_path, replay_adapter,
+    )
+    with pytest.raises(ToolRuntimePolicyError, match="not an eligible unclaimed restart candidate"):
+        replay_runtime.resume_approved(
+            request, recovery_record_id=pending.recovery_record_id,
+            tool_spec_digest=record.tool_spec_digest,
+            policy_version="policy:e2:v1",
+            authorize_restart=lambda submitted: True,
+        )
+    assert Path(marker_path).read_text(encoding="utf-8").splitlines() == ["invoked"]
+    replay_recovery.close()
+    replay_runtime.approval_service._store.close()
+    replay_checkpoints.close()
