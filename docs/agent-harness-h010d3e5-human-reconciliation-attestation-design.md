@@ -255,3 +255,49 @@ The adapter is an integration seam, not a production security service. The host 
 
 
 The evidence resolver also validates its public input boundary independently of attestation construction: evidence references must be a non-empty immutable tuple of non-blank strings with no duplicates. This prevents set-based comparison from silently collapsing duplicate or malformed caller input.
+
+
+## 14. Durable temporal trust-history persistence design
+
+### 14.1 Required time semantics
+
+A production history store must distinguish two independent clocks:
+
+- **Valid time**: when a key, grant, revocation, compromise declaration, or evidence observation is effective in the represented world.
+- **Transaction/recorded time**: when the trust service learned and durably recorded that fact.
+
+Historical verification asks what was valid at attestation issuance/observation time, using the history known under an explicitly selected recorded-time snapshot. It must not silently rewrite the past when a late revocation or compromise report arrives. A later-recorded event may have an earlier effective time; the store must retain both timestamps and the source/provenance of the late report.
+
+### 14.2 Logical append-only records
+
+The persistence boundary should expose immutable records equivalent to:
+
+- `issuer_key_version`: issuer/key ID, version, algorithm, protected-key reference, key-material digest, valid-from, valid-until, recorded-at, source/provenance reference.
+- `issuer_key_status_event`: issuer/key ID and version, status (`revoked` or `compromised`), effective-at, recorded-at, reason code, authority/source reference, immutable event ID.
+- `authorization_grant_version`: principal, grant, tenant, policy version, allowed-action set, validity interval, recorded-at, source/provenance reference.
+- `authorization_grant_status_event`: grant/version, status (`revoked` or `suspended`), effective-at, recorded-at, reason code, authority/source reference, immutable event ID.
+- `evidence_manifest_version`: manifest reference/version, canonical manifest digest, ordered immutable object references and content digests, per-entry observed-at, recorded-at, provenance reference.
+- `trust_history_checkpoint`: monotonic sequence, previous checkpoint digest, current checkpoint digest, signer/key reference, recorded-at.
+
+These are logical contracts, not a committed database migration. Secret key material must never be stored in these tables; persist only a protected KMS/HSM key reference and a digest used for consistency checks.
+
+### 14.3 Integrity and concurrency requirements
+
+- Version identities are unique; a version row is never updated in place. Corrections create a superseding version or a new status event with provenance.
+- Revocation/compromise are append-only status events, not destructive edits to the original key/grant version.
+- A trust-history read is pinned to one consistent recorded-time snapshot/checkpoint. The resolver must not combine a key version from one snapshot, a grant from another, and evidence from a third.
+- Enforce non-overlapping active validity intervals for the same issuer key identity and for the same principal/grant/tenant identity where the domain requires a single answer. If multiple versions are valid at the requested valid-time and recorded-time snapshot, fail closed as ambiguous.
+- Use a transactionally allocated monotonic sequence or equivalent commit-ordered checkpoint. Do not assume wall-clock timestamps provide a total order.
+- Writers use optimistic concurrency on the expected checkpoint/version and atomically append the new record plus checkpoint. A conflict aborts the whole transaction and requires a fresh read/retry.
+- Readers verify checkpoint signatures/hash links and row-level provenance before returning resolver inputs. A database administrator's ability to rewrite rows must be mitigated by externally anchored checkpoints or independently protected signatures; an in-database hash chain alone is not tamper-proof against an actor who can rewrite the entire database.
+- Retention, backup, restore, and replica lag are security properties. A restored or lagging replica must expose its checkpoint/watermark; verification must fail closed if the requested history is not complete through that watermark.
+
+### 14.4 Resolution contract
+
+The production resolver should accept `valid_at` and `known_at` (or a signed checkpoint ID) separately. It returns exactly one authenticated version plus the checkpoint/provenance evidence used to select it. Zero matches, multiple matches, incomplete history, checkpoint mismatch, missing provenance, or stale replica state fail closed. The existing in-memory resolvers are not this service and remain test/reference primitives.
+
+### 14.5 Implementation boundary and acceptance tests
+
+Do not implement a generic SQLite/PostgreSQL trust database until the deployment host, trust authority, KMS/HSM, identity/policy source, evidence object store, and checkpoint-signing authority are selected. The current repository does not establish those production dependencies. The next implementation should be a host-specific adapter over those authoritative systems, not a second competing source of truth.
+
+Required acceptance tests include: late-recorded revocation with earlier effective time; verification under two distinct recorded-time snapshots; same valid-time with different known-at snapshots; overlapping key/grant intervals; checkpoint rollback and fork detection; concurrent writers racing on the same expected checkpoint; incomplete/lagging replica; backup restore with missing tail; evidence object replacement under the same mutable URL; and external checkpoint anchor unavailable. All security-sensitive ambiguity or incomplete-history cases must fail closed.
