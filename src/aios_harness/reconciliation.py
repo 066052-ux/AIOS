@@ -262,6 +262,26 @@ class RestartRecoveryReconciler:
                 )
             repaired = self._repair_terminal_checkpoint(checkpoint, record)
             fresh = self.checkpoint_store.load(record.run_id)
+            expected_run, expected_step = {
+                PreparedCallState.REJECTED: (RunState.CANCELLED, StepState.CANCELLED),
+                PreparedCallState.REVOKED: (RunState.CANCELLED, StepState.CANCELLED),
+                PreparedCallState.EXPIRED: (RunState.EXPIRED, StepState.CANCELLED),
+                PreparedCallState.SUCCEEDED: (RunState.SUCCEEDED, StepState.SUCCEEDED),
+                PreparedCallState.FAILED: (RunState.FAILED, StepState.FAILED),
+                PreparedCallState.ABORTED: (RunState.CANCELLED, StepState.CANCELLED),
+            }[record.state]
+            fresh_steps = [] if fresh is None else [
+                step for step in fresh.steps if step.step_id == record.step_id
+            ]
+            if (
+                fresh is None or fresh.run.state is not expected_run
+                or len(fresh_steps) != 1 or fresh_steps[0].state is not expected_step
+            ):
+                return self._result(
+                    record, None if approval is None else approval.status, fresh,
+                    RestartRecoveryClass.CONFLICT,
+                    "terminal_recovery_checkpoint_state_mismatch", False,
+                )
             classification = {
                 PreparedCallState.REJECTED: RestartRecoveryClass.REJECTED,
                 PreparedCallState.REVOKED: RestartRecoveryClass.REVOKED,
