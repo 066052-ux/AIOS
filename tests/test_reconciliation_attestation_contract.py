@@ -244,6 +244,9 @@ def test_reconcile_unknown_rejects_unverified_and_expired_attestations(tmp_path)
             new_state=PreparedCallState.EXECUTION_CLAIMED, reason_code="claimed")
         unknown = db.transition(item.record_id, expected_version=claimed.version,
             new_state=PreparedCallState.UNKNOWN, reason_code="uncertain")
+        allocator_before = db._db.execute(
+            "SELECT high_water FROM prepared_call_recovery_event_id_allocator WHERE singleton=1"
+        ).fetchone()[0]
         bad_signature = _matching_attestation(unknown, signature=b"not-trusted")
         with pytest.raises(RecoveryProtectionError, match="not verified"):
             db.reconcile_unknown(item.record_id, expected_version=unknown.version, attestation=bad_signature)
@@ -253,3 +256,7 @@ def test_reconcile_unknown_rejects_unverified_and_expired_attestations(tmp_path)
         with pytest.raises(RecoveryProtectionError, match="not currently valid"):
             db.reconcile_unknown(item.record_id, expected_version=unknown.version, attestation=expired)
         assert db.get(item.record_id).state is PreparedCallState.UNKNOWN
+        allocator_after = db._db.execute(
+            "SELECT high_water FROM prepared_call_recovery_event_id_allocator WHERE singleton=1"
+        ).fetchone()[0]
+        assert allocator_after == allocator_before
