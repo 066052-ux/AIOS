@@ -578,3 +578,97 @@ def test_temporal_reconciliation_verifier_rejects_event_outside_attestation_vali
             verified_at=datetime.now(timezone.utc),
         ) is False
         assert registry.calls == 0
+
+
+def test_temporal_issuer_key_version_preserves_validity_before_later_revocation():
+    from dataclasses import FrozenInstanceError
+    from aios_harness.recovery import IssuerKeyVersion
+
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    issued = start + timedelta(days=10)
+    key = IssuerKeyVersion(
+        key_id="issuer:key:1", version=1, algorithm="ed25519",
+        key_material_digest="a" * 64, valid_from=start,
+        valid_until=start + timedelta(days=30),
+        revoked_at=start + timedelta(days=20),
+        compromised_at=start + timedelta(days=25),
+    )
+    assert key.valid_at_issuance(issued) is True
+    assert key.valid_at_issuance(start + timedelta(days=20)) is False
+    assert key.valid_at_issuance(start - timedelta(microseconds=1)) is False
+    with pytest.raises(FrozenInstanceError):
+        key.version = 2
+
+
+def test_temporal_issuer_key_version_rejects_pre_issue_compromise_and_naive_time():
+    from aios_harness.recovery import IssuerKeyVersion
+
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    key = IssuerKeyVersion(
+        key_id="issuer:key:2", version=2, algorithm="ed25519",
+        key_material_digest="b" * 64, valid_from=start,
+        compromised_at=start + timedelta(days=2),
+    )
+    assert key.valid_at_issuance(start + timedelta(days=3)) is False
+    with pytest.raises(ValueError, match="timezone-aware"):
+        key.valid_at_issuance(datetime(2026, 1, 2))
+
+
+def test_authorization_grant_version_uses_issue_time_not_current_status():
+    from dataclasses import FrozenInstanceError
+    from aios_harness.recovery import AuthorizationGrantVersion
+
+    start = datetime(2026, 2, 1, tzinfo=timezone.utc)
+    grant = AuthorizationGrantVersion(
+        principal_ref="principal:1", grant_ref="grant:1", version=3,
+        tenant_scope="tenant:1", policy_version="policy:7",
+        allowed_actions=("crm.update", "crm.read"),
+        valid_from=start, valid_until=start + timedelta(days=30),
+        revoked_at=start + timedelta(days=20),
+    )
+    assert grant.valid_at_issuance(start + timedelta(days=10)) is True
+    assert grant.valid_at_issuance(start + timedelta(days=20)) is False
+    assert grant.valid_at_issuance(start - timedelta(seconds=1)) is False
+    with pytest.raises(FrozenInstanceError):
+        grant.policy_version = "policy:8"
+
+
+def test_authorization_grant_version_rejects_invalid_actions_and_naive_timestamps():
+    from aios_harness.recovery import AuthorizationGrantVersion
+
+    start = datetime(2026, 2, 1, tzinfo=timezone.utc)
+    with pytest.raises(ValueError, match="non-empty tuple"):
+        AuthorizationGrantVersion(
+            principal_ref="p", grant_ref="g", version=1, tenant_scope="t",
+            policy_version="v1", allowed_actions=(), valid_from=start,
+        )
+    with pytest.raises(ValueError, match="timezone-aware"):
+        AuthorizationGrantVersion(
+            principal_ref="p", grant_ref="g", version=1, tenant_scope="t",
+            policy_version="v1", allowed_actions=("read",),
+            valid_from=datetime(2026, 2, 1),
+        )
+
+
+def test_evidence_manifest_version_hashes_immutable_versioned_entries():
+    from dataclasses import FrozenInstanceError
+    from aios_harness.recovery import EvidenceManifestVersion
+
+    observed = datetime(2026, 3, 1, tzinfo=timezone.utc).isoformat()
+    entries = (("crm:event:v4", "c" * 64, observed),)
+    manifest = EvidenceManifestVersion.build("evidence:manifest:1", 1, entries)
+    assert manifest.manifest_digest == hashlib.sha256(
+        json.dumps(
+            [("crm:event:v4", "c" * 64, datetime.fromisoformat(observed).astimezone(timezone.utc).isoformat())],
+            separators=(",", ":"), ensure_ascii=False,
+        ).encode("utf-8")
+    ).hexdigest()
+    with pytest.raises(FrozenInstanceError):
+        manifest.version = 2
+    with pytest.raises(ValueError, match="does not match"):
+        replace(manifest, entries=(("crm:event:v4", "d" * 64, observed),))
+    with pytest.raises(ValueError, match="duplicates"):
+        EvidenceManifestVersion.build(
+            "evidence:manifest:2", 1,
+            (("same", "a" * 64, observed), ("same", "b" * 64, observed)),
+        )
