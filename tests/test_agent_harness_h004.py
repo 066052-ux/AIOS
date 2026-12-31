@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+import multiprocessing
 from threading import Barrier
 import sqlite3
 from dataclasses import replace
@@ -88,6 +89,37 @@ def create_pending(service=None, *, ttl_seconds=300):
     )
     return service, request, decision, record
 
+
+
+def _consume_approval_in_process(db_path, approval_ref, request, decision, start_event, result_queue):
+    store = SQLiteApprovalStore(db_path)
+    service = make_service(store=store)
+    try:
+        if not start_event.wait(timeout=10):
+            raise TimeoutError("approval consume worker start timed out")
+        result = service.verify(
+            approval_ref, request, decision, at=NOW + timedelta(seconds=2)
+        )
+        result_queue.put(("consume", result))
+    finally:
+        store.close()
+
+
+def _revoke_approval_in_process(db_path, approval_ref, start_event, result_queue):
+    store = SQLiteApprovalStore(db_path)
+    service = make_service(store=store)
+    try:
+        if not start_event.wait(timeout=10):
+            raise TimeoutError("approval revoke worker start timed out")
+        try:
+            record = service.revoke(
+                approval_ref, actor_ref="admin:1", at=NOW + timedelta(seconds=2)
+            )
+            result_queue.put(("revoke", "success", record.status.value))
+        except (ApprovalStateError, ApprovalVersionConflict) as exc:
+            result_queue.put(("revoke", "rejected", type(exc).__name__))
+    finally:
+        store.close()
 
 def test_create_request_persists_exact_action_binding_and_audit_event():
     service, request, decision, record = create_pending()
@@ -397,3 +429,63 @@ def test_sqlite_revoke_races_with_single_use_consumption_across_connections(tmp_
     finally:
         store_a.close()
         store_b.close()
+
+
+def test_sqlite_revoke_races_with_single_use_consumption_across_processes(tmp_path):
+    database = tmp_path / "approval-revoke-consume-process-race.sqlite3"
+    store = SQLiteApprovalStore(database)
+    service, request, decision, record = create_pending(make_service(store=store))
+    service.approve(
+        record.approval_ref, approver_ref="manager:1", at=NOW + timedelta(seconds=1)
+    )
+    store.close()
+
+    context = multiprocessing.get_context("spawn")
+    start_event = context.Event()
+    result_queue = context.Queue()
+    processes = [
+        context.Process(
+            target=_consume_approval_in_process,
+            args=(str(database), record.approval_ref, request, decision, start_event, result_queue),
+        ),
+        context.Process(
+            target=_revoke_approval_in_process,
+            args=(str(database), record.approval_ref, start_event, result_queue),
+        ),
+    ]
+    for process in processes:
+        process.start()
+    start_event.set()
+
+    results = [result_queue.get(timeout=20) for _ in processes]
+    for process in processes:
+        process.join(timeout=20)
+        if process.is_alive():
+            process.terminate()
+            process.join(timeout=5)
+            pytest.fail("approval race worker did not exit")
+        assert process.exitcode == 0
+
+    consumed = next(result[1] for result in results if result[0] == "consume")
+    revoked = next(result[1:] for result in results if result[0] == "revoke")
+
+    reopened = SQLiteApprovalStore(database)
+    final_service = make_service(store=reopened)
+    try:
+        final = final_service.get(record.approval_ref)
+        terminal_events = [
+            event for event in final_service.events(record.approval_ref)
+            if event.event_type in {ApprovalEventType.CONSUMED, ApprovalEventType.REVOKED}
+        ]
+        assert len(terminal_events) == 1
+        if final.status is ApprovalStatus.CONSUMED:
+            assert consumed is True
+            assert revoked[0] == "rejected"
+            assert terminal_events[0].event_type is ApprovalEventType.CONSUMED
+        else:
+            assert final.status is ApprovalStatus.REVOKED
+            assert consumed is False
+            assert revoked == ("success", ApprovalStatus.REVOKED.value)
+            assert terminal_events[0].event_type is ApprovalEventType.REVOKED
+    finally:
+        reopened.close()
