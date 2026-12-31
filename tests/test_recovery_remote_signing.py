@@ -845,3 +845,50 @@ def test_remote_reconciliation_discards_signed_bundle_when_snapshot_changes(tmp_
     finally:
         secondary.close()
         primary.close()
+
+def test_remote_reconciliation_history_can_be_verified_from_authenticated_local_event_chain(tmp_path):
+    signer = _Signer()
+    verifier = _Verifier()
+    db = _open_store(
+        tmp_path, name="remote-historical-reconcile.db",
+        signer=signer, verifier=verifier,
+        reconciliation_verifier=_TestReconciliationVerifier(),
+    )
+
+    class HistoricalVerifier:
+        def __init__(self):
+            self.received = None
+
+        def verify_historical(self, attestation, current_record, audit_event, *, verified_at):
+            self.received = (attestation, current_record, dict(audit_event), verified_at)
+            return True
+
+    try:
+        record = _record("prepared:remote-historical-reconcile")
+        db.create(record)
+        unknown = _to_unknown(db, record.record_id)
+        attestation = _remote_attestation(
+            unknown, attestation_id="attestation:remote-historical",
+        )
+        reconciled = db.reconcile_unknown(
+            record.record_id, expected_version=unknown.version,
+            attestation=attestation,
+        )
+        historical = HistoricalVerifier()
+
+        assert db.verify_historical_reconciliation(
+            record.record_id, attestation_id=attestation.attestation_id,
+            verifier=historical,
+        ) is True
+        received, current, event, verified_at = historical.received
+        assert received == attestation
+        assert current == reconciled
+        assert event["event_type"] == "record.reconciled"
+        assert event["payload"]["attestation_digest"] == hashlib.sha256(
+            attestation.canonical_payload()
+        ).hexdigest()
+        assert verified_at.tzinfo is not None
+        assert db.get(record.record_id) == reconciled
+    finally:
+        db.close()
+
