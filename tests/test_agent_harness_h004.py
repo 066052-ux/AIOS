@@ -121,6 +121,21 @@ def _revoke_approval_in_process(db_path, approval_ref, start_event, result_queue
         store.close()
 
 
+
+def _verify_approval_at_in_process(
+    db_path, approval_ref, request, decision, verify_at, start_event, result_queue,
+):
+    store = SQLiteApprovalStore(db_path)
+    service = make_service(store=store)
+    try:
+        if not start_event.wait(timeout=10):
+            raise TimeoutError("approval verification worker start timed out")
+        result = service.verify(approval_ref, request, decision, at=verify_at)
+        result_queue.put((verify_at, result))
+    finally:
+        store.close()
+
+
 def test_create_request_persists_exact_action_binding_and_audit_event():
     service, request, decision, record = create_pending()
     assert record.status is ApprovalStatus.PENDING
@@ -487,5 +502,64 @@ def test_sqlite_revoke_races_with_single_use_consumption_across_processes(tmp_pa
             assert consumed is False
             assert revoked == ("success", ApprovalStatus.REVOKED.value)
             assert terminal_events[0].event_type is ApprovalEventType.REVOKED
+    finally:
+        reopened.close()
+
+
+def test_sqlite_expiry_races_with_single_use_consumption_across_processes(tmp_path):
+    database = tmp_path / "approval-expiry-consume-process-race.sqlite3"
+    store = SQLiteApprovalStore(database)
+    service, request, decision, record = create_pending(make_service(store=store))
+    service.approve(
+        record.approval_ref, approver_ref="manager:1", at=NOW + timedelta(seconds=1)
+    )
+    store.close()
+
+    context = multiprocessing.get_context("spawn")
+    start_event = context.Event()
+    result_queue = context.Queue()
+    verify_times = (NOW + timedelta(seconds=2), NOW + timedelta(seconds=300))
+    processes = [
+        context.Process(
+            target=_verify_approval_at_in_process,
+            args=(
+                str(database), record.approval_ref, request, decision,
+                verify_at, start_event, result_queue,
+            ),
+        )
+        for verify_at in verify_times
+    ]
+    for process in processes:
+        process.start()
+    start_event.set()
+
+    results = [result_queue.get(timeout=20) for _ in processes]
+    for process in processes:
+        process.join(timeout=20)
+        if process.is_alive():
+            process.terminate()
+            process.join(timeout=5)
+            pytest.fail("approval expiry race worker did not exit")
+        assert process.exitcode == 0
+
+    outcomes = {verify_at: result for verify_at, result in results}
+    reopened = SQLiteApprovalStore(database)
+    final_service = make_service(store=reopened)
+    try:
+        final = final_service.get(record.approval_ref)
+        terminal_events = [
+            event for event in final_service.events(record.approval_ref)
+            if event.event_type in {ApprovalEventType.CONSUMED, ApprovalEventType.EXPIRED}
+        ]
+        assert len(terminal_events) == 1
+        if final.status is ApprovalStatus.CONSUMED:
+            assert outcomes[NOW + timedelta(seconds=2)] is True
+            assert outcomes[NOW + timedelta(seconds=300)] is False
+            assert terminal_events[0].event_type is ApprovalEventType.CONSUMED
+        else:
+            assert final.status is ApprovalStatus.EXPIRED
+            assert outcomes[NOW + timedelta(seconds=2)] is False
+            assert outcomes[NOW + timedelta(seconds=300)] is False
+            assert terminal_events[0].event_type is ApprovalEventType.EXPIRED
     finally:
         reopened.close()
