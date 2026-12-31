@@ -110,7 +110,6 @@ def _transition_recovery_record_in_process(db_path, record_id, start_event, resu
         store.close()
 
 
-
 def _claim_recovery_record_in_process(db_path, record_id, expected_version, barrier, result_queue):
     store = SQLitePreparedCallRecoveryStore(
         db_path, protector=HMACSHA256RecordProtector(b"e" * 32),
@@ -143,6 +142,7 @@ def _revoke_approval_in_process(db_path, approval_ref, barrier, result_queue):
         raise
     finally:
         service._store.close()
+
 
 def make_case(tmp_path):
     recovery = SQLitePreparedCallRecoveryStore(
