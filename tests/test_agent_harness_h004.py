@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 import sqlite3
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
@@ -353,7 +354,7 @@ def test_sqlite_revoke_races_with_single_use_consumption_across_connections(tmp_
     service_a, request, decision, record = create_pending(make_service(store=store_a))
     service_a.approve(record.approval_ref, approver_ref="manager:1", at=NOW + timedelta(seconds=1))
     service_b = make_service(store=store_b)
-    gate = __import__("threading").Barrier(2)
+    gate = Barrier(2)
 
     def consume():
         gate.wait(timeout=10)
