@@ -1130,7 +1130,7 @@ def test_recovery_transition_rejects_tampered_event_chain_without_writes(tmp_pat
         with pytest.raises(RecoveryIntegrityError):
             reopened.transition(
                 record.record_id, expected_version=2,
-                new_state=PreparedCallState.RECONCILED,
+                new_state=PreparedCallState.SUCCEEDED,
                 reason_code="must-not-write",
             )
     finally:
