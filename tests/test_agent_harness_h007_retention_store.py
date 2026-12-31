@@ -1,0 +1,145 @@
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from aios_harness.audit_outbox import AuditDispatcher, AuditEnvelope, AuditEventConflict, SQLiteAuditOutbox
+from aios_harness.audit_retention_store import (
+    AuditRetentionStoreError,
+    SQLiteAuditRetentionStore,
+)
+
+
+def _deliver(outbox, event_id, at):
+    outbox.enqueue(AuditEnvelope(
+        event_id, "tool.completed", at,
+        {"component": "tool_gateway", "outcome": "succeeded"},
+    ))
+    return AuditDispatcher(
+        outbox, _AcceptingSink(), worker_id="retention-test",
+        clock=lambda: at + timedelta(seconds=1),
+    ).dispatch_once()
+
+
+class _AcceptingSink:
+    def deliver(self, envelope):
+        return None
+
+
+def test_purge_preview_is_non_destructive_and_unknown_hold_fails_closed(tmp_path):
+    outbox = SQLiteAuditOutbox(str(tmp_path / "retention.db"))
+    store = SQLiteAuditRetentionStore(outbox)
+    t0 = datetime.now(timezone.utc)
+    _deliver(outbox, "audit:retention:clear", t0)
+    _deliver(outbox, "audit:retention:held", t0)
+    _deliver(outbox, "audit:retention:unknown", t0)
+    store.set_legal_hold(
+        "audit:retention:clear", held=False,
+        actor_code="retention_operator", reason_code="policy_reviewed",
+        at=t0 + timedelta(seconds=2),
+    )
+    store.set_legal_hold(
+        "audit:retention:held", held=True,
+        actor_code="legal_operator", reason_code="litigation_hold",
+        at=t0 + timedelta(seconds=2),
+    )
+
+    preview = store.preview_purge(now=t0 + timedelta(seconds=10), retention_seconds=5)
+    assert preview.eligible_count == 1
+    assert preview.held_count == 1
+    assert preview.unknown_hold_count == 1
+    assert outbox.status().delivered == 3
+
+
+def test_purge_deletes_only_expired_delivered_events_with_explicit_clear_hold(tmp_path):
+    outbox = SQLiteAuditOutbox(str(tmp_path / "retention-purge.db"))
+    store = SQLiteAuditRetentionStore(outbox)
+    t0 = datetime.now(timezone.utc)
+    _deliver(outbox, "audit:purge:clear", t0)
+    _deliver(outbox, "audit:purge:held", t0)
+    _deliver(outbox, "audit:purge:unknown", t0)
+    store.set_legal_hold(
+        "audit:purge:clear", held=False,
+        actor_code="retention_operator", reason_code="no_hold_confirmed",
+        at=t0 + timedelta(seconds=2),
+    )
+    store.set_legal_hold(
+        "audit:purge:held", held=True,
+        actor_code="legal_operator", reason_code="active_case",
+        at=t0 + timedelta(seconds=2),
+    )
+
+    report = store.purge_expired(now=t0 + timedelta(seconds=10), retention_seconds=5)
+    assert report.purged_count == 1
+    assert report.held_count == 1
+    assert report.unknown_hold_count == 1
+    assert outbox.status().delivered == 2
+
+    with outbox._db() as db:
+        tombstone = db.execute(
+            "SELECT reason_code FROM aios_audit_purge_tombstones WHERE event_id=?",
+            ("audit:purge:clear",),
+        ).fetchone()
+        history = db.execute(
+            "SELECT COUNT(*) FROM aios_audit_legal_hold_history WHERE event_id=?",
+            ("audit:purge:clear",),
+        ).fetchone()[0]
+    assert tombstone["reason_code"] == "retention_expired"
+    assert history == 1
+
+
+def test_purged_event_id_cannot_be_reused_or_placed_on_hold(tmp_path):
+    outbox = SQLiteAuditOutbox(str(tmp_path / "retention-tombstone.db"))
+    store = SQLiteAuditRetentionStore(outbox)
+    t0 = datetime.now(timezone.utc)
+    event = AuditEnvelope(
+        "audit:purge:immutable", "tool.completed", t0,
+        {"component": "tool_gateway", "outcome": "succeeded"},
+    )
+    outbox.enqueue(event)
+    AuditDispatcher(
+        outbox, _AcceptingSink(), worker_id="retention-test",
+        clock=lambda: t0 + timedelta(seconds=1),
+    ).dispatch_once()
+    store.set_legal_hold(
+        event.event_id, held=False, actor_code="operator",
+        reason_code="cleared", at=t0 + timedelta(seconds=2),
+    )
+    store.purge_expired(now=t0 + timedelta(seconds=10), retention_seconds=5)
+
+    with pytest.raises(AuditEventConflict, match="already been purged"):
+        outbox.enqueue(event)
+    with pytest.raises(AuditRetentionStoreError, match="purged event"):
+        store.set_legal_hold(
+            event.event_id, held=True, actor_code="legal_operator",
+            reason_code="late_hold", at=t0 + timedelta(seconds=11),
+        )
+
+
+def test_nonterminal_or_unexpired_events_are_not_purged(tmp_path):
+    outbox = SQLiteAuditOutbox(str(tmp_path / "retention-boundary.db"))
+    store = SQLiteAuditRetentionStore(outbox)
+    t0 = datetime.now(timezone.utc)
+    outbox.enqueue(AuditEnvelope(
+        "audit:retention:pending", "tool.completed", t0,
+        {"component": "tool_gateway", "outcome": "succeeded"},
+    ))
+    _deliver(outbox, "audit:retention:recent", t0 + timedelta(seconds=20))
+    store.set_legal_hold(
+        "audit:retention:recent", held=False, actor_code="operator",
+        reason_code="no_hold", at=t0 + timedelta(seconds=22),
+    )
+
+    report = store.purge_expired(now=t0 + timedelta(seconds=23), retention_seconds=5)
+    assert report.purged_count == 0
+    assert outbox.status().pending == 1
+    assert outbox.status().delivered == 1
+
+
+def test_retention_store_rejects_invalid_policy_and_batch_limit(tmp_path):
+    outbox = SQLiteAuditOutbox(str(tmp_path / "retention-invalid.db"))
+    store = SQLiteAuditRetentionStore(outbox)
+    now = datetime.now(timezone.utc)
+    with pytest.raises(ValueError, match="finite and positive"):
+        store.preview_purge(now=now, retention_seconds=float("nan"))
+    with pytest.raises(ValueError, match="limit"):
+        store.purge_expired(now=now, retention_seconds=10, limit=0)
