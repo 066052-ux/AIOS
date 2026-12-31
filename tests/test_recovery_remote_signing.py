@@ -156,13 +156,14 @@ def _remote_attestation(record, *, attestation_id):
     )
 
 
-def _open_store(tmp_path, name="remote-create.db", *, signer=None, verifier=None):
+def _open_store(tmp_path, name="remote-create.db", *, signer=None, verifier=None, reconciliation_verifier=None):
     db = SQLitePreparedCallRecoveryStore(
         str(tmp_path / name),
         protector=HMACSHA256RecordProtector(b"p" * 32),
         signer=signer,
         signing_key_id=KEY_ID if signer is not None else None,
         local_verifier_resolver=_Resolver(verifier) if signer is not None else None,
+        reconciliation_verifier=reconciliation_verifier,
     )
     if signer is not None:
         signer.store_ref = db
@@ -696,8 +697,8 @@ def test_remote_reconciliation_signs_dedicated_event_and_rejects_cross_record_re
     verifier = _Verifier()
     db = _open_store(
         tmp_path, name="remote-reconcile.db", signer=signer, verifier=verifier,
+        reconciliation_verifier=_TestReconciliationVerifier(),
     )
-    db._reconciliation_verifier = _TestReconciliationVerifier()
     try:
         first = _record("prepared:remote-reconcile-1")
         second = _record("prepared:remote-reconcile-2")
