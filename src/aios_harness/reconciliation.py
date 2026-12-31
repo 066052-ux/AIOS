@@ -404,7 +404,10 @@ class RestartRecoveryReconciler:
     def _repair_terminal_checkpoint(
         self, checkpoint: ExecutionCheckpoint, record: PreparedCallRecoveryRecord,
     ) -> bool:
-        step = next(s for s in checkpoint.steps if s.step_id == record.step_id)
+        matching_steps = [s for s in checkpoint.steps if s.step_id == record.step_id]
+        if len(matching_steps) != 1:
+            return False
+        step = matching_steps[0]
         if record.state in {PreparedCallState.SUCCEEDED, PreparedCallState.FAILED}:
             target_run = RunState.SUCCEEDED if record.state is PreparedCallState.SUCCEEDED else RunState.FAILED
             target_step = StepState.SUCCEEDED if record.state is PreparedCallState.SUCCEEDED else StepState.FAILED
