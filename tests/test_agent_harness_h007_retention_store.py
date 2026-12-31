@@ -221,3 +221,37 @@ def test_legal_hold_and_purge_serialize_across_processes(tmp_path):
         assert exists is False
         assert tombstoned is True
         assert hold is None
+
+
+
+def test_purge_transaction_rolls_back_tombstone_when_delete_fails(tmp_path):
+    outbox = SQLiteAuditOutbox(str(tmp_path / "retention-rollback.db"))
+    store = SQLiteAuditRetentionStore(outbox)
+    t0 = datetime.now(timezone.utc)
+    _deliver(outbox, "audit:retention:rollback", t0)
+    store.set_legal_hold(
+        "audit:retention:rollback", held=False, actor_code="retention_operator",
+        reason_code="clear_for_retention", at=t0 + timedelta(seconds=2),
+    )
+    with outbox._db() as db:
+        db.execute("""
+            CREATE TRIGGER reject_audit_purge
+            BEFORE DELETE ON aios_audit_outbox
+            WHEN OLD.event_id='audit:retention:rollback'
+            BEGIN SELECT RAISE(ABORT, 'simulated storage failure'); END;
+        """)
+
+    with pytest.raises(Exception, match="simulated storage failure"):
+        store.purge_expired(now=t0 + timedelta(seconds=10), retention_seconds=5)
+
+    with outbox._db() as db:
+        event_exists = db.execute(
+            "SELECT 1 FROM aios_audit_outbox WHERE event_id=?",
+            ("audit:retention:rollback",),
+        ).fetchone() is not None
+        tombstone_exists = db.execute(
+            "SELECT 1 FROM aios_audit_purge_tombstones WHERE event_id=?",
+            ("audit:retention:rollback",),
+        ).fetchone() is not None
+    assert event_exists is True
+    assert tombstone_exists is False
