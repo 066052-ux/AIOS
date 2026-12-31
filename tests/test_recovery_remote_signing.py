@@ -721,6 +721,16 @@ def test_remote_reconciliation_signs_dedicated_event_and_rejects_cross_record_re
         first_events = db.list_events(first.record_id)
         assert first_events[-1]["event_type"] == "record.reconciled"
         assert first_events[-1]["payload"]["attestation_id"] == attestation_id
+        event_payload = first_events[-1]["payload"]
+        assert event_payload["record_id"] == first.record_id
+        assert event_payload["expected_record_version"] == first_unknown.version
+        assert event_payload["approval_ref"] == first_unknown.approval_ref
+        assert event_payload["issued_at"] == first_attestation.issued_at
+        assert event_payload["expires_at"] == first_attestation.expires_at
+        assert event_payload["run_id"] == first_unknown.run_id
+        assert event_payload["evidence_refs"] == list(first_attestation.evidence_refs)
+        assert event_payload["signature_b64"]
+        assert event_payload["signature_digest"] == hashlib.sha256(first_attestation.signature).hexdigest()
         replay = _remote_attestation(second_unknown, attestation_id=attestation_id)
         with pytest.raises(RecoveryTransitionError, match="already been consumed"):
             db.reconcile_unknown(
