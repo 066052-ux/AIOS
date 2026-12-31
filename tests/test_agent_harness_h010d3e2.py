@@ -110,6 +110,40 @@ def _transition_recovery_record_in_process(db_path, record_id, start_event, resu
         store.close()
 
 
+
+def _claim_recovery_record_in_process(db_path, record_id, expected_version, barrier, result_queue):
+    store = SQLitePreparedCallRecoveryStore(
+        db_path, protector=HMACSHA256RecordProtector(b"e" * 32),
+    )
+    try:
+        barrier.wait(timeout=15)
+        updated = store.transition(
+            record_id, expected_version=expected_version,
+            new_state=PreparedCallState.EXECUTION_CLAIMED,
+            reason_code="cross_store_process_claim_race",
+        )
+        result_queue.put(("claim", "success", updated.state.value, updated.version))
+    except Exception as exc:
+        result_queue.put(("claim", "error", type(exc).__name__))
+        raise
+    finally:
+        store.close()
+
+
+def _revoke_approval_in_process(db_path, approval_ref, barrier, result_queue):
+    service = ApprovalService(
+        ActorAuthorizer(), store=SQLiteApprovalStore(db_path),
+    )
+    try:
+        barrier.wait(timeout=15)
+        updated = service.revoke(approval_ref, actor_ref="approver:1")
+        result_queue.put(("revoke", "success", updated.status.value, updated.version))
+    except Exception as exc:
+        result_queue.put(("revoke", "error", type(exc).__name__))
+        raise
+    finally:
+        service._store.close()
+
 def make_case(tmp_path):
     recovery = SQLitePreparedCallRecoveryStore(
         str(tmp_path / "recovery.db"),
@@ -2452,3 +2486,78 @@ def test_e4_h004_approval_commit_then_d3_sync_failure_is_reconciled_without_exec
     assert recovery.get(pending.recovery_record_id).state is PreparedCallState.APPROVED
     assert checkpoints.load(request.run_id).run.state is RunState.AWAITING_APPROVAL
     assert adapter.calls == []
+
+
+def test_e4_cross_process_d3_claim_and_h004_revoke_split_brain_reconciles_unknown(tmp_path):
+    case = make_case(tmp_path)
+    runtime, approval, adapter, _, recovery, checkpoints, request, pending, record, _ = case
+    approval.approve(pending.approval_ref, approver_ref="approver:1")
+    runtime.recovery_coordinator.synchronize_approval(pending.recovery_record_id)
+    approved_record = recovery.get(pending.recovery_record_id)
+    assert approved_record.state is PreparedCallState.APPROVED
+
+    recovery.close()
+    checkpoints.close()
+    approval._store.close()
+
+    context = multiprocessing.get_context("spawn")
+    barrier = context.Barrier(2)
+    result_queue = context.Queue()
+    workers = [
+        context.Process(
+            target=_claim_recovery_record_in_process,
+            args=(
+                str(tmp_path / "recovery.db"), pending.recovery_record_id,
+                approved_record.version, barrier, result_queue,
+            ),
+        ),
+        context.Process(
+            target=_revoke_approval_in_process,
+            args=(
+                str(tmp_path / "approval.db"), pending.approval_ref,
+                barrier, result_queue,
+            ),
+        ),
+    ]
+    for worker in workers:
+        worker.start()
+    results = [result_queue.get(timeout=30) for _ in workers]
+    for worker in workers:
+        worker.join(timeout=15)
+        if worker.is_alive():
+            worker.terminate()
+            worker.join(timeout=5)
+            pytest.fail("cross-store race worker did not exit")
+        assert worker.exitcode == 0
+
+    assert {item[0] for item in results} == {"claim", "revoke"}, results
+    assert all(item[1] == "success" for item in results), results
+
+    reopened_recovery, reopened_approval, reopened_checkpoints = _reopen_e4_stores(tmp_path)
+    try:
+        claimed = reopened_recovery.get(pending.recovery_record_id)
+        revoked = reopened_approval.get(pending.approval_ref)
+        assert claimed.state is PreparedCallState.EXECUTION_CLAIMED
+        assert revoked.status is ApprovalStatus.REVOKED
+
+        reconciler = RestartRecoveryReconciler(
+            recovery_store=reopened_recovery,
+            approval_service=reopened_approval,
+            checkpoint_store=reopened_checkpoints,
+        )
+        result = reconciler.reconcile(
+            pending.recovery_record_id, request.tool_request,
+            tool_spec_digest=record.tool_spec_digest,
+            policy_version="policy:e2:v1",
+        )
+        assert result.classification is RestartRecoveryClass.UNKNOWN_RECONCILE
+        assert reopened_recovery.get(pending.recovery_record_id).state is PreparedCallState.UNKNOWN
+        assert reopened_approval.get(pending.approval_ref).status is ApprovalStatus.REVOKED
+        checkpoint = reopened_checkpoints.load(request.run_id)
+        assert checkpoint.run.state is RunState.AWAITING_APPROVAL
+        assert checkpoint.steps[0].state is StepState.AWAITING_APPROVAL
+        assert adapter.calls == []
+    finally:
+        reopened_recovery.close()
+        reopened_approval._store.close()
+        reopened_checkpoints.close()
