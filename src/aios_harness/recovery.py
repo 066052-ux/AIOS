@@ -1550,6 +1550,31 @@ class SQLitePreparedCallRecoveryStore:
         ):
             raise RecoveryIntegrityError("recovery event-ID allocator state is inconsistent")
 
+    def _reserve_event_id_in_transaction(self) -> int:
+        """Reserve an event ID inside the caller's transaction for local atomic commits."""
+        if not self._db.in_transaction:
+            raise RecoveryStoreError("transactional event-ID reservation requires an active transaction")
+        row = self._db.execute(
+            "SELECT high_water FROM prepared_call_recovery_event_id_allocator "
+            "WHERE singleton = 1"
+        ).fetchone()
+        if row is None:
+            raise RecoveryIntegrityError("recovery event-ID allocator is unavailable")
+        high_water = row["high_water"]
+        if isinstance(high_water, bool) or not isinstance(high_water, int) or high_water < 0:
+            raise RecoveryIntegrityError("recovery event-ID allocator high-water mark is invalid")
+        if high_water >= 2**63 - 1:
+            raise RecoveryStoreError("recovery event-ID allocator is exhausted")
+        reserved = high_water + 1
+        self._db.execute(
+            "UPDATE prepared_call_recovery_event_id_allocator "
+            "SET high_water = ? WHERE singleton = 1 AND high_water = ?",
+            (reserved, high_water),
+        )
+        if self._db.execute("SELECT changes()").fetchone()[0] != 1:
+            raise RecoveryStoreError("event-ID reservation lost its allocator compare-and-swap")
+        return reserved
+
     def _reserve_event_id(self) -> int:
         """Commit a globally unique event ID reservation before any remote signing."""
         with self._lock:
@@ -2978,10 +3003,6 @@ class SQLitePreparedCallRecoveryStore:
                 event_type="record.reconciled", event_payload=payload,
             )
 
-        try:
-            event_id = self._reserve_event_id()
-        except sqlite3.Error as exc:
-            raise RecoveryStoreError("transactional recovery reconciliation failed") from exc
         with self._lock:
             try:
                 self._db.execute("BEGIN IMMEDIATE")
@@ -3025,6 +3046,7 @@ class SQLitePreparedCallRecoveryStore:
                     for item in prior_reconciliations
                 ):
                     raise RecoveryTransitionError("reconciliation attestation has already been consumed")
+                event_id = self._reserve_event_id_in_transaction()
                 updated = replace(current, state=PreparedCallState.RECONCILED,
                     version=current.version + 1, updated_at=now, reason_code=attestation.finding_code)
                 raw = _canonical(updated).decode("utf-8")
