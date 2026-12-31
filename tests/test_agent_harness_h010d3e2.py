@@ -3070,3 +3070,100 @@ def test_e4_terminal_reconciliation_checkpoint_write_failure_is_retryable_withou
     assert repaired.run.state is RunState.SUCCEEDED
     assert repaired.steps[0].state is StepState.SUCCEEDED
     assert len(adapter.calls) == 1
+
+
+def _crash_after_unknown_commit_before_checkpoint_worker(
+    database_dir, record_id, request, tool_spec_digest, policy_version,
+):
+    recovery, approval, checkpoints = _reopen_e4_stores(Path(database_dir))
+
+    class CrashBeforeCheckpointCommit:
+        def load(self, run_id):
+            return checkpoints.load(run_id)
+
+        def save(self, checkpoint, *, expected_version):
+            if (
+                checkpoint.run.state is RunState.FAILED
+                and checkpoint.steps[0].state is StepState.UNKNOWN
+            ):
+                # Simulate abrupt process death after D3 UNKNOWN is durable,
+                # but before the H002 checkpoint repair can commit.
+                os._exit(73)
+            return checkpoints.save(checkpoint, expected_version=expected_version)
+
+    reconciler = RestartRecoveryReconciler(
+        recovery_store=recovery,
+        approval_service=approval,
+        checkpoint_store=CrashBeforeCheckpointCommit(),
+    )
+    reconciler.reconcile(
+        record_id, request,
+        tool_spec_digest=tool_spec_digest,
+        policy_version=policy_version,
+    )
+
+
+def test_e4_process_crash_after_unknown_commit_recovers_checkpoint_without_replay(tmp_path):
+    case = make_case(tmp_path)
+    _, approval, adapter, _, recovery, checkpoints, request, pending, record, _ = case
+    approval.approve(pending.approval_ref, approver_ref="approver:1")
+    recovery.transition(
+        pending.recovery_record_id, expected_version=2,
+        new_state=PreparedCallState.APPROVED, reason_code="approved",
+    )
+    recovery.transition(
+        pending.recovery_record_id, expected_version=3,
+        new_state=PreparedCallState.EXECUTION_CLAIMED, reason_code="claimed",
+    )
+    _move_checkpoint_to_running(case)
+
+    recovery.close()
+    checkpoints.close()
+    approval._store.close()
+
+    context = multiprocessing.get_context("spawn")
+    worker = context.Process(
+        target=_crash_after_unknown_commit_before_checkpoint_worker,
+        args=(
+            str(tmp_path), pending.recovery_record_id, request,
+            record.tool_spec_digest, "policy:e2:v1",
+        ),
+    )
+    worker.start()
+    worker.join(timeout=30)
+    if worker.is_alive():
+        worker.terminate()
+        worker.join(timeout=5)
+        pytest.fail("crash-injection reconciliation worker did not exit")
+    assert worker.exitcode == 73
+
+    reopened_recovery, reopened_approval, reopened_checkpoints = _reopen_e4_stores(tmp_path)
+    try:
+        # The process died after D3 committed UNKNOWN but before H002 repair.
+        assert reopened_recovery.get(pending.recovery_record_id).state is PreparedCallState.UNKNOWN
+        interrupted = reopened_checkpoints.load(request.run_id)
+        assert interrupted.run.state is RunState.RUNNING
+        assert interrupted.steps[0].state is StepState.RUNNING
+
+        # A fresh process context can resume the state-only repair from durable UNKNOWN.
+        reconciler = RestartRecoveryReconciler(
+            recovery_store=reopened_recovery,
+            approval_service=reopened_approval,
+            checkpoint_store=reopened_checkpoints,
+        )
+        result = reconciler.reconcile(
+            pending.recovery_record_id, request.tool_request,
+            tool_spec_digest=record.tool_spec_digest,
+            policy_version="policy:e2:v1",
+        )
+        assert result.classification is RestartRecoveryClass.UNKNOWN_RECONCILE
+        assert result.checkpoint_repaired is True
+        repaired = reopened_checkpoints.load(request.run_id)
+        assert repaired.run.state is RunState.FAILED
+        assert repaired.steps[0].state is StepState.UNKNOWN
+        assert reopened_approval.get(pending.approval_ref).status is ApprovalStatus.APPROVED
+        assert adapter.calls == []
+    finally:
+        reopened_recovery.close()
+        reopened_approval._store.close()
+        reopened_checkpoints.close()
