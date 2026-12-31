@@ -278,3 +278,43 @@ def test_remaining_allowed_recovery_transitions_preserve_binding_and_append_even
         assert len(events) == len(before_events) + 1
         assert events[-1]["record_version"] == updated.version
 
+def test_rejected_transition_reserves_event_id_without_committing_state_or_event(tmp_path):
+    path = str(tmp_path / "recovery.db")
+    with store(tmp_path) as db:
+        original = record()
+        db.create(original)
+        waiting = db.transition(
+            original.record_id,
+            expected_version=original.version,
+            new_state=PreparedCallState.AWAITING_APPROVAL,
+            reason_code="approval_requested",
+            approval_ref="approval:1",
+        )
+        before_events = db.list_events(original.record_id)
+        with pytest.raises(RecoveryTransitionError):
+            db.transition(
+                original.record_id,
+                expected_version=waiting.version,
+                new_state=PreparedCallState.SUCCEEDED,
+                reason_code="illegal_direct_success",
+            )
+        current = db.get(original.record_id)
+        after_events = db.list_events(original.record_id)
+
+    raw = sqlite3.connect(path)
+    try:
+        high_water = raw.execute(
+            "SELECT high_water FROM prepared_call_recovery_event_id_allocator "
+            "WHERE singleton = 1"
+        ).fetchone()[0]
+        maximum_event_id = raw.execute(
+            "SELECT COALESCE(MAX(event_id), 0) FROM prepared_call_recovery_events"
+        ).fetchone()[0]
+    finally:
+        raw.close()
+
+    assert current.state is PreparedCallState.AWAITING_APPROVAL
+    assert current.version == waiting.version
+    assert after_events == before_events
+    assert high_water == maximum_event_id + 1
+
