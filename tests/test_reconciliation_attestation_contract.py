@@ -672,3 +672,25 @@ def test_evidence_manifest_version_hashes_immutable_versioned_entries():
             "evidence:manifest:2", 1,
             (("same", "a" * 64, observed), ("same", "b" * 64, observed)),
         )
+
+
+def test_temporal_key_and_grant_validity_intervals_are_start_inclusive_end_exclusive():
+    from aios_harness.recovery import IssuerKeyVersion, AuthorizationGrantVersion
+
+    start = datetime(2026, 4, 1, tzinfo=timezone.utc)
+    end = start + timedelta(days=5)
+    key = IssuerKeyVersion(
+        key_id="issuer:key:boundary", version=1, algorithm="ed25519",
+        key_material_digest="e" * 64, valid_from=start, valid_until=end,
+    )
+    grant = AuthorizationGrantVersion(
+        principal_ref="principal:boundary", grant_ref="grant:boundary",
+        version=1, tenant_scope="tenant:boundary", policy_version="policy:1",
+        allowed_actions=("read",), valid_from=start, valid_until=end,
+    )
+    assert key.valid_at_issuance(start) is True
+    assert grant.valid_at_issuance(start) is True
+    assert key.valid_at_issuance(end - timedelta(microseconds=1)) is True
+    assert grant.valid_at_issuance(end - timedelta(microseconds=1)) is True
+    assert key.valid_at_issuance(end) is False
+    assert grant.valid_at_issuance(end) is False
