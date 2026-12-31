@@ -1159,12 +1159,18 @@ def test_trust_history_append_batch_requires_typed_immutable_items_and_cursors()
 
 
 def test_temporal_trust_snapshot_binds_checkpoint_and_rejects_future_status_or_evidence():
-    from aios_harness.recovery import TemporalTrustSnapshot
+    from dataclasses import replace
+    from aios_harness.recovery import (
+        EvidenceManifestVersionRecord,
+        EvidenceObjectVersionEntry,
+        TemporalTrustSnapshot,
+    )
 
     records = _trust_record_fixtures()
+    valid_at = datetime(2026, 12, 31, 12, 0, tzinfo=timezone.utc)
     snapshot = TemporalTrustSnapshot(
         checkpoint=_trust_checkpoint_fixture(),
-        valid_at=datetime(2026, 12, 31, 12, 0, tzinfo=timezone.utc),
+        valid_at=valid_at,
         issuer_key_versions=(records[0],),
         issuer_key_status_events=(),
         authorization_grant_versions=(records[2],),
@@ -1173,27 +1179,54 @@ def test_temporal_trust_snapshot_binds_checkpoint_and_rejects_future_status_or_e
     )
     assert snapshot.checkpoint.sequence == 7
     assert snapshot.issuer_key_versions == (records[0],)
+
+    future_key_event = replace(records[1], effective_at=valid_at + timedelta(seconds=1))
     with pytest.raises(ValueError, match="after valid_at"):
         TemporalTrustSnapshot(
             checkpoint=_trust_checkpoint_fixture(),
-            valid_at=datetime(2026, 12, 31, 12, 0, tzinfo=timezone.utc),
+            valid_at=valid_at,
             issuer_key_versions=(),
-            issuer_key_status_events=(records[1],),
+            issuer_key_status_events=(future_key_event,),
             authorization_grant_versions=(),
             authorization_grant_status_events=(),
             evidence_manifest_versions=(),
         )
+
+    future_entry = EvidenceObjectVersionEntry(
+        immutable_object_version_ref="s3://evidence/future?versionId=1",
+        content_sha256="d" * 64,
+        observed_at=valid_at + timedelta(seconds=1),
+    )
+    future_manifest = EvidenceManifestVersionRecord.build(
+        manifest_ref="evidence-manifest:future",
+        version=1,
+        entries=(future_entry,),
+        authority_ref="evidence:authority:1",
+        source_record_ref="evidence:future:1",
+        source_cursor="evidence-seq:20",
+        source_provenance_digest="f" * 64,
+    )
+    with pytest.raises(ValueError, match="after valid_at"):
+        TemporalTrustSnapshot(
+            checkpoint=_trust_checkpoint_fixture(),
+            valid_at=valid_at,
+            issuer_key_versions=(),
+            issuer_key_status_events=(),
+            authorization_grant_versions=(),
+            authorization_grant_status_events=(),
+            evidence_manifest_versions=(future_manifest,),
+        )
+
     with pytest.raises(ValueError, match="immutable tuple"):
         TemporalTrustSnapshot(
             checkpoint=_trust_checkpoint_fixture(),
-            valid_at=datetime(2026, 12, 31, 12, 0, tzinfo=timezone.utc),
+            valid_at=valid_at,
             issuer_key_versions=[records[0]],
             issuer_key_status_events=(),
             authorization_grant_versions=(),
             authorization_grant_status_events=(),
             evidence_manifest_versions=(),
         )
-
 
 def test_temporal_trust_history_store_is_a_protocol_contract():
     from typing import Protocol
