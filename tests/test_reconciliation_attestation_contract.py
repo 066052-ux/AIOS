@@ -207,6 +207,20 @@ def test_reconcile_unknown_requires_host_verifier_and_commits_attested_event_ato
         events = db.list_events(item.record_id)
         assert events[-1]["event_type"] == "record.reconciled"
         assert events[-1]["payload"]["attestation_id"] == attestation.attestation_id
+        event_payload = events[-1]["payload"]
+        assert {
+            key: event_payload[key]
+            for key in json.loads(attestation.canonical_payload())
+        } == json.loads(attestation.canonical_payload())
+        assert event_payload["signature_b64"] == __import__("base64").b64encode(
+            attestation.signature
+        ).decode("ascii")
+        assert event_payload["signature_digest"] == __import__("hashlib").sha256(
+            attestation.signature
+        ).hexdigest()
+        assert event_payload["attestation_digest"] == __import__("hashlib").sha256(
+            attestation.canonical_payload()
+        ).hexdigest()
         assert db.get(item.record_id) == reconciled
 
 
