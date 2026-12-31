@@ -194,6 +194,13 @@ class ReconciliationAttestation:
         }
         if not isinstance(payload, Mapping) or set(payload) != required_fields:
             raise ValueError("reconciliation audit payload has an invalid field set")
+        for name in ("attestation_digest", "signature_b64", "signature_digest"):
+            if not isinstance(payload[name], str):
+                raise ValueError(f"reconciliation audit payload {name} must be a string")
+        if not isinstance(payload["evidence_refs"], list) or any(
+            not isinstance(item, str) for item in payload["evidence_refs"]
+        ):
+            raise ValueError("reconciliation audit payload evidence_refs must be a string list")
         try:
             signature = base64.b64decode(payload["signature_b64"], validate=True)
             attestation = cls(
