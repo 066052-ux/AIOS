@@ -13,6 +13,7 @@ from aios_harness.kernel import (
 )
 from aios_harness.persistence import (
     PersistenceError, SQLiteCheckpointStore, UnsupportedCheckpointPayload,
+    _checkpoint_from_dict, _checkpoint_to_dict,
 )
 from aios_harness.state import RunState, StepState
 
@@ -176,11 +177,12 @@ def test_concurrent_checkpoint_writers_use_database_compare_and_set(tmp_path):
 
 
 
-def _save_checkpoint_in_process(db, checkpoint, expected_version, start, results):
+def _save_checkpoint_in_process(db, checkpoint_data, expected_version, start, results):
     store = SQLiteCheckpointStore(db)
     try:
         if not start.wait(timeout=15):
             raise TimeoutError("checkpoint CAS race start barrier timed out")
+        checkpoint = _checkpoint_from_dict(checkpoint_data)
         try:
             store.save(checkpoint, expected_version=expected_version)
             results.put("saved")
@@ -207,7 +209,7 @@ def test_checkpoint_cas_serializes_independent_process_writers(tmp_path):
     workers = [
         context.Process(
             target=_save_checkpoint_in_process,
-            args=(db, next_checkpoint, result.checkpoint.checkpoint_version, start, results),
+            args=(db, _checkpoint_to_dict(next_checkpoint), result.checkpoint.checkpoint_version, start, results),
         )
         for _ in range(2)
     ]
