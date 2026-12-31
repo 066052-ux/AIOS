@@ -1001,6 +1001,40 @@ def test_terminal_d3_state_with_pending_h004_approval_fails_closed_without_check
     assert adapter.calls == []
 
 
+@pytest.mark.parametrize(
+    "terminal_state",
+    [PreparedCallState.SUCCEEDED, PreparedCallState.FAILED],
+)
+def test_d3_execution_terminal_with_unconsumed_h004_approval_fails_closed(
+    tmp_path, terminal_state,
+):
+    case = make_case(tmp_path)
+    _, approval, adapter, _, recovery, checkpoints, request, pending, _, _ = case
+    recovery.transition(
+        pending.recovery_record_id, expected_version=2,
+        new_state=PreparedCallState.APPROVED, reason_code="fixture_approved",
+    )
+    recovery.transition(
+        pending.recovery_record_id, expected_version=3,
+        new_state=PreparedCallState.EXECUTION_CLAIMED, reason_code="fixture_claimed",
+    )
+    recovery.transition(
+        pending.recovery_record_id, expected_version=4,
+        new_state=terminal_state, reason_code="injected_terminal_without_consumption",
+    )
+    before = checkpoints.load(request.run_id)
+
+    result = reconcile(case)
+
+    after = checkpoints.load(request.run_id)
+    assert result.classification is RestartRecoveryClass.CONFLICT
+    assert result.reason_code == "terminal_approval_state_mismatch"
+    assert result.checkpoint_repaired is False
+    assert after == before
+    assert approval.get(pending.approval_ref).status is ApprovalStatus.PENDING
+    assert adapter.calls == []
+
+
 def test_d3_approved_with_h004_pending_is_conflict(tmp_path):
     case = make_case(tmp_path)
     _, approval, adapter, _, recovery, _, request, pending, record, reconciler = case
