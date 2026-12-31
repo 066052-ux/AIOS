@@ -271,3 +271,83 @@ def test_reconcile_unknown_rejects_unverified_and_expired_attestations(tmp_path)
             "SELECT high_water FROM prepared_call_recovery_event_id_allocator WHERE singleton=1"
         ).fetchone()[0]
         assert allocator_after == allocator_before
+
+def test_historical_reconciliation_verification_uses_authenticated_event_and_fails_closed(tmp_path):
+    from aios_harness.recovery import (
+        HMACSHA256RecordProtector,
+        HistoricalReconciliationAttestationVerifier,
+        PreparedCallState,
+        RecoveryProtectionError,
+        SQLitePreparedCallRecoveryStore,
+    )
+
+    path = str(tmp_path / "historical-attestation.db")
+    protector = HMACSHA256RecordProtector(b"h" * 32)
+    with SQLitePreparedCallRecoveryStore(
+        path, protector=protector,
+        reconciliation_verifier=_AcceptTestAttestation(),
+    ) as store:
+        item = _recovery_record()
+        store.create(item)
+        waiting = store.transition(
+            item.record_id, expected_version=1,
+            new_state=PreparedCallState.AWAITING_APPROVAL,
+            reason_code="approval_requested", approval_ref="approval:1",
+        )
+        approved = store.transition(
+            item.record_id, expected_version=waiting.version,
+            new_state=PreparedCallState.APPROVED, reason_code="approved",
+        )
+        claimed = store.transition(
+            item.record_id, expected_version=approved.version,
+            new_state=PreparedCallState.EXECUTION_CLAIMED, reason_code="claimed",
+        )
+        unknown = store.transition(
+            item.record_id, expected_version=claimed.version,
+            new_state=PreparedCallState.UNKNOWN, reason_code="uncertain",
+        )
+        attestation = _matching_attestation(unknown)
+        reconciled = store.reconcile_unknown(
+            item.record_id, expected_version=unknown.version,
+            attestation=attestation,
+        )
+        events_before = store.list_events(item.record_id)
+
+        class HistoricalVerifier:
+            def __init__(self, result):
+                self.result = result
+                self.calls = []
+
+            def verify_historical(self, received, current, event, *, verified_at):
+                self.calls.append((received, current, dict(event), verified_at))
+                return self.result
+
+        rejected = HistoricalVerifier(1)
+        with pytest.raises(RecoveryProtectionError, match="not verified"):
+            store.verify_historical_reconciliation(
+                item.record_id, attestation_id=attestation.attestation_id,
+                verifier=rejected,
+            )
+        assert len(rejected.calls) == 1
+        received, current, event, verified_at = rejected.calls[0]
+        assert received == attestation
+        assert current == reconciled
+        assert event["event_type"] == "record.reconciled"
+        assert event["record_version"] == reconciled.version
+        assert event["payload"]["expected_record_version"] == unknown.version
+        assert verified_at.tzinfo is not None
+
+        accepted = HistoricalVerifier(True)
+        assert store.verify_historical_reconciliation(
+            item.record_id, attestation_id=attestation.attestation_id,
+            verifier=accepted,
+        ) is True
+        assert len(accepted.calls) == 1
+        assert store.list_events(item.record_id) == events_before
+        assert store.get(item.record_id) == reconciled
+        with pytest.raises(RecoveryProtectionError, match="not found"):
+            store.verify_historical_reconciliation(
+                item.record_id, attestation_id="attestation:missing",
+                verifier=accepted,
+            )
+
