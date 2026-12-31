@@ -171,6 +171,54 @@ class ReconciliationAttestation:
             claims, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
         ).encode("utf-8")
 
+    @classmethod
+    def from_event_payload(cls, payload: Mapping[str, Any]) -> "ReconciliationAttestation":
+        """Reconstruct and integrity-check a signed attestation from its audit payload.
+
+        This validates canonical claims and retained signature bytes only. Issuer
+        authentication, authorization, and evidence validation still require the
+        host-provided verifier.
+        """
+        claim_fields = {
+            "attestation_id", "record_id", "expected_record_version", "run_id",
+            "task_id", "plan_id", "plan_version", "step_id", "tenant_scope",
+            "actor_ref", "tool_name", "tool_version", "action", "resource_ref",
+            "argument_digest", "tool_spec_digest", "approval_ref",
+            "reconciler_principal_ref", "authorization_grant_ref", "evidence_refs",
+            "evidence_manifest_digest", "disposition", "finding_code", "issued_at",
+            "expires_at", "issuer_key_id",
+        }
+        required_fields = claim_fields | {
+            "attestation_digest", "signature_b64", "signature_digest",
+            "from_state", "to_state",
+        }
+        if not isinstance(payload, Mapping) or set(payload) != required_fields:
+            raise ValueError("reconciliation audit payload has an invalid field set")
+        try:
+            signature = base64.b64decode(payload["signature_b64"], validate=True)
+            attestation = cls(
+                **{
+                    **{name: payload[name] for name in claim_fields if name not in {
+                        "evidence_refs", "disposition",
+                    }},
+                    "evidence_refs": tuple(payload["evidence_refs"]),
+                    "disposition": ReconciliationDisposition(payload["disposition"]),
+                    "signature": signature,
+                }
+            )
+        except (TypeError, ValueError, KeyError) as exc:
+            raise ValueError("reconciliation audit payload cannot reconstruct an attestation") from exc
+        canonical_digest = hashlib.sha256(attestation.canonical_payload()).hexdigest()
+        signature_digest = hashlib.sha256(attestation.signature).hexdigest()
+        if (
+            not hmac.compare_digest(canonical_digest, payload["attestation_digest"])
+            or not hmac.compare_digest(signature_digest, payload["signature_digest"])
+            or payload["to_state"] != PreparedCallState.RECONCILED.value
+            or payload["from_state"] != PreparedCallState.UNKNOWN.value
+        ):
+            raise ValueError("reconciliation audit payload integrity check failed")
+        return attestation
+
 
 class ReconciliationAttestationVerifier(Protocol):
     """Host trust boundary for signature, identity, grant, and evidence validation."""
