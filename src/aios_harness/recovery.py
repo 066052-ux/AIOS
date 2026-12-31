@@ -53,6 +53,135 @@ class RecoveryKeyUnavailable(RecoveryIntegrityError):
     """The exact historical key version required for verification is unavailable."""
 
 
+class ReconciliationDisposition(str, Enum):
+    EFFECT_CONFIRMED = "effect_confirmed"
+    NO_EFFECT_CONFIRMED = "no_effect_confirmed"
+    PARTIAL_EFFECT_CONFIRMED = "partial_effect_confirmed"
+
+
+@dataclass(frozen=True)
+class ReconciliationAttestation:
+    """Immutable, signed claims binding a human reconciliation to one recovery request.
+
+    This value object validates shape and canonicalization only. It does not
+    authenticate the issuer, authorize the principal, or establish evidence truth.
+    Those checks belong to a host-provided ReconciliationAttestationVerifier.
+    """
+
+    attestation_id: str
+    record_id: str
+    expected_record_version: int
+    run_id: str
+    task_id: str
+    plan_id: str
+    plan_version: int
+    step_id: str
+    tenant_scope: str
+    actor_ref: str
+    tool_name: str
+    tool_version: str
+    action: str
+    resource_ref: str
+    argument_digest: str
+    tool_spec_digest: str
+    approval_ref: str
+    reconciler_principal_ref: str
+    authorization_grant_ref: str
+    evidence_refs: tuple[str, ...]
+    evidence_manifest_digest: str
+    disposition: ReconciliationDisposition
+    finding_code: str
+    issued_at: str
+    expires_at: str
+    issuer_key_id: str
+    signature: bytes
+
+    def __post_init__(self) -> None:
+        for name in (
+            "attestation_id", "record_id", "run_id", "task_id", "plan_id",
+            "step_id", "tenant_scope", "actor_ref", "tool_name", "tool_version",
+            "action", "resource_ref", "approval_ref", "reconciler_principal_ref",
+            "authorization_grant_ref", "finding_code", "issuer_key_id",
+        ):
+            value = getattr(self, name)
+            _required(value, name)
+            if len(value) > 512:
+                raise ValueError(f"{name} exceeds 512 characters")
+        for name in ("expected_record_version", "plan_version"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise ValueError(f"{name} must be a positive integer")
+        for name in ("argument_digest", "tool_spec_digest", "evidence_manifest_digest"):
+            value = getattr(self, name)
+            if (
+                not isinstance(value, str) or len(value) != 64
+                or any(char not in "0123456789abcdef" for char in value)
+            ):
+                raise ValueError(f"{name} must be a lowercase SHA-256 hex digest")
+        if not isinstance(self.evidence_refs, tuple) or not 1 <= len(self.evidence_refs) <= 32:
+            raise ValueError("evidence_refs must be a tuple containing 1 to 32 references")
+        for reference in self.evidence_refs:
+            _required(reference, "evidence reference")
+            if len(reference) > 512:
+                raise ValueError("evidence reference exceeds 512 characters")
+        if len(set(self.evidence_refs)) != len(self.evidence_refs):
+            raise ValueError("evidence_refs must not contain duplicates")
+        if not isinstance(self.disposition, ReconciliationDisposition):
+            raise ValueError("disposition must be a ReconciliationDisposition")
+        _aware_iso(self.issued_at, "issued_at")
+        _aware_iso(self.expires_at, "expires_at")
+        if datetime.fromisoformat(self.expires_at) <= datetime.fromisoformat(self.issued_at):
+            raise ValueError("expires_at must be later than issued_at")
+        if not isinstance(self.signature, bytes) or not self.signature or len(self.signature) > 4096:
+            raise ValueError("signature must contain 1 to 4096 bytes")
+
+    def canonical_payload(self) -> bytes:
+        """Return deterministic signed claims; the signature itself is excluded."""
+        claims = {
+            "attestation_id": self.attestation_id,
+            "record_id": self.record_id,
+            "expected_record_version": self.expected_record_version,
+            "run_id": self.run_id,
+            "task_id": self.task_id,
+            "plan_id": self.plan_id,
+            "plan_version": self.plan_version,
+            "step_id": self.step_id,
+            "tenant_scope": self.tenant_scope,
+            "actor_ref": self.actor_ref,
+            "tool_name": self.tool_name,
+            "tool_version": self.tool_version,
+            "action": self.action,
+            "resource_ref": self.resource_ref,
+            "argument_digest": self.argument_digest,
+            "tool_spec_digest": self.tool_spec_digest,
+            "approval_ref": self.approval_ref,
+            "reconciler_principal_ref": self.reconciler_principal_ref,
+            "authorization_grant_ref": self.authorization_grant_ref,
+            "evidence_refs": list(self.evidence_refs),
+            "evidence_manifest_digest": self.evidence_manifest_digest,
+            "disposition": self.disposition.value,
+            "finding_code": self.finding_code,
+            "issued_at": self.issued_at,
+            "expires_at": self.expires_at,
+            "issuer_key_id": self.issuer_key_id,
+        }
+        return json.dumps(
+            claims, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+        ).encode("utf-8")
+
+
+class ReconciliationAttestationVerifier(Protocol):
+    """Host trust boundary for signature, identity, grant, and evidence validation."""
+
+    def verify(
+        self,
+        attestation: ReconciliationAttestation,
+        record: "PreparedCallRecoveryRecord",
+        *,
+        now: datetime,
+    ) -> bool: ...
+
+
 class PreparedCallState(str, Enum):
     PREPARED = "prepared"
     AWAITING_APPROVAL = "awaiting_approval"
