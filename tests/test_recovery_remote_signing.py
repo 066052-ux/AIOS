@@ -732,6 +732,9 @@ def test_remote_reconciliation_signs_dedicated_event_and_rejects_cross_record_re
         assert event_payload["signature_b64"]
         assert event_payload["signature_digest"] == hashlib.sha256(first_attestation.signature).hexdigest()
         replay = _remote_attestation(second_unknown, attestation_id=attestation_id)
+        allocator_before_replay = db._db.execute(
+            "SELECT high_water FROM prepared_call_recovery_event_id_allocator WHERE singleton=1"
+        ).fetchone()[0]
         with pytest.raises(RecoveryTransitionError, match="already been consumed"):
             db.reconcile_unknown(
                 second.record_id, expected_version=second_unknown.version,
@@ -739,6 +742,10 @@ def test_remote_reconciliation_signs_dedicated_event_and_rejects_cross_record_re
             )
         assert db.get(second.record_id).state is PreparedCallState.UNKNOWN
         assert db.list_events(second.record_id)[-1]["event_type"] != "record.reconciled"
+        allocator_after_replay = db._db.execute(
+            "SELECT high_water FROM prepared_call_recovery_event_id_allocator WHERE singleton=1"
+        ).fetchone()[0]
+        assert allocator_after_replay == allocator_before_replay
     finally:
         db.close()
 
