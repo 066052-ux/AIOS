@@ -3898,9 +3898,10 @@ def test_e4_reconciled_recovery_requires_consumed_approval(tmp_path, approval_st
         pending.recovery_record_id, expected_version=4,
         new_state=PreparedCallState.UNKNOWN, reason_code="interrupted",
     )
-    recovery.transition(
-        pending.recovery_record_id, expected_version=5,
-        new_state=PreparedCallState.RECONCILED, reason_code="business_reconciliation_recorded",
+    unknown = recovery.get(pending.recovery_record_id)
+    recovery.reconcile_unknown(
+        pending.recovery_record_id, expected_version=unknown.version,
+        attestation=_test_attestation(unknown),
     )
     checkpoint_before = checkpoints.load(request.run_id)
     actual_approval = approval.get(pending.approval_ref)
