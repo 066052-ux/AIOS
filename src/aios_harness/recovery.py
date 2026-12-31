@@ -717,8 +717,16 @@ class TemporalEvidenceResolver:
         observed_at: datetime,
     ) -> EvidenceManifestVersion:
         _require_sha256(manifest_digest, "manifest_digest")
-        if not isinstance(evidence_refs, tuple) or not evidence_refs:
-            raise RecoveryProtectionError("evidence references must be a non-empty immutable tuple")
+        if (
+            not isinstance(evidence_refs, tuple)
+            or not evidence_refs
+            or any(not isinstance(reference, str) or not reference.strip() for reference in evidence_refs)
+        ):
+            raise RecoveryProtectionError(
+                "evidence references must be non-empty strings in an immutable tuple"
+            )
+        if len(set(evidence_refs)) != len(evidence_refs):
+            raise RecoveryProtectionError("evidence references must not contain duplicates")
         _require_aware_datetime(observed_at, "observed_at")
         expected_refs = set(evidence_refs)
         matches = []
