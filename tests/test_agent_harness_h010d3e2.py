@@ -3243,7 +3243,8 @@ def test_e4_process_crash_after_succeeded_commit_repairs_checkpoint_without_repl
     replay_runtime.approval_service._store.close()
     replay_checkpoints.close()
 
-def test_terminal_recovery_conflicting_checkpoint_fails_closed_without_overwrite(tmp_path):
+@pytest.mark.parametrize("step_layout", ["conflicting", "missing", "duplicate"])
+def test_terminal_recovery_checkpoint_shape_conflicts_fail_closed_without_overwrite(tmp_path, step_layout):
     case = make_case(tmp_path)
     _, approval, adapter, _, recovery, checkpoints, request, pending, record, _ = case
     approval.approve(pending.approval_ref, approver_ref="approver:1")
@@ -3273,9 +3274,15 @@ def test_terminal_recovery_conflicting_checkpoint_fails_closed_without_overwrite
         reason="contradictory_terminal_fixture",
         expected_version=checkpoint.steps[0].version,
     )
+    if step_layout == "missing":
+        malformed_steps = ()
+    elif step_layout == "duplicate":
+        malformed_steps = (failed_step, failed_step)
+    else:
+        malformed_steps = (failed_step,)
     checkpoints.save(
         replace(
-            checkpoint, run=failed_run, steps=(failed_step,),
+            checkpoint, run=failed_run, steps=malformed_steps,
             checkpoint_version=checkpoint.checkpoint_version + 1,
         ),
         expected_version=checkpoint.checkpoint_version,
