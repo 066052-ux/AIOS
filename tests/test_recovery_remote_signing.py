@@ -16,6 +16,7 @@ from aios_harness.recovery import (
     PreparedCallState,
     RecoveryProtectionError,
     RecoveryStoreError,
+    RecoveryTransitionError,
     RecoveryVersionConflict,
     SQLitePreparedCallRecoveryStore,
     StaticPreparedCallRecordKeyResolver,
@@ -721,7 +722,7 @@ def test_remote_reconciliation_signs_dedicated_event_and_rejects_cross_record_re
         assert first_events[-1]["event_type"] == "record.reconciled"
         assert first_events[-1]["payload"]["attestation_id"] == attestation_id
         replay = _remote_attestation(second_unknown, attestation_id=attestation_id)
-        with pytest.raises(Exception, match="already been consumed"):
+        with pytest.raises(RecoveryTransitionError, match="already been consumed"):
             db.reconcile_unknown(
                 second.record_id, expected_version=second_unknown.version,
                 attestation=replay,
