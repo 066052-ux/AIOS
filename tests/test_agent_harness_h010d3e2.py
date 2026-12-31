@@ -3175,19 +3175,6 @@ def test_e4_two_processes_run_full_reconciler_concurrently_and_converge_unknown(
 
     assert adapter.calls == []
 
-@pytest.mark.parametrize(
-    ("terminal_state", "expected_classification", "expected_run", "expected_step", "reason"),
-    [
-        (
-            PreparedCallState.SUCCEEDED, RestartRecoveryClass.SUCCEEDED,
-            RunState.SUCCEEDED, StepState.SUCCEEDED, "adapter_succeeded",
-        ),
-        (
-            PreparedCallState.FAILED, RestartRecoveryClass.FAILED,
-            RunState.FAILED, StepState.FAILED, "adapter_failed",
-        ),
-    ],
-)
 def test_terminal_checkpoint_cas_conflict_with_nonterminal_latest_returns_conflict(tmp_path):
     from aios_harness.kernel import CheckpointConflict
 
@@ -3236,6 +3223,19 @@ def test_terminal_checkpoint_cas_conflict_with_nonterminal_latest_returns_confli
     assert adapter.calls == []
 
 
+@pytest.mark.parametrize(
+    ("terminal_state", "expected_classification", "expected_run", "expected_step", "reason"),
+    [
+        (
+            PreparedCallState.SUCCEEDED, RestartRecoveryClass.SUCCEEDED,
+            RunState.SUCCEEDED, StepState.SUCCEEDED, "adapter_succeeded",
+        ),
+        (
+            PreparedCallState.FAILED, RestartRecoveryClass.FAILED,
+            RunState.FAILED, StepState.FAILED, "adapter_failed",
+        ),
+    ],
+)
 def test_e4_two_processes_reconcile_terminal_checkpoint_and_converge(
     tmp_path, terminal_state, expected_classification, expected_run, expected_step, reason,
 ):
