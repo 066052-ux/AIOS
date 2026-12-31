@@ -158,6 +158,7 @@ from .tool_runtime import (
 from .recovery import (
     ReconciliationAttestation,
     ReconciliationAttestationVerifier,
+    HistoricalReconciliationAttestationVerifier,
     ReconciliationDisposition,
     HMACSHA256RecordProtector,
     PreparedCallRecordProtector,
