@@ -301,3 +301,31 @@ The production resolver should accept `valid_at` and `known_at` (or a signed che
 Do not implement a generic SQLite/PostgreSQL trust database until the deployment host, trust authority, KMS/HSM, identity/policy source, evidence object store, and checkpoint-signing authority are selected. The current repository does not establish those production dependencies. The next implementation should be a host-specific adapter over those authoritative systems, not a second competing source of truth.
 
 Required acceptance tests include: late-recorded revocation with earlier effective time; verification under two distinct recorded-time snapshots; same valid-time with different known-at snapshots; overlapping key/grant intervals; checkpoint rollback and fork detection; concurrent writers racing on the same expected checkpoint; incomplete/lagging replica; backup restore with missing tail; evidence object replacement under the same mutable URL; and external checkpoint anchor unavailable. All security-sensitive ambiguity or incomplete-history cases must fail closed.
+
+
+## 15. Repository persistence reuse assessment and adapter boundary
+
+A repository audit confirms that this codebase already has durable SQLite patterns that should be reused as implementation references, but they do not constitute a durable temporal trust-history service:
+
+- `SQLitePreparedCallRecoveryStore` already uses transactional state/version compare-and-set, append-only recovery events, per-record authenticated event chains, authenticated chain heads, event-ID high-water integrity, and schema migration helpers. These protect the recovery record's own history.
+- `SQLiteCheckpointStore` already uses canonical JSON payloads, SHA-256 payload integrity, transactional checkpoint/event writes, a unique `(run_id, checkpoint_version)` constraint, append-only event triggers, WAL, and FULL synchronous mode for file-backed databases.
+- The existing recovery chain is scoped to one recovery record. It is not a global, cross-domain trust-history sequence and cannot by itself provide a consistent snapshot spanning issuer keys, authorization grants, and evidence manifests.
+- A row digest or a database-local authenticated chain detects certain modifications only while the verification key and trusted head remain trustworthy. It does not prevent a privileged database operator from restoring an older whole-database snapshot or rewriting all local rows and heads. External signed checkpoints are still required for rollback/fork detection.
+
+### 15.1 Recommended first production persistence slice
+
+Implement a separate `TemporalTrustHistoryStore` protocol and a SQLite reference adapter only after the host authority and external checkpoint signer are selected. The protocol should expose append operations for immutable key versions, key status events, grant versions, grant status events, and evidence manifest versions, plus a read operation pinned to a single `known_at` sequence/checkpoint. Do not add trust-history columns to `prepared_call_recovery`; do not make the recovery store the source of truth for identity, policy, KMS metadata, or evidence bytes.
+
+For the first adapter, a single database transaction may append the three trust domains and advance one global trust-history checkpoint. The read path must select all three domains under one checkpoint snapshot. If the authoritative systems remain external, the adapter should instead persist signed immutable snapshots/references and source cursors; it must not invent authority over upstream records.
+
+### 15.2 Suggested logical tables and constraints
+
+Use dedicated tables with unique immutable identities and append-only triggers: `trust_history_commits`, `trust_issuer_key_versions`, `trust_issuer_key_status_events`, `trust_authorization_grant_versions`, `trust_authorization_grant_status_events`, and `trust_evidence_manifest_versions`. Every row carries a commit sequence and recorded timestamp; effective/valid timestamps remain separate. Canonical payload bytes and digests are stored alongside structured index columns. Add uniqueness constraints for `(issuer_ref, key_id, version)`, `(principal_ref, grant_ref, version)`, and `(manifest_ref, version)`, plus uniqueness for immutable event IDs. Reject updates/deletes at the database layer. A global commit row binds the ordered row digests for that transaction and references the previous commit digest.
+
+The checkpoint signer must sign a canonical commit/checkpoint envelope outside any SQLite write transaction. The local transaction then rechecks the expected prior sequence/digest, verifies the prepared signature locally, inserts all immutable rows and the signed checkpoint, and commits atomically. A compare-and-set conflict discards the prepared envelope and requires a fresh snapshot/signature. This follows the repository's existing remote-signing rule: no network KMS call while holding a write transaction.
+
+### 15.3 Scope and non-goals
+
+The SQLite adapter is a single-writer reference implementation, not a distributed consensus service or a substitute for upstream KMS, identity/policy, or evidence systems. Production deployment must define one authoritative writer, replication consistency, external checkpoint anchoring, backup/restore verification, and retention/legal-hold behavior. A missing signer, unavailable anchor, incomplete sequence, fork, rollback, or source cursor gap makes the requested snapshot unverifiable and must fail closed. The existing per-record recovery chain remains independently verified; do not merge its sequence with the trust-history sequence.
+
+Before coding migrations, add contract tests for atomic multi-domain append, immutable rows, monotonic commit sequence, expected-head conflict, signature prepared outside the transaction, local signature verification, same-checkpoint cross-domain reads, late-recorded effective-time events, and restore/rollback detection through an external checkpoint fixture. The external fixture validates protocol wiring only; production acceptance requires the actual independently controlled checkpoint authority.
