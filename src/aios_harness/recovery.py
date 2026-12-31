@@ -976,6 +976,7 @@ class SQLitePreparedCallRecoveryStore:
         signer: RemotePreparedCallSigner | None = None,
         signing_key_id: str | None = None,
         local_verifier_resolver: LocalPreparedCallVerifierResolver | None = None,
+        reconciliation_verifier: ReconciliationAttestationVerifier | None = None,
     ) -> None:
         if not isinstance(database, str) or not database.strip():
             raise ValueError("database must be a non-empty path")
@@ -1024,6 +1025,9 @@ class SQLitePreparedCallRecoveryStore:
         self._remote_signer = signer
         self._signing_key_id = signing_key_id
         self._local_verifier_resolver = local_verifier_resolver
+        if reconciliation_verifier is not None and not callable(getattr(reconciliation_verifier, "verify", None)):
+            raise RecoveryProtectionError("reconciliation_verifier must implement verify")
+        self._reconciliation_verifier = reconciliation_verifier
         self._local_verifier_cache: dict[str, PreparedCallRecordVerifier] | None = None
         self._lock = RLock()
         if database != ":memory:":
@@ -2882,6 +2886,117 @@ class SQLitePreparedCallRecoveryStore:
                     self._db.execute("ROLLBACK")
                 raise
 
+    def reconcile_unknown(
+        self, record_id: str, *, expected_version: int,
+        attestation: ReconciliationAttestation,
+    ) -> PreparedCallRecoveryRecord:
+        """Reconcile UNKNOWN only with a host-verified, request-bound attestation.
+
+        Remote-signed stores fail closed until a remote reconciliation bundle is
+        implemented. The local path commits record and authenticated event atomically.
+        """
+        _required(record_id, "record_id")
+        if isinstance(expected_version, bool) or not isinstance(expected_version, int) or expected_version < 1:
+            raise ValueError("expected_version must be a positive integer")
+        if not isinstance(attestation, ReconciliationAttestation):
+            raise RecoveryTransitionError("a ReconciliationAttestation is required")
+        verifier = self._reconciliation_verifier
+        if verifier is None:
+            raise RecoveryProtectionError("reconciliation verifier is not configured")
+        if self._remote_signer is not None:
+            raise RecoveryProtectionError("remote-signed reconciliation is unavailable until its signed event bundle is implemented")
+        now_dt = datetime.now(timezone.utc)
+        now = now_dt.isoformat()
+        try:
+            event_id = self._reserve_event_id()
+        except sqlite3.Error as exc:
+            raise RecoveryStoreError("transactional recovery reconciliation failed") from exc
+        with self._lock:
+            try:
+                self._db.execute("BEGIN IMMEDIATE")
+                row = self._db.execute("SELECT * FROM prepared_call_recovery WHERE record_id = ?", (record_id,)).fetchone()
+                if row is None:
+                    raise RecoveryRecordNotFound(record_id)
+                self._verify_legacy_anchor(record_id)
+                self._verify_event_chain_head(record_id)
+                self._verify_event_id_head(record_id)
+                current = self._load_row(row)
+                if current.version != expected_version:
+                    raise RecoveryVersionConflict(f"recovery version conflict: expected {expected_version}, current {current.version}")
+                if current.state is not PreparedCallState.UNKNOWN:
+                    raise RecoveryTransitionError("only UNKNOWN records may be reconciled")
+                binding = {
+                    "record_id": current.record_id, "expected_record_version": current.version,
+                    "run_id": current.run_id, "task_id": current.task_id,
+                    "plan_id": current.plan_id, "plan_version": current.plan_version,
+                    "step_id": current.step_id, "tenant_scope": current.scope,
+                    "actor_ref": current.actor_ref, "tool_name": current.tool_name,
+                    "tool_version": current.tool_version, "action": current.action,
+                    "resource_ref": current.resource_ref, "argument_digest": current.argument_digest,
+                    "tool_spec_digest": current.tool_spec_digest, "approval_ref": current.approval_ref,
+                }
+                if any(getattr(attestation, key) != value for key, value in binding.items()):
+                    raise RecoveryProtectionError("reconciliation attestation does not match the persisted request")
+                if datetime.fromisoformat(attestation.issued_at) > now_dt or datetime.fromisoformat(attestation.expires_at) <= now_dt:
+                    raise RecoveryProtectionError("reconciliation attestation is not currently valid")
+                try:
+                    verified = verifier.verify(attestation, current, now=now_dt)
+                except Exception as exc:
+                    raise RecoveryProtectionError("reconciliation attestation verifier failed") from exc
+                if verified is not True:
+                    raise RecoveryProtectionError("reconciliation attestation was not verified")
+                duplicate = self._db.execute(
+                    "SELECT 1 FROM prepared_call_recovery_events WHERE record_id = ? "
+                    "AND event_type = 'record.reconciled' AND json_extract(payload_json, '$.attestation_id') = ? LIMIT 1",
+                    (record_id, attestation.attestation_id),
+                ).fetchone()
+                if duplicate is not None:
+                    raise RecoveryTransitionError("reconciliation attestation has already been consumed")
+                updated = replace(current, state=PreparedCallState.RECONCILED,
+                    version=current.version + 1, updated_at=now, reason_code=attestation.finding_code)
+                raw = _canonical(updated).decode("utf-8")
+                authenticator = self._protector.protect(raw.encode("utf-8"))
+                if not isinstance(authenticator, bytes) or not authenticator:
+                    raise RecoveryProtectionError("record protector must return non-empty bytes")
+                payload = {
+                    "attestation_id": attestation.attestation_id,
+                    "attestation_digest": hashlib.sha256(attestation.canonical_payload()).hexdigest(),
+                    "from_state": current.state.value, "to_state": PreparedCallState.RECONCILED.value,
+                    "disposition": attestation.disposition.value, "finding_code": attestation.finding_code,
+                    "reconciler_principal_ref": attestation.reconciler_principal_ref,
+                    "authorization_grant_ref": attestation.authorization_grant_ref,
+                    "evidence_refs": list(attestation.evidence_refs),
+                    "evidence_manifest_digest": attestation.evidence_manifest_digest,
+                    "issuer_key_id": attestation.issuer_key_id,
+                }
+                self._db.execute(
+                    "UPDATE prepared_call_recovery SET record_version=?, state=?, payload_json=?, authenticator=?, updated_at=?, key_id=? WHERE record_id=? AND record_version=?",
+                    (updated.version, updated.state.value, raw, authenticator, now, self._protector.key_id, record_id, expected_version),
+                )
+                if self._db.execute("SELECT changes()").fetchone()[0] != 1:
+                    raise RecoveryVersionConflict("recovery record changed concurrently")
+                self._append_authenticated_event(event_id=event_id, record_id=record_id,
+                    record_version=updated.version, event_type="record.reconciled", payload=payload, created_at=now)
+                self._db.execute("COMMIT")
+                return updated
+            except (RecoveryRecordNotFound, RecoveryVersionConflict, RecoveryTransitionError,
+                    RecoveryIntegrityError, RecoveryProtectionError):
+                if self._db.in_transaction:
+                    self._db.execute("ROLLBACK")
+                raise
+            except sqlite3.IntegrityError as exc:
+                if self._db.in_transaction:
+                    self._db.execute("ROLLBACK")
+                raise RecoveryVersionConflict("recovery reconciliation lost its compare-and-swap") from exc
+            except sqlite3.Error as exc:
+                if self._db.in_transaction:
+                    self._db.execute("ROLLBACK")
+                raise RecoveryStoreError("transactional recovery reconciliation failed") from exc
+            except Exception:
+                if self._db.in_transaction:
+                    self._db.execute("ROLLBACK")
+                raise
+
     def transition(
         self, record_id: str, *, expected_version: int, new_state: PreparedCallState,
         reason_code: str, approval_ref: str | None = None,
@@ -2897,6 +3012,10 @@ class SQLitePreparedCallRecoveryStore:
             _required(approval_ref, "approval_ref")
         if adapter_idempotency_ref is not None:
             _required(adapter_idempotency_ref, "adapter_idempotency_ref")
+        if new_state is PreparedCallState.RECONCILED:
+            raise RecoveryTransitionError(
+                "RECONCILED requires reconcile_unknown() with a verified attestation"
+            )
         now = datetime.now(timezone.utc).isoformat()
         try:
             event_id = self._reserve_event_id()
