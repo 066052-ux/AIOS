@@ -329,3 +329,89 @@ The checkpoint signer must sign a canonical commit/checkpoint envelope outside a
 The SQLite adapter is a single-writer reference implementation, not a distributed consensus service or a substitute for upstream KMS, identity/policy, or evidence systems. Production deployment must define one authoritative writer, replication consistency, external checkpoint anchoring, backup/restore verification, and retention/legal-hold behavior. A missing signer, unavailable anchor, incomplete sequence, fork, rollback, or source cursor gap makes the requested snapshot unverifiable and must fail closed. The existing per-record recovery chain remains independently verified; do not merge its sequence with the trust-history sequence.
 
 Before coding migrations, add contract tests for atomic multi-domain append, immutable rows, monotonic commit sequence, expected-head conflict, signature prepared outside the transaction, local signature verification, same-checkpoint cross-domain reads, late-recorded effective-time events, and restore/rollback detection through an external checkpoint fixture. The external fixture validates protocol wiring only; production acceptance requires the actual independently controlled checkpoint authority.
+
+
+## 16. TemporalTrustHistoryStore protocol contract (implementation gate)
+
+This section fixes the API semantics before any storage adapter is implemented. The protocol is a persistence boundary, not an authority: callers may append only source-authenticated immutable snapshots/events, and reads must return the exact checkpoint used. The in-memory resolvers in `recovery.py` remain compatibility/test primitives; they are not silently promoted to this protocol.
+
+### 16.1 Time and snapshot semantics
+
+Every read has two independent dimensions:
+
+- `valid_at`: the business/security instant being evaluated (for example, the attestation `issued_at`).
+- `known_at`: the recorded-history cutoff, represented by an authenticated checkpoint reference/sequence, not by an untrusted wall-clock timestamp alone.
+
+A status event has `effective_at` and `recorded_sequence`. It affects a query only when `effective_at <= valid_at` and its containing commit is included in the selected `known_at` checkpoint. Thus a revocation entered late with an effective time before issuance is absent from an earlier checkpoint but visible in a later checkpoint. The verifier must preserve which checkpoint it used; it must not silently rewrite a past verification result when queried under a different checkpoint.
+
+All timestamps must be timezone-aware and normalized to UTC for canonical serialization. Sequence allocation is transactionally ordered. Wall-clock `recorded_at` is audit metadata, not the ordering primitive.
+
+### 16.2 Public protocol shape
+
+The first interface should be deliberately small:
+
+```python
+class TemporalTrustHistoryStore(Protocol):
+    def current_checkpoint(self) -> TrustHistoryCheckpointRef: ...
+
+    def append_batch(
+        self,
+        batch: TrustHistoryAppendBatch,
+        *,
+        expected_checkpoint: TrustHistoryCheckpointRef,
+        prepared_checkpoint_signature: bytes,
+    ) -> TrustHistoryCheckpointRef: ...
+
+    def read_snapshot(
+        self,
+        *,
+        valid_at: datetime,
+        checkpoint: TrustHistoryCheckpointRef,
+    ) -> TemporalTrustSnapshot: ...
+
+    def verify_snapshot(self, snapshot: TemporalTrustSnapshot) -> bool: ...
+```
+
+`TrustHistoryCheckpointRef` is immutable and contains `sequence`, `checkpoint_id`, `checkpoint_digest`, `signer_key_ref`, and `signature`. `TrustHistoryAppendBatch` is immutable and contains a non-empty tuple of source-authenticated append items plus their source provenance/cursor references. Append items are typed variants for issuer-key version, issuer-key status event, authorization-grant version, authorization-grant status event, and evidence-manifest version. `TemporalTrustSnapshot` is immutable and contains the exact checkpoint reference, normalized `valid_at`, the resolved immutable version/status records for all three domains, and source provenance. It must not expose mutable mappings or mutable nested collections.
+
+`known_at` is intentionally represented by the checkpoint parameter, not a second independent clock argument. A caller that needs a historical known-at view must supply the exact previously retained checkpoint reference. A store must never substitute its latest checkpoint when a requested checkpoint is unavailable.
+
+### 16.3 Append transaction contract
+
+`append_batch` is compare-and-set against the complete expected checkpoint tuple (sequence, ID, digest). The signature is prepared by the host checkpoint signer before entering the store's write transaction. Inside the transaction the adapter must:
+
+1. re-read and compare the current checkpoint with `expected_checkpoint`;
+2. validate the prepared signature locally against the configured pinned signer version;
+3. validate source provenance, immutable identities, version uniqueness, and event references;
+4. allocate exactly the next global commit sequence;
+5. persist every item in the batch and the checkpoint row atomically;
+6. return the committed checkpoint reference only after commit.
+
+A changed head, duplicate immutable identity, invalid signature, missing source cursor, or any partial write aborts the whole batch. The adapter must not call a remote signer, KMS, identity provider, or evidence store while holding the write transaction. A caller must discard a prepared signature after a CAS conflict and prepare a new batch against a fresh checkpoint.
+
+### 16.4 Snapshot resolution contract
+
+`read_snapshot(valid_at, checkpoint)` must verify the checkpoint signature and predecessor link, prove that the complete commit sequence through the requested checkpoint is present, and resolve issuer key, authorization grant, and evidence manifest from the same checkpoint. For each domain, apply only records whose commit sequence is at or below the checkpoint and whose valid/effective interval contains `valid_at`. Return exactly one matching active version for each required identity; zero matches, overlap, contradictory status, broken provenance, unknown source cursor, or incomplete history raises a typed protection/integrity error. No partial snapshot is returned.
+
+The evidence snapshot returns immutable manifest metadata only. The host evidence adapter must still retrieve immutable bytes by immutable object version and verify each content digest and provenance. Similarly, key metadata never contains private key material, and grant metadata does not replace resource-level policy evaluation.
+
+### 16.5 Checkpoint and deployment boundary
+
+A checkpoint digest commits to the previous checkpoint digest and the canonical ordered digests of every item in the batch. Its signature must be verifiable independently of the database. The host must periodically publish or retain the signed checkpoint in an independently controlled anchor. Without that external anchor, local hash links detect accidental/certain row tampering but cannot prove that an administrator did not replace the entire database with an older internally consistent copy.
+
+The first SQLite adapter, if later approved, is a single-authoritative-writer reference implementation. It must reject multi-writer deployment assumptions and expose the externally anchored watermark during restore/replica promotion. This protocol does not claim consensus, distributed ordering, upstream identity truth, KMS key custody, or evidence object immutability.
+
+### 16.6 Required protocol tests before adapter coding
+
+- exact checkpoint CAS succeeds; stale sequence, same sequence with another digest, or another checkpoint ID conflicts;
+- batch signature is verified locally and no remote signer is invoked inside the transaction;
+- all five append-item variants commit atomically or none do;
+- duplicate immutable version/event IDs and invalid source cursors fail closed;
+- same checkpoint produces one coherent key/grant/evidence snapshot;
+- late-recorded revocation differs correctly between earlier and later checkpoints while preserving its effective time;
+- a requested historical checkpoint is never replaced by the latest checkpoint;
+- missing sequence, forked predecessor, invalid signature, unavailable external anchor, rollback, and incomplete restore fail closed;
+- evidence manifest metadata cannot be substituted for immutable object-byte verification;
+- snapshot and all nested collections are immutable.
+
+No database migration or production adapter is authorized by this protocol definition alone. Implementation remains gated on selecting the authoritative checkpoint signer/anchor and defining the host source-provenance contracts.
