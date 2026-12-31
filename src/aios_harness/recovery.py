@@ -5,6 +5,8 @@ arguments, credentials, adapter instances, or executable Python objects.
 """
 from __future__ import annotations
 
+import base64
+
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from enum import Enum
@@ -958,6 +960,22 @@ def _apply_recovery_schema_v5(
             "recovery record key identity is missing during schema v5 migration"
         )
     connection.execute("PRAGMA user_version = 5")
+
+
+def _reconciliation_event_payload(
+    attestation: ReconciliationAttestation, *, from_state: PreparedCallState,
+) -> dict[str, Any]:
+    """Persist the complete signed claim and its signature in the authenticated event."""
+    canonical = attestation.canonical_payload()
+    claims = json.loads(canonical.decode("utf-8"))
+    return {
+        **claims,
+        "attestation_digest": hashlib.sha256(canonical).hexdigest(),
+        "signature_b64": base64.b64encode(attestation.signature).decode("ascii"),
+        "signature_digest": hashlib.sha256(attestation.signature).hexdigest(),
+        "from_state": from_state.value,
+        "to_state": PreparedCallState.RECONCILED.value,
+    }
 
 
 class SQLitePreparedCallRecoveryStore:
@@ -2950,18 +2968,7 @@ class SQLitePreparedCallRecoveryStore:
                 raise RecoveryProtectionError("reconciliation attestation verifier failed") from exc
             if verified is not True:
                 raise RecoveryProtectionError("reconciliation attestation was not verified")
-            payload = {
-                "attestation_id": attestation.attestation_id,
-                "attestation_digest": hashlib.sha256(attestation.canonical_payload()).hexdigest(),
-                "attestation_signature_digest": hashlib.sha256(attestation.signature).hexdigest(),
-                "from_state": current.state.value, "to_state": PreparedCallState.RECONCILED.value,
-                "disposition": attestation.disposition.value, "finding_code": attestation.finding_code,
-                "reconciler_principal_ref": attestation.reconciler_principal_ref,
-                "authorization_grant_ref": attestation.authorization_grant_ref,
-                "evidence_refs": list(attestation.evidence_refs),
-                "evidence_manifest_digest": attestation.evidence_manifest_digest,
-                "issuer_key_id": attestation.issuer_key_id,
-            }
+            payload = _reconciliation_event_payload(attestation, from_state=current.state)
             event_id = self._reserve_event_id()
             return self._transition_with_prepared_authentication(
                 record_id, expected_version=expected_version,
@@ -3024,18 +3031,7 @@ class SQLitePreparedCallRecoveryStore:
                 authenticator = self._protector.protect(raw.encode("utf-8"))
                 if not isinstance(authenticator, bytes) or not authenticator:
                     raise RecoveryProtectionError("record protector must return non-empty bytes")
-                payload = {
-                    "attestation_id": attestation.attestation_id,
-                    "attestation_digest": hashlib.sha256(attestation.canonical_payload()).hexdigest(),
-                    "attestation_signature_digest": hashlib.sha256(attestation.signature).hexdigest(),
-                    "from_state": current.state.value, "to_state": PreparedCallState.RECONCILED.value,
-                    "disposition": attestation.disposition.value, "finding_code": attestation.finding_code,
-                    "reconciler_principal_ref": attestation.reconciler_principal_ref,
-                    "authorization_grant_ref": attestation.authorization_grant_ref,
-                    "evidence_refs": list(attestation.evidence_refs),
-                    "evidence_manifest_digest": attestation.evidence_manifest_digest,
-                    "issuer_key_id": attestation.issuer_key_id,
-                }
+                payload = _reconciliation_event_payload(attestation, from_state=current.state)
                 self._db.execute(
                     "UPDATE prepared_call_recovery SET record_version=?, state=?, payload_json=?, authenticator=?, updated_at=?, key_id=? WHERE record_id=? AND record_version=?",
                     (updated.version, updated.state.value, raw, authenticator, now, self._protector.key_id, record_id, expected_version),
