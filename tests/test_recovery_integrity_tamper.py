@@ -3624,3 +3624,85 @@ def test_full_prepared_migration_sequence_v1_to_v7_preserves_legacy_unverified_h
         assert not connection.in_transaction
     finally:
         connection.close()
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        PreparedCallState.APPROVED,
+        PreparedCallState.EXECUTION_CLAIMED,
+        PreparedCallState.SUCCEEDED,
+        PreparedCallState.FAILED,
+        PreparedCallState.UNKNOWN,
+        PreparedCallState.RECONCILED,
+        PreparedCallState.REJECTED,
+        PreparedCallState.EXPIRED,
+        PreparedCallState.REVOKED,
+    ],
+)
+def test_recovery_prepared_state_rejects_skipped_or_terminal_transitions_without_writes(tmp_path, target):
+    store = _store(tmp_path / f"prepared-invalid-{target.value}.db")
+    record = _record()
+    try:
+        store.create(record)
+        before_events = store.list_events(record.record_id)
+        with pytest.raises(Exception) as error:
+            store.transition(
+                record.record_id,
+                expected_version=1,
+                new_state=target,
+                reason_code="invalid-transition-test",
+            )
+        from aios_harness.recovery import RecoveryTransitionError
+        assert isinstance(error.value, RecoveryTransitionError)
+        current = store.get(record.record_id)
+        assert current.state is PreparedCallState.PREPARED
+        assert current.version == 1
+        assert store.list_events(record.record_id) == before_events
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        PreparedCallState.PREPARED,
+        PreparedCallState.AWAITING_APPROVAL,
+        PreparedCallState.APPROVED,
+        PreparedCallState.EXECUTION_CLAIMED,
+        PreparedCallState.SUCCEEDED,
+        PreparedCallState.FAILED,
+        PreparedCallState.UNKNOWN,
+        PreparedCallState.RECONCILED,
+        PreparedCallState.REJECTED,
+        PreparedCallState.EXPIRED,
+        PreparedCallState.REVOKED,
+    ],
+)
+def test_recovery_aborted_terminal_state_rejects_all_outgoing_transitions_without_writes(tmp_path, target):
+    store = _store(tmp_path / f"aborted-terminal-{target.value}.db")
+    record = _record()
+    try:
+        store.create(record)
+        terminal = store.transition(
+            record.record_id,
+            expected_version=1,
+            new_state=PreparedCallState.ABORTED,
+            reason_code="terminal-transition-test",
+        )
+        before_events = store.list_events(record.record_id)
+        with pytest.raises(Exception) as error:
+            store.transition(
+                record.record_id,
+                expected_version=terminal.version,
+                new_state=target,
+                reason_code="invalid-terminal-transition-test",
+            )
+        from aios_harness.recovery import RecoveryTransitionError
+        assert isinstance(error.value, RecoveryTransitionError)
+        current = store.get(record.record_id)
+        assert current.state is PreparedCallState.ABORTED
+        assert current.version == terminal.version
+        assert store.list_events(record.record_id) == before_events
+    finally:
+        store.close()
