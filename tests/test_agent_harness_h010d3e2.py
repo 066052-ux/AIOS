@@ -506,6 +506,78 @@ def test_unknown_recovery_state_repairs_stale_running_checkpoint_idempotently(tm
     assert adapter.calls == []
 
 
+def test_concurrent_claimed_reconciliation_converges_to_unknown(tmp_path):
+    case = make_case(tmp_path)
+    _, approval, adapter, _, recovery, checkpoints, request, pending, record, _ = case
+    approval.approve(pending.approval_ref, approver_ref="approver:1")
+    recovery.transition(
+        pending.recovery_record_id, expected_version=2,
+        new_state=PreparedCallState.APPROVED, reason_code="approved",
+    )
+    recovery.transition(
+        pending.recovery_record_id, expected_version=3,
+        new_state=PreparedCallState.EXECUTION_CLAIMED, reason_code="claimed",
+    )
+    _move_checkpoint_to_running(case)
+
+    class BarrierRecoveryStore:
+        def __init__(self, delegate):
+            self.delegate = delegate
+            self.barrier = Barrier(2)
+            self.get_count = 0
+
+        def get(self, record_id):
+            record_value = self.delegate.get(record_id)
+            self.get_count += 1
+            if self.get_count <= 2:
+                self.barrier.wait(timeout=10)
+            return record_value
+
+        def transition(self, *args, **kwargs):
+            return self.delegate.transition(*args, **kwargs)
+
+    class BarrierCheckpointStore:
+        def __init__(self, delegate):
+            self.delegate = delegate
+            self.barrier = Barrier(2)
+            self.load_count = 0
+
+        def load(self, run_id):
+            checkpoint = self.delegate.load(run_id)
+            self.load_count += 1
+            if self.load_count <= 2:
+                self.barrier.wait(timeout=10)
+            return checkpoint
+
+        def save(self, checkpoint, *, expected_version):
+            return self.delegate.save(checkpoint, expected_version=expected_version)
+
+    concurrent_recovery = BarrierRecoveryStore(recovery)
+    concurrent_checkpoints = BarrierCheckpointStore(checkpoints)
+    reconciler = RestartRecoveryReconciler(
+        recovery_store=concurrent_recovery, approval_service=approval,
+        checkpoint_store=concurrent_checkpoints,
+    )
+
+    def run_reconcile():
+        return reconciler.reconcile(
+            pending.recovery_record_id, request.tool_request,
+            tool_spec_digest=record.tool_spec_digest,
+            policy_version="policy:e2:v1",
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda _: run_reconcile(), range(2)))
+
+    assert all(result.classification is RestartRecoveryClass.UNKNOWN_RECONCILE for result in results)
+    assert all(result.recovery_state is PreparedCallState.UNKNOWN for result in results)
+    assert recovery.get(pending.recovery_record_id).state is PreparedCallState.UNKNOWN
+    persisted = checkpoints.load(request.run_id)
+    assert persisted.run.state is RunState.FAILED
+    assert persisted.steps[0].state is StepState.UNKNOWN
+    assert adapter.calls == []
+
+
 def test_concurrent_unknown_reconciliation_repairs_checkpoint_once(tmp_path):
     case = make_case(tmp_path)
     _, approval, adapter, _, recovery, checkpoints, request, pending, record, _ = case
