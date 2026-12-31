@@ -140,6 +140,7 @@ __all__ = [
     "RecoveryCoordinatorError", "RecoveryExecutionResult",
     "RecoveryExecutionUncertain", "RestoredPreparedCall",
     "SQLitePreparedCallRestoreAuthorizer",
+    "ReconciliationAttestation", "ReconciliationAttestationVerifier", "ReconciliationDisposition",
     "HMACSHA256RecordProtector", "PreparedCallRecordProtector",
     "ReconciliationAttestation", "ReconciliationAttestationVerifier", "ReconciliationDisposition",
     "PreparedCallRecoveryRecord", "PreparedCallState", "RecoveryIntegrityError",
@@ -155,6 +156,9 @@ from .tool_runtime import (
 )
 
 from .recovery import (
+    ReconciliationAttestation,
+    ReconciliationAttestationVerifier,
+    ReconciliationDisposition,
     HMACSHA256RecordProtector,
     PreparedCallRecordProtector,
     PreparedCallRecoveryRecord,
