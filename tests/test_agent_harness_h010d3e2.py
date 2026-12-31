@@ -3289,8 +3289,18 @@ def test_terminal_recovery_checkpoint_shape_conflicts_fail_closed_without_overwr
     )
     before = checkpoints.load(request.run_id)
 
-    result = reconcile(case)
+    if step_layout in {"missing", "duplicate"}:
+        # Invalid checkpoint identity is rejected before terminal-state repair.
+        # This is fail-closed: preserve the malformed durable checkpoint and
+        # never invoke the adapter.
+        with pytest.raises(RestartBindingError, match="H002 checkpoint identity"):
+            reconcile(case)
+        after = checkpoints.load(request.run_id)
+        assert after == before
+        assert adapter.calls == []
+        return
 
+    result = reconcile(case)
     after = checkpoints.load(request.run_id)
     assert result.classification is RestartRecoveryClass.CONFLICT
     assert result.reason_code == "terminal_recovery_checkpoint_state_mismatch"
