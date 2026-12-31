@@ -223,3 +223,58 @@ def test_recovery_record_preserves_original_permission_decision_fields():
     assert item.decision_effect == "require_approval"
     assert item.decision_reason_code == "approval_required"
     assert len(item.decision_request_digest) == 64
+
+@pytest.mark.parametrize(
+    ("source_state", "target_state"),
+    [
+        (PreparedCallState.PREPARED, PreparedCallState.ABORTED),
+        (PreparedCallState.AWAITING_APPROVAL, PreparedCallState.REJECTED),
+        (PreparedCallState.AWAITING_APPROVAL, PreparedCallState.EXPIRED),
+        (PreparedCallState.AWAITING_APPROVAL, PreparedCallState.REVOKED),
+        (PreparedCallState.AWAITING_APPROVAL, PreparedCallState.ABORTED),
+        (PreparedCallState.APPROVED, PreparedCallState.EXPIRED),
+        (PreparedCallState.APPROVED, PreparedCallState.ABORTED),
+    ],
+)
+def test_remaining_allowed_recovery_transitions_preserve_binding_and_append_event(
+    tmp_path, source_state, target_state,
+):
+    with store(tmp_path) as db:
+        original = record()
+        db.create(original)
+        current = original
+        if source_state in {
+            PreparedCallState.AWAITING_APPROVAL,
+            PreparedCallState.APPROVED,
+        }:
+            current = db.transition(
+                original.record_id,
+                expected_version=current.version,
+                new_state=PreparedCallState.AWAITING_APPROVAL,
+                reason_code="approval_requested",
+                approval_ref="approval:allowed-edge",
+            )
+        if source_state is PreparedCallState.APPROVED:
+            current = db.transition(
+                original.record_id,
+                expected_version=current.version,
+                new_state=PreparedCallState.APPROVED,
+                reason_code="approved",
+            )
+
+        assert current.state is source_state
+        before_events = db.list_events(original.record_id)
+        updated = db.transition(
+            original.record_id,
+            expected_version=current.version,
+            new_state=target_state,
+            reason_code="allowed-transition-test",
+        )
+
+        assert updated.state is target_state
+        assert updated.version == current.version + 1
+        assert updated.approval_ref == current.approval_ref
+        events = db.list_events(original.record_id)
+        assert len(events) == len(before_events) + 1
+        assert events[-1]["record_version"] == updated.version
+
