@@ -275,7 +275,6 @@ def test_reconcile_unknown_rejects_unverified_and_expired_attestations(tmp_path)
 def test_historical_reconciliation_verification_uses_authenticated_event_and_fails_closed(tmp_path):
     from aios_harness.recovery import (
         HMACSHA256RecordProtector,
-        HistoricalReconciliationAttestationVerifier,
         PreparedCallState,
         RecoveryProtectionError,
         SQLitePreparedCallRecoveryStore,
@@ -336,6 +335,31 @@ def test_historical_reconciliation_verification_uses_authenticated_event_and_fai
         assert event["record_version"] == reconciled.version
         assert event["payload"]["expected_record_version"] == unknown.version
         assert verified_at.tzinfo is not None
+        assert verified_at.utcoffset().total_seconds() == 0
+
+        rejected_false = HistoricalVerifier(False)
+        with pytest.raises(RecoveryProtectionError, match="not verified"):
+            store.verify_historical_reconciliation(
+                item.record_id, attestation_id=attestation.attestation_id,
+                verifier=rejected_false,
+            )
+
+        class RaisingHistoricalVerifier:
+            def verify_historical(self, received, current, event, *, verified_at):
+                raise RuntimeError("temporal registry unavailable")
+
+        with pytest.raises(RecoveryProtectionError, match="verifier failed"):
+            store.verify_historical_reconciliation(
+                item.record_id, attestation_id=attestation.attestation_id,
+                verifier=RaisingHistoricalVerifier(),
+            )
+
+        with pytest.raises(ValueError, match="timezone-aware"):
+            store.verify_historical_reconciliation(
+                item.record_id, attestation_id=attestation.attestation_id,
+                verifier=HistoricalVerifier(True),
+                verified_at=datetime(2026, 1, 1),
+            )
 
         accepted = HistoricalVerifier(True)
         assert store.verify_historical_reconciliation(
