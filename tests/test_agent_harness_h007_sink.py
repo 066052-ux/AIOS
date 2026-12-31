@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from aios_harness.audit_outbox import AuditEnvelope
+from aios_harness.audit_outbox import AuditDispatcher, AuditEnvelope, SQLiteAuditOutbox
 from aios_harness.audit_sink import (
     AuditHttpResponse,
     AuditSinkDeliveryError,
@@ -146,3 +146,28 @@ def test_http_sink_rejects_invalid_response_shape():
     with pytest.raises(AuditSinkDeliveryError) as error:
         sink.deliver(envelope())
     assert str(error.value) == "sink_response_invalid"
+
+
+def test_dispatcher_persists_adapter_error_code_without_exception_details(tmp_path):
+    outbox = SQLiteAuditOutbox(str(tmp_path / "audit-sink.db"))
+    outbox.enqueue(envelope())
+    now = datetime(2026, 12, 30, 0, 0, 1, tzinfo=timezone.utc)
+    sink = HttpAuditSink(
+        "https://audit.example.test/events",
+        FakeTransport(AuditHttpResponse(429)),
+    )
+    result = AuditDispatcher(
+        outbox,
+        sink,
+        worker_id="sink-dispatcher",
+        base_retry_seconds=1,
+        max_retry_seconds=1,
+        clock=lambda: now,
+    ).dispatch_once()
+    assert result.outcome == "pending"
+    with outbox._db() as db:
+        stored = db.execute(
+            "SELECT last_error_code FROM aios_audit_outbox WHERE event_id = ?",
+            ("audit:http:1",),
+        ).fetchone()[0]
+    assert stored == "sink_http_retryable"
