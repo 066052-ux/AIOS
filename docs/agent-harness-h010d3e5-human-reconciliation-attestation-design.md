@@ -1,0 +1,163 @@
+# H010-D3-E5: Human Reconciliation Attestation and Evidence-Bound State Transition
+
+## Status
+
+Design proposal for the missing human/business reconciliation boundary. This document is not an implementation claim. Until the API, verifier integration, persistence, migration, and tests described here exist, `UNKNOWN -> RECONCILED` remains an unsafe direct store operation and must not be exposed to untrusted callers.
+
+## 1. Problem statement
+
+The current recovery store allows:
+
+```python
+store.transition(
+    record_id,
+    expected_version=unknown.version,
+    new_state=PreparedCallState.RECONCILED,
+    reason_code="external_state_verified",
+)
+```
+
+The transition is protected by record authentication, event authentication, a per-record event chain, event-ID integrity, and SQLite transaction/CAS controls. Those mechanisms establish that the stored assertion was not silently modified under the configured key boundary. They do not establish:
+- which authenticated person or service made the business determination;
+- whether that principal was authorized to reconcile this task, tenant, tool, resource, and risk class;
+- which external evidence was reviewed;
+- whether the evidence was bound to this exact recovery record and request;
+- what outcome was determined (effect occurred, no effect, or partial effect).
+
+H004 execution approval is not reconciliation authorization. An H004 `CONSUMED` status proves the approval lifecycle reached consumption; it does not prove the external business outcome.
+
+## 2. Security invariants
+
+1. Generic `transition()` must reject `new_state=RECONCILED` unconditionally.
+2. Only a dedicated `reconcile_unknown()` operation may perform `UNKNOWN -> RECONCILED`.
+3. The operation requires a host-injected trusted attestation verifier. No permissive/default verifier and no test-only production fallback.
+4. Attestation is signed by an authenticated identity/authority outside the recovery store. A caller-supplied actor string is not authentication.
+5. Authorization is scoped to the recovery record's tenant/scope, actor, task/run, tool/version, action, resource, risk class, and expected record version.
+6. Evidence references are immutable, resolvable, and digest-bound. A free-text reason or URL alone is not evidence.
+7. Evidence must establish a determinate external outcome. Inconclusive or contradictory evidence leaves the record `UNKNOWN`.
+8. The recovery-state update and the complete attestation audit event commit atomically with the existing record-version CAS and event-chain update.
+9. Reconciliation never invokes the adapter and never changes the meaning of H004 approval consumption.
+10. A reconciled record remains a distinct terminal recovery classification. It must not be projected as H002 SUCCEEDED/FAILED unless a separate, evidence-backed business outcome mapping is explicitly implemented.
+
+## 3. Typed attestation contract
+
+Introduce an immutable `ReconciliationAttestation` with at least:
+
+| Field | Purpose |
+|---|---|
+| `attestation_id` | Globally unique, immutable attestation identifier |
+| `record_id` | Exact D3 recovery record |
+| `expected_record_version` | CAS version reviewed by the reconciler |
+| `run_id`, `task_id`, `plan_id`, `plan_version`, `step_id` | Exact execution binding |
+| `tenant_scope` | Tenant/security boundary |
+| `actor_ref` | Original execution actor |
+| `tool_name`, `tool_version`, `action`, `resource_ref` | Exact external operation |
+| `argument_digest`, `tool_spec_digest`, `approval_ref` | Bind the attestation to the approved operation |
+| `reconciler_principal_ref` | Authenticated human/service principal |
+| `authorization_grant_ref` | External grant/policy decision authorizing this reconciliation |
+| `evidence_refs` | Bounded, non-empty immutable evidence identifiers |
+| `evidence_manifest_digest` | SHA-256 of a canonical ordered evidence manifest |
+| `disposition` | `effect_confirmed`, `no_effect_confirmed`, or `partial_effect_confirmed` |
+| `finding_code` | Bounded controlled vocabulary; not free-form-only justification |
+| `issued_at`, `expires_at` | Time-bounded signed assertion |
+| `issuer_key_id`, `signature` | Verifiable signature metadata |
+
+The canonical signed payload must include every binding field above except the signature itself. Validate strict types, timestamp ordering, bounded string lengths, maximum evidence count, digest format, and canonical serialization. Do not place raw customer data, credentials, payment details, or unrestricted evidence content in the recovery database.
+
+The evidence manifest should identify each evidence item by stable reference, source system, source record/version, observed timestamp, content digest, and evidence role. The verifier must reject duplicate IDs, mutable/unversioned references, unsupported source types, expired evidence, and a manifest digest mismatch.
+
+## 4. Trusted verifier boundary
+
+Define a narrow host interface, conceptually:
+
+```python
+class ReconciliationAttestationVerifier(Protocol):
+    def verify(
+        self,
+        attestation: ReconciliationAttestation,
+        record: PreparedCallRecoveryRecord,
+        *,
+        now: datetime,
+    ) -> VerifiedReconciliationAttestation: ...
+```
+
+The returned verified object must be created only after all checks succeed:
+- signature and issuer key identity;
+- principal authentication and active status;
+- authorization grant, policy version, scope, and allowed reconciliation disposition;
+- exact record/request/approval binding;
+- evidence reference resolution, integrity, source authority, freshness, and manifest digest;
+- attestation expiry and replay prevention.
+
+The verifier implementation belongs to the host's identity, authorization, and evidence-source integrations. The repository may define protocols and deterministic test doubles, but must not claim that a local stub authenticates real people or independently proves third-party business facts.
+
+## 5. Store API and atomic audit event
+
+Add a dedicated store method:
+
+```python
+reconcile_unknown(
+    record_id,
+    *,
+    expected_version,
+    attestation,
+) -> PreparedCallRecoveryRecord
+```
+
+The store must:
+1. load and authenticate the current record and full audit chain;
+2. verify current state is UNKNOWN and version matches;
+3. call the configured trusted verifier against the loaded record;
+4. reject an attestation ID already used for this record or globally;
+5. persist the RECONCILED record and append a `record.reconciled` event containing the canonical attestation claims, evidence references/manifest digest, issuer/key identity, and signature (or an immutable signature reference plus digest);
+6. authenticate the record, event, chain head, and event-ID head;
+7. commit all local writes in one SQLite transaction with CAS protection.
+
+For the remote-signing path, the complete attestation event envelope must be included in the prepared authentication bundle and revalidated after the snapshot/CAS recheck. Do not implement a local-only shortcut that bypasses remote signing or event-chain integrity.
+
+Prefer storing the attestation in the append-only authenticated event rather than expanding the recovery-record payload schema, unless a concrete query/index requirement justifies a schema migration. If any indexed attestation fields are added, increment the record schema and provide authenticated migration/rollback tests.
+
+## 6. Replay, concurrency, and failure behavior
+
+- Reused `attestation_id`: reject; no state/event mutation.
+- Wrong `expected_record_version`: version conflict; no state/event mutation.
+- Record not UNKNOWN: transition error; no state/event mutation.
+- Invalid signature, unauthorized principal, scope mismatch, evidence missing/changed/stale, unsupported disposition, or expired assertion: reject; preserve UNKNOWN.
+- Evidence source unavailable: fail closed; preserve UNKNOWN and surface a retryable verification error without changing the record.
+- Concurrent attestations: one CAS winner only; the losing caller reloads state and returns a conflict, never overwrites the winning attestation.
+- SQLite commit failure: rollback both record and event; no partial RECONCILED state.
+- Remote signer timeout/unknown signing outcome: no adapter call; preserve current authenticated state and require explicit read-back/retry semantics. Never fabricate an event.
+- No reconciliation path may call `ToolGateway.invoke_prepared()`.
+
+## 7. Required acceptance tests
+
+1. Generic `transition(UNKNOWN -> RECONCILED)` is rejected for local and remote-signing store modes.
+2. Valid signed, authorized, evidence-bound attestation succeeds and produces a complete `record.reconciled` event.
+3. Wrong signature, unknown issuer key, revoked principal, insufficient grant, wrong tenant/scope, wrong record/version, wrong approval, and wrong resource all fail closed.
+4. Missing, mutable, duplicated, stale, contradictory, or digest-mismatched evidence fails closed.
+5. `inconclusive` is not an accepted disposition and leaves state UNKNOWN.
+6. Replayed attestation ID is rejected across connections/processes.
+7. Two concurrent valid attestations produce one winner and one conflict; one event only.
+8. Fault injection at each write/signature boundary proves record and event are atomic.
+9. Tampering with attestation event payload, signature, evidence manifest, event order, or chain head is detected.
+10. Reconciliation does not mutate H004 status, invoke adapters, replay calls, or automatically mark H002 success/failure.
+11. The same acceptance matrix runs for local HMAC and remote prepared-authentication paths.
+12. Migration tests preserve all historical records/events and their verifiability if schema/index changes are introduced.
+
+## 8. Rollout and compatibility
+
+- Land the protocol, design, and tests before enabling any production caller.
+- Existing direct `UNKNOWN -> RECONCILED` test fixtures must migrate to explicit verified attestations; they must not be grandfathered as valid business reconciliations.
+- Existing persisted RECONCILED records without attestation events are legacy/unattested. They must be surfaced as `RECONCILED_UNATTESTED` or conflict during audit; do not silently synthesize missing evidence.
+- Keep PR #172 Draft. Do not enable production reconciliation until a real host verifier and evidence connector are configured and operationally tested.
+
+## 9. Current implementation status
+
+As of the design review:
+- generic store transition accepts `UNKNOWN -> RECONCILED` with only a reason code;
+- the recovery record has no attestation identity/evidence fields;
+- the transition event records state, reason code, and approval reference;
+- the runtime has no dedicated authorized business-reconciliation operation;
+- M021 evidence comparison detects changes/opposing claims but does not fetch sources, verify retractions, establish source authority, estimate independence, or establish truth.
+
+Therefore the reconciliation attestation capability is **NOT IMPLEMENTED**. This document specifies the minimum acceptance boundary; it does not upgrade the implementation status.
