@@ -483,3 +483,14 @@ The code now exposes four additional immutable contracts:
 The DTOs enforce local shape and temporal invariants only. They cannot establish that a checkpoint signature is valid, that a checkpoint is externally anchored, that a selected checkpoint contains a complete non-forked history, or that an append was atomically committed. Implementations must verify the prepared signature and provenance, compare the complete expected head under a transaction, allocate exactly one next sequence, and atomically persist the batch plus checkpoint. Snapshot verification must validate signature, predecessor linkage, completeness, and cross-domain consistency.
 
 Focused tests cover immutable signature bytes, positive sequence, typed immutable batches, cursor uniqueness, checkpoint binding, and rejection of future-effective events/evidence. No concrete store, signer, external anchor, migration, or multi-writer guarantee is implemented in this increment.
+
+
+## 20. Append-batch source-cursor and immutable-identity binding
+
+A follow-up integrity review tightened `TrustHistoryAppendBatch`:
+
+- Every appended record's exact `source_cursor` must appear in the batch's immutable `source_cursor_refs`; an unrelated cursor cannot be used to make a batch appear source-complete.
+- The cursor list itself must be non-empty, contain non-empty strings, and contain no duplicates.
+- A batch rejects duplicate immutable identities: issuer key version is keyed by issuer/key/version; key status event by event ID; grant version by principal/grant/version; grant status event by event ID; evidence manifest version by manifest/version.
+
+These checks prevent obvious duplicate-within-batch and detached-cursor errors at the DTO boundary. They do not prove source cursor continuity, source authenticity, cross-batch uniqueness, replay protection, or transaction-level atomicity; the store and source adapters must enforce those against the pinned checkpoint and authoritative source state. Focused regression tests cover missing cursor coverage and duplicate item identity.
