@@ -4243,6 +4243,29 @@ class TrustHistoryAppendBatch:
             _trust_required_text(cursor, "source cursor reference")
         if len(set(self.source_cursor_refs)) != len(self.source_cursor_refs):
             raise ValueError("source_cursor_refs must not contain duplicates")
+        cursor_refs = set(self.source_cursor_refs)
+        missing_cursors = {
+            item.source_cursor for item in self.items
+            if item.source_cursor not in cursor_refs
+        }
+        if missing_cursors:
+            raise ValueError("source_cursor_refs must cover every appended item's source_cursor")
+
+        identities: set[tuple[str, str]] = set()
+        for item in self.items:
+            if isinstance(item, IssuerKeyVersionRecord):
+                identity = ("issuer_key_version", f"{item.issuer_ref}:{item.key_id}:{item.version}")
+            elif isinstance(item, IssuerKeyStatusEvent):
+                identity = ("issuer_key_status_event", item.event_id)
+            elif isinstance(item, AuthorizationGrantVersionRecord):
+                identity = ("authorization_grant_version", f"{item.principal_ref}:{item.grant_ref}:{item.version}")
+            elif isinstance(item, AuthorizationGrantStatusEvent):
+                identity = ("authorization_grant_status_event", item.event_id)
+            else:
+                identity = ("evidence_manifest_version", f"{item.manifest_ref}:{item.version}")
+            if identity in identities:
+                raise ValueError("append batch contains duplicate immutable record identity")
+            identities.add(identity)
 
 
 @dataclass(frozen=True)
