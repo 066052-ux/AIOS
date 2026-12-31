@@ -452,6 +452,178 @@ def _aware_iso(value: str, name: str) -> None:
         raise ValueError(f"{name} must be timezone-aware")
 
 
+def _require_aware_datetime(value: datetime, name: str) -> None:
+    if (
+        not isinstance(value, datetime)
+        or value.tzinfo is None
+        or value.utcoffset() is None
+    ):
+        raise ValueError(f"{name} must be a timezone-aware datetime")
+
+
+def _require_sha256(value: str, name: str) -> None:
+    if (
+        not isinstance(value, str) or len(value) != 64
+        or any(char not in "0123456789abcdef" for char in value)
+    ):
+        raise ValueError(f"{name} must be a lowercase SHA-256 hex digest")
+
+
+@dataclass(frozen=True)
+class IssuerKeyVersion:
+    """Immutable issuer-key metadata for historical signature verification.
+
+    Key bytes and cryptographic operations remain in the host KMS/HSM adapter.
+    A revocation or compromise timestamp after issuance does not by itself
+    invalidate a signature made before that timestamp.
+    """
+
+    key_id: str
+    version: int
+    algorithm: str
+    key_material_digest: str
+    valid_from: datetime
+    valid_until: datetime | None = None
+    revoked_at: datetime | None = None
+    compromised_at: datetime | None = None
+
+    def __post_init__(self) -> None:
+        for name in ("key_id", "algorithm"):
+            _required(getattr(self, name), name)
+        if isinstance(self.version, bool) or not isinstance(self.version, int) or self.version < 1:
+            raise ValueError("version must be a positive integer")
+        _require_sha256(self.key_material_digest, "key_material_digest")
+        _require_aware_datetime(self.valid_from, "valid_from")
+        for name in ("valid_until", "revoked_at", "compromised_at"):
+            value = getattr(self, name)
+            if value is not None:
+                _require_aware_datetime(value, name)
+        if self.valid_until is not None and self.valid_until <= self.valid_from:
+            raise ValueError("valid_until must be later than valid_from")
+
+    def valid_at_issuance(self, issued_at: datetime) -> bool:
+        _require_aware_datetime(issued_at, "issued_at")
+        instant = issued_at.astimezone(timezone.utc)
+        start = self.valid_from.astimezone(timezone.utc)
+        end = self.valid_until.astimezone(timezone.utc) if self.valid_until else None
+        compromised = (
+            self.compromised_at.astimezone(timezone.utc)
+            if self.compromised_at else None
+        )
+        return (
+            start <= instant
+            and (end is None or instant < end)
+            and (compromised is None or instant < compromised)
+        )
+
+
+@dataclass(frozen=True)
+class AuthorizationGrantVersion:
+    """Immutable, versioned authorization grant evaluated at assertion time."""
+
+    principal_ref: str
+    grant_ref: str
+    version: int
+    tenant_scope: str
+    policy_version: str
+    allowed_actions: tuple[str, ...]
+    valid_from: datetime
+    valid_until: datetime | None = None
+    revoked_at: datetime | None = None
+
+    def __post_init__(self) -> None:
+        for name in ("principal_ref", "grant_ref", "tenant_scope", "policy_version"):
+            _required(getattr(self, name), name)
+        if isinstance(self.version, bool) or not isinstance(self.version, int) or self.version < 1:
+            raise ValueError("version must be a positive integer")
+        if not isinstance(self.allowed_actions, tuple) or not self.allowed_actions:
+            raise ValueError("allowed_actions must be a non-empty tuple")
+        for action in self.allowed_actions:
+            _required(action, "allowed action")
+        if len(set(self.allowed_actions)) != len(self.allowed_actions):
+            raise ValueError("allowed_actions must not contain duplicates")
+        _require_aware_datetime(self.valid_from, "valid_from")
+        for name in ("valid_until", "revoked_at"):
+            value = getattr(self, name)
+            if value is not None:
+                _require_aware_datetime(value, name)
+        if self.valid_until is not None and self.valid_until <= self.valid_from:
+            raise ValueError("valid_until must be later than valid_from")
+
+    def valid_at_issuance(self, issued_at: datetime) -> bool:
+        _require_aware_datetime(issued_at, "issued_at")
+        instant = issued_at.astimezone(timezone.utc)
+        start = self.valid_from.astimezone(timezone.utc)
+        end = self.valid_until.astimezone(timezone.utc) if self.valid_until else None
+        return start <= instant and (end is None or instant < end)
+
+
+@dataclass(frozen=True)
+class EvidenceManifestVersion:
+    """Immutable evidence manifest descriptor; evidence bytes live in host storage.
+
+    Each entry is (immutable_evidence_ref, content_sha256, observed_at_iso).
+    The manifest digest is SHA-256 over the canonical ordered entry list.
+    """
+
+    manifest_ref: str
+    version: int
+    entries: tuple[tuple[str, str, str], ...]
+    manifest_digest: str
+
+    def __post_init__(self) -> None:
+        _required(self.manifest_ref, "manifest_ref")
+        if isinstance(self.version, bool) or not isinstance(self.version, int) or self.version < 1:
+            raise ValueError("version must be a positive integer")
+        if not isinstance(self.entries, tuple) or not self.entries:
+            raise ValueError("entries must be a non-empty tuple")
+        seen: set[str] = set()
+        canonical_entries = []
+        for entry in self.entries:
+            if not isinstance(entry, tuple) or len(entry) != 3:
+                raise ValueError("each evidence entry must be a 3-item tuple")
+            reference, digest, observed_at = entry
+            _required(reference, "evidence reference")
+            if reference in seen:
+                raise ValueError("evidence references must not contain duplicates")
+            seen.add(reference)
+            _require_sha256(digest, "evidence content digest")
+            _aware_iso(observed_at, "evidence observed_at")
+            parsed = datetime.fromisoformat(observed_at).astimezone(timezone.utc)
+            canonical_entries.append((reference, digest, parsed.isoformat()))
+        _require_sha256(self.manifest_digest, "manifest_digest")
+        payload = json.dumps(
+            canonical_entries, separators=(",", ":"), ensure_ascii=False,
+        ).encode("utf-8")
+        expected = hashlib.sha256(payload).hexdigest()
+        if not hmac.compare_digest(expected, self.manifest_digest):
+            raise ValueError("manifest_digest does not match canonical evidence entries")
+
+    @classmethod
+    def build(
+        cls,
+        manifest_ref: str,
+        version: int,
+        entries: tuple[tuple[str, str, str], ...],
+    ) -> "EvidenceManifestVersion":
+        canonical_entries = []
+        for reference, digest, observed_at in entries:
+            _aware_iso(observed_at, "evidence observed_at")
+            canonical_entries.append((
+                reference, digest,
+                datetime.fromisoformat(observed_at).astimezone(timezone.utc).isoformat(),
+            ))
+        payload = json.dumps(
+            canonical_entries, separators=(",", ":"), ensure_ascii=False,
+        ).encode("utf-8")
+        return cls(
+            manifest_ref=manifest_ref,
+            version=version,
+            entries=entries,
+            manifest_digest=hashlib.sha256(payload).hexdigest(),
+        )
+
+
 @dataclass(frozen=True)
 class PreparedCallRecoveryRecord:
     record_id: str
