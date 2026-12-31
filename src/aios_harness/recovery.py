@@ -4195,3 +4195,116 @@ TemporalTrustAppendItem = (
     | AuthorizationGrantStatusEvent
     | EvidenceManifestVersionRecord
 )
+
+
+
+@dataclass(frozen=True)
+class TrustHistoryCheckpointRef:
+    """Signed identity of one globally ordered trust-history commit."""
+
+    sequence: int
+    checkpoint_id: str
+    checkpoint_digest: str
+    signer_key_ref: str
+    signature: bytes
+
+    def __post_init__(self) -> None:
+        if isinstance(self.sequence, bool) or not isinstance(self.sequence, int) or self.sequence < 1:
+            raise ValueError("sequence must be a positive integer")
+        for name in ("checkpoint_id", "signer_key_ref"):
+            _trust_required_text(getattr(self, name), name)
+        _trust_sha256(self.checkpoint_digest, "checkpoint_digest")
+        if not isinstance(self.signature, bytes) or not self.signature:
+            raise ValueError("signature must be non-empty immutable bytes")
+
+
+@dataclass(frozen=True)
+class TrustHistoryAppendBatch:
+    """Immutable typed append batch; store assigns its commit sequence."""
+
+    batch_id: str
+    items: tuple[TemporalTrustAppendItem, ...]
+    source_cursor_refs: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        _trust_required_text(self.batch_id, "batch_id")
+        if not isinstance(self.items, tuple) or not self.items:
+            raise ValueError("items must be a non-empty immutable tuple")
+        allowed = (
+            IssuerKeyVersionRecord, IssuerKeyStatusEvent,
+            AuthorizationGrantVersionRecord, AuthorizationGrantStatusEvent,
+            EvidenceManifestVersionRecord,
+        )
+        if any(not isinstance(item, allowed) for item in self.items):
+            raise ValueError("items contain an unsupported temporal trust record")
+        if not isinstance(self.source_cursor_refs, tuple) or not self.source_cursor_refs:
+            raise ValueError("source_cursor_refs must be a non-empty immutable tuple")
+        for cursor in self.source_cursor_refs:
+            _trust_required_text(cursor, "source cursor reference")
+        if len(set(self.source_cursor_refs)) != len(self.source_cursor_refs):
+            raise ValueError("source_cursor_refs must not contain duplicates")
+
+
+@dataclass(frozen=True)
+class TemporalTrustSnapshot:
+    """Coherent cross-domain view pinned to valid time and one signed checkpoint."""
+
+    checkpoint: TrustHistoryCheckpointRef
+    valid_at: datetime
+    issuer_key_versions: tuple[IssuerKeyVersionRecord, ...]
+    issuer_key_status_events: tuple[IssuerKeyStatusEvent, ...]
+    authorization_grant_versions: tuple[AuthorizationGrantVersionRecord, ...]
+    authorization_grant_status_events: tuple[AuthorizationGrantStatusEvent, ...]
+    evidence_manifest_versions: tuple[EvidenceManifestVersionRecord, ...]
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.checkpoint, TrustHistoryCheckpointRef):
+            raise ValueError("checkpoint must be a TrustHistoryCheckpointRef")
+        _trust_utc(self.valid_at, "valid_at")
+        typed_fields = (
+            ("issuer_key_versions", self.issuer_key_versions, IssuerKeyVersionRecord),
+            ("issuer_key_status_events", self.issuer_key_status_events, IssuerKeyStatusEvent),
+            ("authorization_grant_versions", self.authorization_grant_versions, AuthorizationGrantVersionRecord),
+            ("authorization_grant_status_events", self.authorization_grant_status_events, AuthorizationGrantStatusEvent),
+            ("evidence_manifest_versions", self.evidence_manifest_versions, EvidenceManifestVersionRecord),
+        )
+        for name, values, expected_type in typed_fields:
+            if not isinstance(values, tuple) or any(not isinstance(item, expected_type) for item in values):
+                raise ValueError(f"{name} must be an immutable tuple of {expected_type.__name__}")
+        valid_at = self.valid_at.astimezone(timezone.utc)
+        for event in self.issuer_key_status_events:
+            if event.effective_at.astimezone(timezone.utc) > valid_at:
+                raise ValueError("snapshot contains an issuer-key status event after valid_at")
+        for event in self.authorization_grant_status_events:
+            if event.effective_at.astimezone(timezone.utc) > valid_at:
+                raise ValueError("snapshot contains an authorization status event after valid_at")
+        for manifest in self.evidence_manifest_versions:
+            if any(entry.observed_at.astimezone(timezone.utc) > valid_at for entry in manifest.entries):
+                raise ValueError("snapshot contains evidence observed after valid_at")
+
+
+class TemporalTrustHistoryStore(Protocol):
+    """Bitemporal append/read boundary; implementations must verify signed checkpoints."""
+
+    def current_checkpoint(self) -> TrustHistoryCheckpointRef:
+        """Return the current externally anchored checkpoint reference."""
+
+    def append_batch(
+        self,
+        batch: TrustHistoryAppendBatch,
+        *,
+        expected_checkpoint: TrustHistoryCheckpointRef,
+        prepared_checkpoint_signature: bytes,
+    ) -> TrustHistoryCheckpointRef:
+        """Atomically CAS the head and append all items plus the next checkpoint."""
+
+    def read_snapshot(
+        self,
+        *,
+        valid_at: datetime,
+        checkpoint: TrustHistoryCheckpointRef,
+    ) -> TemporalTrustSnapshot:
+        """Read one coherent snapshot at valid_at, known only through checkpoint."""
+
+    def verify_snapshot(self, snapshot: TemporalTrustSnapshot) -> bool:
+        """Verify checkpoint authenticity, linkage, completeness, and snapshot digest."""
