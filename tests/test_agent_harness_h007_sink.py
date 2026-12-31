@@ -1,5 +1,5 @@
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -151,7 +151,7 @@ def test_http_sink_rejects_invalid_response_shape():
 def test_dispatcher_persists_adapter_error_code_without_exception_details(tmp_path):
     outbox = SQLiteAuditOutbox(str(tmp_path / "audit-sink.db"))
     outbox.enqueue(envelope())
-    now = datetime(2026, 12, 30, 0, 0, 1, tzinfo=timezone.utc)
+    now = datetime.now(timezone.utc) + timedelta(seconds=1)
     sink = HttpAuditSink(
         "https://audit.example.test/events",
         FakeTransport(AuditHttpResponse(429)),
@@ -182,3 +182,45 @@ def test_http_sink_rejects_invalid_auth_header_name():
     with pytest.raises(AuditSinkDeliveryError) as error:
         sink.deliver(envelope())
     assert str(error.value) == "sink_auth_headers_invalid"
+
+
+def test_http_sink_redelivers_identical_request_after_sender_crash_before_ack(tmp_path):
+    outbox = SQLiteAuditOutbox(str(tmp_path / "audit-crash.db"))
+    outbox.enqueue(envelope("audit:http:crash"))
+    current = [datetime.now(timezone.utc) + timedelta(seconds=1)]
+    transport = FakeTransport(AuditHttpResponse(202))
+    sink = HttpAuditSink("https://audit.example.test/events", transport)
+
+    original_acknowledge = outbox.acknowledge
+    crashed = [False]
+
+    def crash_before_ack(delivery, *, now):
+        if not crashed[0]:
+            crashed[0] = True
+            raise SystemExit("simulated sender crash before local acknowledgement")
+        return original_acknowledge(delivery, now=now)
+
+    outbox.acknowledge = crash_before_ack
+    first = AuditDispatcher(
+        outbox, sink, worker_id="http-sender-first",
+        lease_seconds=5, clock=lambda: current[0],
+    )
+    with pytest.raises(SystemExit):
+        first.dispatch_once()
+
+    assert outbox.status().delivering == 1
+    assert len(transport.requests) == 1
+
+    current[0] += timedelta(seconds=6)
+    restarted = AuditDispatcher(
+        outbox, sink, worker_id="http-sender-restarted",
+        lease_seconds=5, clock=lambda: current[0],
+    )
+    result = restarted.dispatch_once()
+
+    assert result.outcome == "delivered"
+    assert len(transport.requests) == 2
+    assert transport.requests[0].headers["Idempotency-Key"] == "audit:http:crash"
+    assert transport.requests[1].headers["Idempotency-Key"] == "audit:http:crash"
+    assert transport.requests[0].body == transport.requests[1].body
+    assert outbox.status().delivered == 1
