@@ -789,3 +789,126 @@ def test_temporal_resolvers_reject_mutable_catalog_inputs():
     ):
         with pytest.raises(RecoveryProtectionError, match="immutable tuple"):
             resolver([])
+
+
+def test_resolved_temporal_trust_adapter_binds_all_three_host_verification_callbacks():
+    from aios_harness.recovery import (
+        AuthorizationGrantVersion, EvidenceManifestVersion, IssuerKeyVersion,
+        TemporalAuthorizationResolver, TemporalEvidenceResolver,
+        TemporalIssuerKeyResolver, ResolvedTemporalReconciliationTrustAdapter,
+    )
+
+    attestation = _attestation()
+    issued_at = datetime.fromisoformat(attestation.issued_at).astimezone(timezone.utc)
+    observed_at = issued_at
+    key = IssuerKeyVersion(
+        key_id=attestation.issuer_key_id, version=2, algorithm="ed25519",
+        key_material_digest="a" * 64,
+        valid_from=issued_at - timedelta(days=1),
+    )
+    grant = AuthorizationGrantVersion(
+        principal_ref=attestation.reconciler_principal_ref,
+        grant_ref=attestation.authorization_grant_ref, version=3,
+        tenant_scope=attestation.tenant_scope, policy_version="policy:3",
+        allowed_actions=(attestation.action,),
+        valid_from=issued_at - timedelta(days=1),
+    )
+    manifest = EvidenceManifestVersion.build(
+        "manifest:attestation:1", 1,
+        ((attestation.evidence_refs[0], "d" * 64, observed_at.isoformat()),),
+    )
+    calls = []
+    adapter = ResolvedTemporalReconciliationTrustAdapter(
+        issuer_keys=TemporalIssuerKeyResolver((key,)),
+        authorization=TemporalAuthorizationResolver((grant,)),
+        evidence=TemporalEvidenceResolver((manifest,)),
+        verify_signature=lambda received, version: (
+            calls.append(("signature", received, version)) or True
+        ),
+        verify_authorization_policy=lambda received, version: (
+            calls.append(("authorization", received, version)) or True
+        ),
+        verify_evidence_content=lambda received, version, verified_at: (
+            calls.append(("evidence", received, version, verified_at)) or True
+        ),
+    )
+    verified_at = issued_at + timedelta(minutes=1)
+    assert adapter.verify_issuer_key_and_signature(
+        attestation, issued_at=issued_at, verified_at=verified_at,
+    ) is True
+    assert adapter.verify_principal_and_grant(
+        attestation, issued_at=issued_at, verified_at=verified_at,
+    ) is True
+    assert adapter.verify_evidence_manifest(
+        attestation, observed_at=observed_at, verified_at=verified_at,
+    ) is True
+    assert [call[0] for call in calls] == [
+        "signature", "authorization", "evidence",
+    ]
+
+
+def test_resolved_temporal_trust_adapter_fails_closed_for_non_literal_true_callbacks():
+    from aios_harness.recovery import (
+        AuthorizationGrantVersion, EvidenceManifestVersion, IssuerKeyVersion,
+        TemporalAuthorizationResolver, TemporalEvidenceResolver,
+        TemporalIssuerKeyResolver, ResolvedTemporalReconciliationTrustAdapter,
+    )
+
+    attestation = _attestation()
+    issued_at = datetime.fromisoformat(attestation.issued_at).astimezone(timezone.utc)
+    key = IssuerKeyVersion(
+        key_id=attestation.issuer_key_id, version=1, algorithm="ed25519",
+        key_material_digest="a" * 64, valid_from=issued_at - timedelta(days=1),
+    )
+    grant = AuthorizationGrantVersion(
+        principal_ref=attestation.reconciler_principal_ref,
+        grant_ref=attestation.authorization_grant_ref, version=1,
+        tenant_scope=attestation.tenant_scope, policy_version="p1",
+        allowed_actions=(attestation.action,),
+        valid_from=issued_at - timedelta(days=1),
+    )
+    manifest = EvidenceManifestVersion.build(
+        "manifest:nonliteral", 1,
+        ((attestation.evidence_refs[0], "e" * 64, issued_at.isoformat()),),
+    )
+    for result in (False, 1, "true", None):
+        adapter = ResolvedTemporalReconciliationTrustAdapter(
+            issuer_keys=TemporalIssuerKeyResolver((key,)),
+            authorization=TemporalAuthorizationResolver((grant,)),
+            evidence=TemporalEvidenceResolver((manifest,)),
+            verify_signature=lambda *_args, value=result: value,
+            verify_authorization_policy=lambda *_args, value=result: value,
+            verify_evidence_content=lambda *_args, value=result: value,
+        )
+        assert adapter.verify_issuer_key_and_signature(
+            attestation, issued_at=issued_at, verified_at=issued_at,
+        ) is False
+        assert adapter.verify_principal_and_grant(
+            attestation, issued_at=issued_at, verified_at=issued_at,
+        ) is False
+        assert adapter.verify_evidence_manifest(
+            attestation, observed_at=issued_at, verified_at=issued_at,
+        ) is False
+
+
+def test_resolved_temporal_trust_adapter_rejects_missing_historical_versions():
+    from aios_harness.recovery import (
+        TemporalAuthorizationResolver, TemporalEvidenceResolver,
+        TemporalIssuerKeyResolver, ResolvedTemporalReconciliationTrustAdapter,
+        RecoveryProtectionError,
+    )
+
+    attestation = _attestation()
+    issued_at = datetime.fromisoformat(attestation.issued_at).astimezone(timezone.utc)
+    adapter = ResolvedTemporalReconciliationTrustAdapter(
+        issuer_keys=TemporalIssuerKeyResolver(()),
+        authorization=TemporalAuthorizationResolver(()),
+        evidence=TemporalEvidenceResolver(()),
+        verify_signature=lambda *_args: True,
+        verify_authorization_policy=lambda *_args: True,
+        verify_evidence_content=lambda *_args: True,
+    )
+    with pytest.raises(RecoveryProtectionError, match="issuer key version"):
+        adapter.verify_issuer_key_and_signature(
+            attestation, issued_at=issued_at, verified_at=issued_at,
+        )
