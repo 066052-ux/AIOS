@@ -3278,7 +3278,7 @@ class SQLitePreparedCallRecoveryStore:
         _required(attestation_id, "attestation_id")
         if verifier is None or not callable(getattr(verifier, "verify_historical", None)):
             raise RecoveryProtectionError("historical reconciliation verifier is not configured")
-        checked_at = verified_at or datetime.now(timezone.utc)
+        checked_at = datetime.now(timezone.utc) if verified_at is None else verified_at
         if (
             not isinstance(checked_at, datetime)
             or checked_at.tzinfo is None
