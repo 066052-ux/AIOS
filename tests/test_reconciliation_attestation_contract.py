@@ -1236,3 +1236,27 @@ def test_temporal_trust_history_store_is_a_protocol_contract():
     assert {
         "current_checkpoint", "append_batch", "read_snapshot", "verify_snapshot",
     }.issubset(TemporalTrustHistoryStore.__dict__)
+
+
+def test_trust_history_append_batch_requires_each_items_exact_source_cursor():
+    from aios_harness.recovery import TrustHistoryAppendBatch
+
+    record = _trust_record_fixtures()[0]
+    with pytest.raises(ValueError, match="cover every"):
+        TrustHistoryAppendBatch(
+            batch_id="trust-batch:missing-cursor",
+            items=(record,),
+            source_cursor_refs=("different-source:cursor:1",),
+        )
+
+
+def test_trust_history_append_batch_rejects_duplicate_record_identity():
+    from aios_harness.recovery import TrustHistoryAppendBatch
+
+    record = _trust_record_fixtures()[0]
+    with pytest.raises(ValueError, match="duplicate immutable record identity"):
+        TrustHistoryAppendBatch(
+            batch_id="trust-batch:duplicate-record",
+            items=(record, record),
+            source_cursor_refs=("kms-seq:42",),
+        )
