@@ -144,18 +144,28 @@ class RestartRecoveryReconciler:
                 )
             except RecoveryVersionConflict:
                 latest = self.recovery_store.get(record.record_id)
-                if latest.state is not PreparedCallState.UNKNOWN:
+                if latest.state not in {
+                    PreparedCallState.UNKNOWN,
+                    PreparedCallState.SUCCEEDED,
+                    PreparedCallState.FAILED,
+                    PreparedCallState.RECONCILED,
+                }:
                     raise
                 updated = latest
-            repaired = self._repair_unknown_checkpoint(checkpoint, updated)
-            fresh = self.checkpoint_store.load(record.run_id)
-            return self._result(
-                updated, None if approval is None else approval.status, fresh,
-                RestartRecoveryClass.UNKNOWN_RECONCILE,
-                "explicit_reconciliation_required" if repaired is None
-                else "interrupted_claim_marked_unknown_no_replay",
-                False if repaired is None else repaired,
-            )
+            if updated.state is PreparedCallState.UNKNOWN:
+                repaired = self._repair_unknown_checkpoint(checkpoint, updated)
+                fresh = self.checkpoint_store.load(record.run_id)
+                return self._result(
+                    updated, None if approval is None else approval.status, fresh,
+                    RestartRecoveryClass.UNKNOWN_RECONCILE,
+                    "explicit_reconciliation_required" if repaired is None
+                    else "interrupted_claim_marked_unknown_no_replay",
+                    False if repaired is None else repaired,
+                )
+            # A concurrent executor may have committed an authenticated terminal
+            # outcome after this reconciler read EXECUTION_CLAIMED. Continue
+            # through the normal terminal-state checks and checkpoint repair.
+            record = updated
 
         if record.state is PreparedCallState.UNKNOWN:
             repaired = self._repair_unknown_checkpoint(checkpoint, record)
@@ -367,7 +377,7 @@ class RestartRecoveryReconciler:
 
     def _repair_unknown_checkpoint(
         self, checkpoint: ExecutionCheckpoint, record: PreparedCallRecoveryRecord,
-    ) -> bool:
+    ) -> bool | None:
         steps = [step for step in checkpoint.steps if step.step_id == record.step_id]
         if checkpoint.run.state is RunState.FAILED and len(steps) == 1 and steps[0].state is StepState.UNKNOWN:
             return False
