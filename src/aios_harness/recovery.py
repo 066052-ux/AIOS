@@ -2945,12 +2945,14 @@ class SQLitePreparedCallRecoveryStore:
                     raise RecoveryProtectionError("reconciliation attestation verifier failed") from exc
                 if verified is not True:
                     raise RecoveryProtectionError("reconciliation attestation was not verified")
-                duplicate = self._db.execute(
-                    "SELECT 1 FROM prepared_call_recovery_events WHERE record_id = ? "
-                    "AND event_type = 'record.reconciled' AND json_extract(payload_json, '$.attestation_id') = ? LIMIT 1",
-                    (record_id, attestation.attestation_id),
-                ).fetchone()
-                if duplicate is not None:
+                prior_reconciliations = self._db.execute(
+                    "SELECT payload_json FROM prepared_call_recovery_events "
+                    "WHERE event_type = 'record.reconciled'"
+                ).fetchall()
+                if any(
+                    json.loads(item["payload_json"]).get("attestation_id") == attestation.attestation_id
+                    for item in prior_reconciliations
+                ):
                     raise RecoveryTransitionError("reconciliation attestation has already been consumed")
                 updated = replace(current, state=PreparedCallState.RECONCILED,
                     version=current.version + 1, updated_at=now, reason_code=attestation.finding_code)
