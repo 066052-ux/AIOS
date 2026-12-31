@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
 import json
@@ -10,6 +10,8 @@ import pytest
 
 from aios_harness.recovery import (
     HMACSHA256RecordProtector,
+    ReconciliationAttestation,
+    ReconciliationDisposition,
     PreparedCallRecoveryRecord,
     PreparedCallState,
     RecoveryProtectionError,
@@ -107,6 +109,51 @@ class _Resolver:
         if key_id != KEY_ID:
             raise KeyError(key_id)
         return self.verifier
+
+
+
+class _TestReconciliationVerifier:
+    def verify(self, attestation, record, *, now):
+        return attestation.signature == b"test-reconciliation-signature"
+
+
+def _to_unknown(store, record_id):
+    waiting = store.transition(
+        record_id, expected_version=1, new_state=PreparedCallState.AWAITING_APPROVAL,
+        reason_code="approval_requested", approval_ref="approval:remote",
+    )
+    approved = store.transition(
+        record_id, expected_version=waiting.version,
+        new_state=PreparedCallState.APPROVED, reason_code="approved",
+    )
+    claimed = store.transition(
+        record_id, expected_version=approved.version,
+        new_state=PreparedCallState.EXECUTION_CLAIMED, reason_code="claimed",
+    )
+    return store.transition(
+        record_id, expected_version=claimed.version,
+        new_state=PreparedCallState.UNKNOWN, reason_code="uncertain",
+    )
+
+
+def _remote_attestation(record, *, attestation_id):
+    issued = datetime.now(timezone.utc)
+    return ReconciliationAttestation(
+        attestation_id=attestation_id, record_id=record.record_id,
+        expected_record_version=record.version, run_id=record.run_id,
+        task_id=record.task_id, plan_id=record.plan_id, plan_version=record.plan_version,
+        step_id=record.step_id, tenant_scope=record.scope, actor_ref=record.actor_ref,
+        tool_name=record.tool_name, tool_version=record.tool_version, action=record.action,
+        resource_ref=record.resource_ref, argument_digest=record.argument_digest,
+        tool_spec_digest=record.tool_spec_digest, approval_ref=record.approval_ref,
+        reconciler_principal_ref="principal:remote-reviewer",
+        authorization_grant_ref="grant:remote-reconcile", evidence_refs=("evidence:remote:1",),
+        evidence_manifest_digest="e" * 64,
+        disposition=ReconciliationDisposition.EFFECT_CONFIRMED,
+        finding_code="external_effect_confirmed", issued_at=issued.isoformat(),
+        expires_at=(issued + timedelta(minutes=5)).isoformat(),
+        issuer_key_id="test:reconciliation-issuer", signature=b"test-reconciliation-signature",
+    )
 
 
 def _open_store(tmp_path, name="remote-create.db", *, signer=None, verifier=None):
@@ -641,3 +688,44 @@ def test_remote_signing_refuses_to_run_populated_schema_migrations(tmp_path):
         ).fetchone() is None
     finally:
         connection.close()
+
+
+
+def test_remote_reconciliation_signs_dedicated_event_and_rejects_cross_record_replay(tmp_path):
+    signer = _Signer()
+    verifier = _Verifier()
+    db = _open_store(
+        tmp_path, name="remote-reconcile.db", signer=signer, verifier=verifier,
+    )
+    db._reconciliation_verifier = _TestReconciliationVerifier()
+    try:
+        first = _record("prepared:remote-reconcile-1")
+        second = _record("prepared:remote-reconcile-2")
+        db.create(first)
+        db.create(second)
+        first_unknown = _to_unknown(db, first.record_id)
+        second_unknown = _to_unknown(db, second.record_id)
+        attestation_id = "attestation:globally-unique:1"
+        first_attestation = _remote_attestation(first_unknown, attestation_id=attestation_id)
+        signer.calls.clear()
+        signer.transaction_states.clear()
+        reconciled = db.reconcile_unknown(
+            first.record_id, expected_version=first_unknown.version,
+            attestation=first_attestation,
+        )
+        assert reconciled.state is PreparedCallState.RECONCILED
+        assert len(signer.calls) == 4
+        assert signer.transaction_states == [False] * 4
+        first_events = db.list_events(first.record_id)
+        assert first_events[-1]["event_type"] == "record.reconciled"
+        assert first_events[-1]["payload"]["attestation_id"] == attestation_id
+        replay = _remote_attestation(second_unknown, attestation_id=attestation_id)
+        with pytest.raises(Exception, match="already been consumed"):
+            db.reconcile_unknown(
+                second.record_id, expected_version=second_unknown.version,
+                attestation=replay,
+            )
+        assert db.get(second.record_id).state is PreparedCallState.UNKNOWN
+        assert db.list_events(second.record_id)[-1]["event_type"] != "record.reconciled"
+    finally:
+        db.close()
