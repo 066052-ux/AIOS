@@ -6,6 +6,9 @@ from .audit_outbox import (
 from .audit_health import AuditHealthAlert, AuditHealthThresholds, evaluate_audit_outbox_health
 from .audit_retention import AuditRetentionDecision, AuditRetentionPolicy, evaluate_audit_retention
 from .audit_sink import AuditHttpRequest, AuditHttpResponse, AuditSinkDeliveryError, HttpAuditSink
+from .audit_retention_store import (
+    AuditPurgePreview, AuditPurgeReport, AuditRetentionStoreError, SQLiteAuditRetentionStore,
+)
 from .model_gateway import (
     FinishReason,
     MessageRole,
@@ -124,6 +127,7 @@ __all__ = [
     "AuditHealthAlert", "AuditHealthThresholds", "evaluate_audit_outbox_health",
     "AuditRetentionDecision", "AuditRetentionPolicy", "evaluate_audit_retention",
     "AuditHttpRequest", "AuditHttpResponse", "AuditSinkDeliveryError", "HttpAuditSink",
+    "AuditPurgePreview", "AuditPurgeReport", "AuditRetentionStoreError", "SQLiteAuditRetentionStore",
     "AuditDelivery", "AuditDispatcher", "AuditDispatchResult", "AuditEnvelope",
     "AuditEventConflict", "AuditLeaseLost", "AuditOutboxError", "AuditOutboxStatus",
     "AuditSink", "AuditSupervisorReport", "AuditWorker", "AuditWorkerReport", "AuditWorkerSupervisor", "SQLiteAuditOutbox",
