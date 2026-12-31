@@ -226,6 +226,14 @@ def test_reconcile_unknown_requires_host_verifier_and_commits_attested_event_ato
         restored = ReconciliationAttestation.from_event_payload(event_payload)
         assert restored == attestation
         assert restored.canonical_payload() == attestation.canonical_payload()
+        tampered_payload = dict(event_payload)
+        tampered_payload["signature_digest"] = "0" * 64
+        with pytest.raises(ValueError, match="integrity check failed"):
+            ReconciliationAttestation.from_event_payload(tampered_payload)
+        tampered_payload = dict(event_payload)
+        tampered_payload["attestation_digest"] = "0" * 64
+        with pytest.raises(ValueError, match="integrity check failed"):
+            ReconciliationAttestation.from_event_payload(tampered_payload)
         assert db.get(item.record_id) == reconciled
 
 
