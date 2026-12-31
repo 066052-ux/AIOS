@@ -360,6 +360,12 @@ def test_historical_reconciliation_verification_uses_authenticated_event_and_fai
                 verifier=HistoricalVerifier(True),
                 verified_at=datetime(2026, 1, 1),
             )
+        with pytest.raises(ValueError, match="timezone-aware"):
+            store.verify_historical_reconciliation(
+                item.record_id, attestation_id=attestation.attestation_id,
+                verifier=HistoricalVerifier(True),
+                verified_at=0,
+            )
 
         accepted = HistoricalVerifier(True)
         assert store.verify_historical_reconciliation(
