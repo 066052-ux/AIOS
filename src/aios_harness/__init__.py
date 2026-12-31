@@ -5,6 +5,7 @@ from .audit_outbox import (
 )
 from .audit_health import AuditHealthAlert, AuditHealthThresholds, evaluate_audit_outbox_health
 from .audit_retention import AuditRetentionDecision, AuditRetentionPolicy, evaluate_audit_retention
+from .audit_sink import AuditHttpRequest, AuditHttpResponse, AuditSinkDeliveryError, HttpAuditSink
 from .model_gateway import (
     FinishReason,
     MessageRole,
@@ -122,6 +123,7 @@ __all__ = [
     "ApprovalStatus", "InMemoryApprovalStore", "SQLiteApprovalStore",
     "AuditHealthAlert", "AuditHealthThresholds", "evaluate_audit_outbox_health",
     "AuditRetentionDecision", "AuditRetentionPolicy", "evaluate_audit_retention",
+    "AuditHttpRequest", "AuditHttpResponse", "AuditSinkDeliveryError", "HttpAuditSink",
     "AuditDelivery", "AuditDispatcher", "AuditDispatchResult", "AuditEnvelope",
     "AuditEventConflict", "AuditLeaseLost", "AuditOutboxError", "AuditOutboxStatus",
     "AuditSink", "AuditSupervisorReport", "AuditWorker", "AuditWorkerReport", "AuditWorkerSupervisor", "SQLiteAuditOutbox",
