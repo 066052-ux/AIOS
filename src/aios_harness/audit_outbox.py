@@ -240,11 +240,13 @@ class AuditDispatcher:
             return AuditDispatchResult("idle", None, None)
         try:
             self.sink.deliver(delivery.envelope)
-        except Exception:
+        except Exception as exc:
             delay = min(self.max_retry_seconds, self.base_retry_seconds * (2 ** min(delivery.attempt_count - 1, 30)))
+            candidate_code = getattr(exc, "error_code", None)
+            error_code = candidate_code if isinstance(candidate_code, str) and _CODE.fullmatch(candidate_code) else "sink_delivery_failed"
             try:
                 status = self.outbox.fail(
-                    delivery, error_code="sink_delivery_failed",
+                    delivery, error_code=error_code,
                     retry_at=self.clock() + timedelta(seconds=delay),
                     max_attempts=self.max_attempts, now=self.clock(),
                 )
