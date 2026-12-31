@@ -129,6 +129,26 @@ def _claim_recovery_record_in_process(db_path, record_id, expected_version, barr
         store.close()
 
 
+def _mark_claimed_unknown_in_process(db_path, record_id, expected_version, start_event, result_queue):
+    store = SQLitePreparedCallRecoveryStore(
+        db_path, protector=HMACSHA256RecordProtector(b"e" * 32),
+    )
+    try:
+        if not start_event.wait(timeout=15):
+            raise TimeoutError("cross-process UNKNOWN recovery race start timed out")
+        try:
+            updated = store.transition(
+                record_id, expected_version=expected_version,
+                new_state=PreparedCallState.UNKNOWN,
+                reason_code="cross_process_restart_reconciliation",
+            )
+            result_queue.put(("success", updated.state.value, updated.version))
+        except RecoveryVersionConflict:
+            result_queue.put(("conflict", record_id))
+    finally:
+        store.close()
+
+
 def _revoke_approval_in_process(db_path, approval_ref, barrier, result_queue):
     service = ApprovalService(
         ActorAuthorizer(), store=SQLiteApprovalStore(db_path),
@@ -572,6 +592,54 @@ def test_concurrent_claimed_reconciliation_converges_to_unknown(tmp_path):
     assert all(result.classification is RestartRecoveryClass.UNKNOWN_RECONCILE for result in results)
     assert all(result.recovery_state is PreparedCallState.UNKNOWN for result in results)
     assert recovery.get(pending.recovery_record_id).state is PreparedCallState.UNKNOWN
+    persisted = checkpoints.load(request.run_id)
+    assert persisted.run.state is RunState.FAILED
+    assert persisted.steps[0].state is StepState.UNKNOWN
+    assert adapter.calls == []
+
+
+def test_claimed_to_unknown_recovery_cas_races_across_processes(tmp_path):
+    case = make_case(tmp_path)
+    _, approval, adapter, _, recovery, checkpoints, request, pending, record, reconciler = case
+    approval.approve(pending.approval_ref, approver_ref="approver:1")
+    recovery.transition(
+        pending.recovery_record_id, expected_version=2,
+        new_state=PreparedCallState.APPROVED, reason_code="approved",
+    )
+    recovery.transition(
+        pending.recovery_record_id, expected_version=3,
+        new_state=PreparedCallState.EXECUTION_CLAIMED, reason_code="claimed",
+    )
+    _move_checkpoint_to_running(case)
+
+    context = multiprocessing.get_context("spawn")
+    start_event = context.Event()
+    result_queue = context.Queue()
+    db_path = str(tmp_path / "recovery.db")
+    processes = [
+        context.Process(
+            target=_mark_claimed_unknown_in_process,
+            args=(db_path, pending.recovery_record_id, 4, start_event, result_queue),
+        )
+        for _ in range(2)
+    ]
+    for process in processes:
+        process.start()
+    start_event.set()
+    results = [result_queue.get(timeout=20) for _ in processes]
+    for process in processes:
+        process.join(timeout=20)
+        assert process.exitcode == 0
+    assert sorted(result[0] for result in results) == ["conflict", "success"]
+    assert recovery.get(pending.recovery_record_id).state is PreparedCallState.UNKNOWN
+
+    reconciled = reconciler.reconcile(
+        pending.recovery_record_id, request.tool_request,
+        tool_spec_digest=record.tool_spec_digest,
+        policy_version="policy:e2:v1",
+    )
+    assert reconciled.classification is RestartRecoveryClass.UNKNOWN_RECONCILE
+    assert reconciled.checkpoint_repaired is True
     persisted = checkpoints.load(request.run_id)
     assert persisted.run.state is RunState.FAILED
     assert persisted.steps[0].state is StepState.UNKNOWN
