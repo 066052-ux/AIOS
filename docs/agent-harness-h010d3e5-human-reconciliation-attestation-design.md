@@ -469,3 +469,17 @@ Every record has domain-separated canonical JSON bytes and a SHA-256 `record_dig
 The record DTOs deliberately do not include `recorded_sequence` or caller-supplied `recorded_at`. The future store allocates the global commit sequence atomically and generates audit-time metadata at commit. Source cursors are opaque source-version references at this contract layer; source-specific monotonicity and gap detection remain responsibilities of the authority adapter.
 
 Focused tests cover all five record kinds, domain separation, digest reproducibility, UTC normalization, frozen objects, invalid version/status shapes, and ordered-manifest tampering. These are append-item data contracts only: no trust-history database schema, checkpoint signer, append transaction, bitemporal resolver, or SQLite adapter has been implemented. The earlier production authority/anchor gate remains in force.
+
+
+## 19. Checkpoint, append-batch, snapshot, and store protocol value contracts
+
+The code now exposes four additional immutable contracts:
+
+- `TrustHistoryCheckpointRef`: positive global sequence, immutable checkpoint ID, SHA-256 checkpoint digest, signer key reference, and non-empty immutable signature bytes. This is a signed reference, not a signer implementation or proof of external anchoring.
+- `TrustHistoryAppendBatch`: non-empty tuple of the five typed append-item variants plus unique opaque source cursor references. Callers cannot provide the global recorded sequence; the store allocates it during commit.
+- `TemporalTrustSnapshot`: one checkpoint reference, timezone-aware `valid_at`, and typed immutable tuples for all five history collections. Status events effective after `valid_at` and evidence observed after `valid_at` are rejected.
+- `TemporalTrustHistoryStore`: protocol methods `current_checkpoint`, `append_batch`, `read_snapshot`, and `verify_snapshot`. Append requires an expected checkpoint and externally prepared signature bytes; read is pinned to an exact checkpoint, which represents the `known_at` dimension.
+
+The DTOs enforce local shape and temporal invariants only. They cannot establish that a checkpoint signature is valid, that a checkpoint is externally anchored, that a selected checkpoint contains a complete non-forked history, or that an append was atomically committed. Implementations must verify the prepared signature and provenance, compare the complete expected head under a transaction, allocate exactly one next sequence, and atomically persist the batch plus checkpoint. Snapshot verification must validate signature, predecessor linkage, completeness, and cross-domain consistency.
+
+Focused tests cover immutable signature bytes, positive sequence, typed immutable batches, cursor uniqueness, checkpoint binding, and rejection of future-effective events/evidence. No concrete store, signer, external anchor, migration, or multi-writer guarantee is implemented in this increment.
