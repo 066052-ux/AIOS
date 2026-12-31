@@ -2414,3 +2414,41 @@ def test_e4_restore_contract_failure_does_not_leak_registered_h003_handle(tmp_pa
         pending.recovery_record_id
     ).state is PreparedCallState.APPROVED
 
+
+
+
+def test_e4_h004_approval_commit_then_d3_sync_failure_is_reconciled_without_execution(tmp_path):
+    case = make_case(tmp_path)
+    runtime, approval, adapter, _, recovery, checkpoints, request, pending, _, reconciler = case
+    coordinator = runtime.recovery_coordinator
+
+    def fail_after_h004_commit(_record_id):
+        raise RuntimeError("injected D3 approval synchronization failure")
+
+    coordinator.synchronize_approval = fail_after_h004_commit
+
+    with pytest.raises(RuntimeError, match="injected D3 approval synchronization failure"):
+        runtime.approve(
+            request.run_id, pending.approval_ref, approver_ref="approver:1",
+        )
+
+    # H004 is the approval authority and its commit succeeded. D3 and H002
+    # remain at the approval-wait boundary; no tool adapter may be reached.
+    assert approval.get(pending.approval_ref).status is ApprovalStatus.APPROVED
+    assert recovery.get(pending.recovery_record_id).state is PreparedCallState.AWAITING_APPROVAL
+    checkpoint = checkpoints.load(request.run_id)
+    assert checkpoint.run.state is RunState.AWAITING_APPROVAL
+    assert checkpoint.steps[0].state is StepState.AWAITING_APPROVAL
+    assert adapter.calls == []
+
+    # State-only reconciliation repairs the cross-store gap without restoring
+    # an H003 capability or executing the approved side effect.
+    reconciled = reconciler.reconcile(
+        pending.recovery_record_id, request.tool_request,
+        tool_spec_digest=recovery.get(pending.recovery_record_id).tool_spec_digest,
+        policy_version="policy:e2:v1",
+    )
+    assert reconciled.classification is RestartRecoveryClass.APPROVED_WAITING_EXECUTION
+    assert recovery.get(pending.recovery_record_id).state is PreparedCallState.APPROVED
+    assert checkpoints.load(request.run_id).run.state is RunState.AWAITING_APPROVAL
+    assert adapter.calls == []
