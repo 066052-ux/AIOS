@@ -232,3 +232,16 @@ The repository now defines three immutable (frozen=True) metadata contracts. The
 All temporal fields require timezone-aware datetimes (or aware ISO-8601 strings for evidence observations); naive timestamps fail closed. These contracts do not implement key lookup, cryptographic signature verification, grant resolution, evidence retrieval, revocation feeds, durable version storage, or retention. A host registry must resolve exact versions and verify their immutable content before the composite historical verifier may return literal True.
 
 Acceptance tests now cover: later versus pre-issuance key revocation/compromise, grant revocation timing, validity boundaries, naive timestamp rejection, frozen value objects, evidence manifest digest mismatch, and duplicate evidence references. These tests validate local contract behavior only; they do not demonstrate integration with a real KMS/HSM, identity provider, policy engine, or evidence repository.
+
+
+## 12. Exact temporal version resolvers
+
+Three in-memory, immutable-catalog resolvers now provide deterministic lookup over caller-supplied tuples:
+
+- TemporalIssuerKeyResolver selects exactly one IssuerKeyVersion for an issuer key ID at issued_at. Missing or overlapping active versions fail closed. It returns metadata only; a host KMS/HSM still verifies the signature and confirms the resolved key-material digest against its protected key material.
+- TemporalAuthorizationResolver selects exactly one AuthorizationGrantVersion matching principal, grant, tenant, action, and issued_at. Missing, revoked, insufficient, or overlapping grants fail closed. Resource-level authorization and policy evaluation remain host responsibilities; this resolver only enforces the fields represented by the contract.
+- TemporalEvidenceResolver selects exactly one EvidenceManifestVersion matching the attested manifest digest, exact evidence-reference set, and observed_at cutoff. Missing, mismatched, future-observed, or ambiguous manifests fail closed. The host evidence store must still retrieve immutable bytes and independently verify each content digest and source provenance.
+
+The resolvers accept immutable tuples and do not persist, synchronize, or discover historical records. They are deterministic lookup primitives, not a production temporal database or complete TemporalReconciliationTrustRegistry implementation. A production adapter must bind these resolvers to authenticated, append-only version storage and implement cryptographic verification, policy/resource evaluation, evidence-byte retrieval, provenance checks, and operational key/revocation controls.
+
+Tests cover key rotation boundaries and overlapping versions, principal/tenant/action binding, revocation timing, evidence digest/reference/time matching, and rejection of mutable catalog inputs.
