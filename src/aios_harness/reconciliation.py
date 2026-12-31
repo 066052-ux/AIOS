@@ -450,7 +450,7 @@ class RestartRecoveryReconciler:
                     and latest_steps[0].state is target_step
                 ):
                     return False
-            raise
+            return False
         return True
 
     @staticmethod
