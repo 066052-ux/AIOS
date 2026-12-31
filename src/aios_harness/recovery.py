@@ -2920,6 +2920,8 @@ class SQLitePreparedCallRecoveryStore:
         verifier = self._reconciliation_verifier
         if verifier is None:
             raise RecoveryProtectionError("reconciliation verifier is not configured")
+        now_dt = datetime.now(timezone.utc)
+        now = now_dt.isoformat()
         if self._remote_signer is not None:
             current = self.get(record_id)
             if current.version != expected_version:
@@ -2969,7 +2971,6 @@ class SQLitePreparedCallRecoveryStore:
                 event_type="record.reconciled", event_payload=payload,
             )
 
-        now = now_dt.isoformat()
         try:
             event_id = self._reserve_event_id()
         except sqlite3.Error as exc:
