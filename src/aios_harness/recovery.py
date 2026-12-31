@@ -2654,7 +2654,8 @@ class SQLitePreparedCallRecoveryStore:
     def _transition_with_prepared_authentication(
         self, record_id: str, *, expected_version: int, new_state: PreparedCallState,
         reason_code: str, approval_ref: str | None, adapter_idempotency_ref: str | None,
-        now: str, event_id: int,
+        now: str, event_id: int, event_type: str = "record.transitioned",
+        event_payload: dict[str, Any] | None = None,
     ) -> PreparedCallRecoveryRecord:
         signer, active_key, resolver = self._remote_signer, self._signing_key_id, self._local_verifier_resolver
         if signer is None or active_key is None or resolver is None:
@@ -2729,6 +2730,11 @@ class SQLitePreparedCallRecoveryStore:
                         "SELECT * FROM prepared_call_recovery_events WHERE record_id=? ORDER BY event_id", (record_id,)
                     ).fetchall()],
                 }
+                if event_type == "record.reconciled" and any(
+                    json.loads(item["payload_json"]).get("attestation_id") == (event_payload or {}).get("attestation_id")
+                    for item in snapshot["events"] if item["event_type"] == "record.reconciled"
+                ):
+                    raise RecoveryTransitionError("reconciliation attestation has already been consumed")
                 self._db.execute("COMMIT")
             except Exception:
                 if self._db.in_transaction:
@@ -2744,14 +2750,14 @@ class SQLitePreparedCallRecoveryStore:
             adapter_idempotency_ref=adapter_idempotency_ref if adapter_idempotency_ref is not None else current.adapter_idempotency_ref,
         )
         raw = _canonical(updated)
-        payload = {
+        payload = event_payload if event_payload is not None else {
             "from_state": current.state.value, "to_state": new_state.value,
             "reason_code": reason_code, "approval_ref": updated.approval_ref,
         }
         payload_json = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
         previous_digest = snapshot["chain"][0]["chain_digest"]
         envelope = _canonical_event_envelope(
-            record_id=record_id, record_version=updated.version, event_type="record.transitioned",
+            record_id=record_id, record_version=updated.version, event_type=event_type,
             payload=payload, created_at=now, previous_digest=previous_digest, key_id=active_key,
         )
         digest = _audit_event_digest(envelope)
@@ -2770,7 +2776,7 @@ class SQLitePreparedCallRecoveryStore:
             })
         identity_rows.append({
             "created_at": now, "event_digest": digest.hex(), "event_id": event_id,
-            "event_type": "record.transitioned", "payload_json": payload_json,
+            "event_type": event_type, "payload_json": payload_json,
             "record_version": updated.version,
         })
         identity_encoded = json.dumps(
@@ -2848,8 +2854,8 @@ class SQLitePreparedCallRecoveryStore:
                 self._db.execute(
                     "INSERT INTO prepared_call_recovery_events "
                     "(event_id,record_id,record_version,event_type,payload_json,created_at,integrity_status,protocol_version,key_id,previous_digest,event_digest,authenticator) "
-                    "VALUES (?,?,?,'record.transitioned',?,?,'authenticated',1,?,?,?,?)",
-                    (event_id, record_id, updated.version, payload_json, now, active_key,
+                    "VALUES (?,?,?,?,?,?,'authenticated',1,?,?,?,?)",
+                    (event_id, record_id, updated.version, event_type, payload_json, now, active_key,
                      previous_digest, digest, artifacts["event"].authenticator),
                 )
                 self._db.execute(
@@ -2904,8 +2910,54 @@ class SQLitePreparedCallRecoveryStore:
         if verifier is None:
             raise RecoveryProtectionError("reconciliation verifier is not configured")
         if self._remote_signer is not None:
-            raise RecoveryProtectionError("remote-signed reconciliation is unavailable until its signed event bundle is implemented")
-        now_dt = datetime.now(timezone.utc)
+            current = self.get(record_id)
+            if current.version != expected_version:
+                raise RecoveryVersionConflict(
+                    f"recovery version conflict: expected {expected_version}, current {current.version}"
+                )
+            if current.state is not PreparedCallState.UNKNOWN:
+                raise RecoveryTransitionError("only UNKNOWN records may be reconciled")
+            binding = {
+                "record_id": current.record_id, "expected_record_version": current.version,
+                "run_id": current.run_id, "task_id": current.task_id,
+                "plan_id": current.plan_id, "plan_version": current.plan_version,
+                "step_id": current.step_id, "tenant_scope": current.scope,
+                "actor_ref": current.actor_ref, "tool_name": current.tool_name,
+                "tool_version": current.tool_version, "action": current.action,
+                "resource_ref": current.resource_ref, "argument_digest": current.argument_digest,
+                "tool_spec_digest": current.tool_spec_digest, "approval_ref": current.approval_ref,
+            }
+            if any(getattr(attestation, key) != value for key, value in binding.items()):
+                raise RecoveryProtectionError("reconciliation attestation does not match the persisted request")
+            if datetime.fromisoformat(attestation.issued_at) > now_dt or datetime.fromisoformat(attestation.expires_at) <= now_dt:
+                raise RecoveryProtectionError("reconciliation attestation is not currently valid")
+            try:
+                verified = verifier.verify(attestation, current, now=now_dt)
+            except Exception as exc:
+                raise RecoveryProtectionError("reconciliation attestation verifier failed") from exc
+            if verified is not True:
+                raise RecoveryProtectionError("reconciliation attestation was not verified")
+            payload = {
+                "attestation_id": attestation.attestation_id,
+                "attestation_digest": hashlib.sha256(attestation.canonical_payload()).hexdigest(),
+                "attestation_signature_digest": hashlib.sha256(attestation.signature).hexdigest(),
+                "from_state": current.state.value, "to_state": PreparedCallState.RECONCILED.value,
+                "disposition": attestation.disposition.value, "finding_code": attestation.finding_code,
+                "reconciler_principal_ref": attestation.reconciler_principal_ref,
+                "authorization_grant_ref": attestation.authorization_grant_ref,
+                "evidence_refs": list(attestation.evidence_refs),
+                "evidence_manifest_digest": attestation.evidence_manifest_digest,
+                "issuer_key_id": attestation.issuer_key_id,
+            }
+            event_id = self._reserve_event_id()
+            return self._transition_with_prepared_authentication(
+                record_id, expected_version=expected_version,
+                new_state=PreparedCallState.RECONCILED,
+                reason_code=attestation.finding_code, approval_ref=None,
+                adapter_idempotency_ref=None, now=now, event_id=event_id,
+                event_type="record.reconciled", event_payload=payload,
+            )
+
         now = now_dt.isoformat()
         try:
             event_id = self._reserve_event_id()
@@ -2963,6 +3015,7 @@ class SQLitePreparedCallRecoveryStore:
                 payload = {
                     "attestation_id": attestation.attestation_id,
                     "attestation_digest": hashlib.sha256(attestation.canonical_payload()).hexdigest(),
+                    "attestation_signature_digest": hashlib.sha256(attestation.signature).hexdigest(),
                     "from_state": current.state.value, "to_state": PreparedCallState.RECONCILED.value,
                     "disposition": attestation.disposition.value, "finding_code": attestation.finding_code,
                     "reconciler_principal_ref": attestation.reconciler_principal_ref,
