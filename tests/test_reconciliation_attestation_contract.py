@@ -798,9 +798,19 @@ def test_resolved_temporal_trust_adapter_binds_all_three_host_verification_callb
         TemporalIssuerKeyResolver, ResolvedTemporalReconciliationTrustAdapter,
     )
 
-    attestation = _attestation()
-    issued_at = datetime.fromisoformat(attestation.issued_at).astimezone(timezone.utc)
+    issued_at = datetime.now(timezone.utc)
     observed_at = issued_at
+    evidence_ref = "crm-event:version:4"
+    manifest = EvidenceManifestVersion.build(
+        "manifest:attestation:1", 1,
+        ((evidence_ref, "d" * 64, observed_at.isoformat()),),
+    )
+    attestation = _attestation(
+        issued_at=issued_at.isoformat(),
+        expires_at=(issued_at + timedelta(minutes=5)).isoformat(),
+        evidence_refs=(evidence_ref,),
+        evidence_manifest_digest=manifest.manifest_digest,
+    )
     key = IssuerKeyVersion(
         key_id=attestation.issuer_key_id, version=2, algorithm="ed25519",
         key_material_digest="a" * 64,
@@ -812,10 +822,6 @@ def test_resolved_temporal_trust_adapter_binds_all_three_host_verification_callb
         tenant_scope=attestation.tenant_scope, policy_version="policy:3",
         allowed_actions=(attestation.action,),
         valid_from=issued_at - timedelta(days=1),
-    )
-    manifest = EvidenceManifestVersion.build(
-        "manifest:attestation:1", 1,
-        ((attestation.evidence_refs[0], "d" * 64, observed_at.isoformat()),),
     )
     calls = []
     adapter = ResolvedTemporalReconciliationTrustAdapter(
@@ -854,8 +860,18 @@ def test_resolved_temporal_trust_adapter_fails_closed_for_non_literal_true_callb
         TemporalIssuerKeyResolver, ResolvedTemporalReconciliationTrustAdapter,
     )
 
-    attestation = _attestation()
-    issued_at = datetime.fromisoformat(attestation.issued_at).astimezone(timezone.utc)
+    issued_at = datetime.now(timezone.utc)
+    evidence_ref = "crm-event:version:4"
+    manifest = EvidenceManifestVersion.build(
+        "manifest:nonliteral", 1,
+        ((evidence_ref, "e" * 64, issued_at.isoformat()),),
+    )
+    attestation = _attestation(
+        issued_at=issued_at.isoformat(),
+        expires_at=(issued_at + timedelta(minutes=5)).isoformat(),
+        evidence_refs=(evidence_ref,),
+        evidence_manifest_digest=manifest.manifest_digest,
+    )
     key = IssuerKeyVersion(
         key_id=attestation.issuer_key_id, version=1, algorithm="ed25519",
         key_material_digest="a" * 64, valid_from=issued_at - timedelta(days=1),
@@ -866,10 +882,6 @@ def test_resolved_temporal_trust_adapter_fails_closed_for_non_literal_true_callb
         tenant_scope=attestation.tenant_scope, policy_version="p1",
         allowed_actions=(attestation.action,),
         valid_from=issued_at - timedelta(days=1),
-    )
-    manifest = EvidenceManifestVersion.build(
-        "manifest:nonliteral", 1,
-        ((attestation.evidence_refs[0], "e" * 64, issued_at.isoformat()),),
     )
     for result in (False, 1, "true", None):
         adapter = ResolvedTemporalReconciliationTrustAdapter(
