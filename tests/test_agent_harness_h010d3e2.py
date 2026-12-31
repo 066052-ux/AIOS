@@ -3242,3 +3242,52 @@ def test_e4_process_crash_after_succeeded_commit_repairs_checkpoint_without_repl
     replay_recovery.close()
     replay_runtime.approval_service._store.close()
     replay_checkpoints.close()
+
+def test_terminal_recovery_conflicting_checkpoint_fails_closed_without_overwrite(tmp_path):
+    case = make_case(tmp_path)
+    _, approval, adapter, _, recovery, checkpoints, request, pending, record, _ = case
+    approval.approve(pending.approval_ref, approver_ref="approver:1")
+    recovery.transition(
+        pending.recovery_record_id, expected_version=2,
+        new_state=PreparedCallState.APPROVED, reason_code="approved",
+    )
+    recovery.transition(
+        pending.recovery_record_id, expected_version=3,
+        new_state=PreparedCallState.EXECUTION_CLAIMED, reason_code="claimed",
+    )
+    _consume_approval_for_case(case)
+    recovery.transition(
+        pending.recovery_record_id, expected_version=4,
+        new_state=PreparedCallState.SUCCEEDED, reason_code="adapter_succeeded",
+    )
+    _move_checkpoint_to_running(case)
+
+    checkpoint = checkpoints.load(request.run_id)
+    failed_run = transition_run(
+        checkpoint.run, RunState.FAILED, actor="test",
+        reason="contradictory_terminal_fixture",
+        expected_version=checkpoint.run.version,
+    )
+    failed_step = transition_step(
+        checkpoint.steps[0], StepState.FAILED, actor="test",
+        reason="contradictory_terminal_fixture",
+        expected_version=checkpoint.steps[0].version,
+    )
+    checkpoints.save(
+        replace(
+            checkpoint, run=failed_run, steps=(failed_step,),
+            checkpoint_version=checkpoint.checkpoint_version + 1,
+        ),
+        expected_version=checkpoint.checkpoint_version,
+    )
+    before = checkpoints.load(request.run_id)
+
+    result = reconcile(case)
+
+    after = checkpoints.load(request.run_id)
+    assert result.classification is RestartRecoveryClass.CONFLICT
+    assert result.reason_code == "terminal_recovery_checkpoint_state_mismatch"
+    assert result.checkpoint_repaired is False
+    assert after == before
+    assert adapter.calls == []
+
