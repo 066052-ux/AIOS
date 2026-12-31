@@ -150,9 +150,14 @@ class RestartRecoveryReconciler:
             )
 
         if record.state is PreparedCallState.UNKNOWN:
+            repaired = self._repair_unknown_checkpoint(checkpoint, record)
+            fresh = self.checkpoint_store.load(record.run_id) if repaired else checkpoint
             return self._result(
-                record, None if approval is None else approval.status, checkpoint,
-                RestartRecoveryClass.UNKNOWN_RECONCILE, "explicit_reconciliation_required", False,
+                record, None if approval is None else approval.status, fresh,
+                RestartRecoveryClass.UNKNOWN_RECONCILE,
+                "explicit_reconciliation_required" if not repaired
+                else "unknown_checkpoint_repaired_without_replay",
+                repaired,
             )
 
         if record.state is PreparedCallState.RECONCILED:
