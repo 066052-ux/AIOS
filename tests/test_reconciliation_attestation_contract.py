@@ -206,7 +206,7 @@ def test_reconcile_unknown_requires_host_verifier_and_commits_attested_event_ato
         assert reconciled.state is PreparedCallState.RECONCILED
         events = db.list_events(item.record_id)
         assert events[-1]["event_type"] == "record.reconciled"
-        assert json.loads(events[-1]["payload_json"])["attestation_id"] == attestation.attestation_id
+        assert events[-1]["payload"]["attestation_id"] == attestation.attestation_id
         assert db.get(item.record_id) == reconciled
 
 
