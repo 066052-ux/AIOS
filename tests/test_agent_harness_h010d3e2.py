@@ -3097,7 +3097,7 @@ def _crash_after_unknown_commit_before_checkpoint_worker(
         checkpoint_store=CrashBeforeCheckpointCommit(),
     )
     reconciler.reconcile(
-        record_id, request,
+        record_id, request.tool_request,
         tool_spec_digest=tool_spec_digest,
         policy_version=policy_version,
     )
