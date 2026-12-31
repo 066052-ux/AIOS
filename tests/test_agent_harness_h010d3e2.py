@@ -3276,6 +3276,51 @@ def test_unknown_checkpoint_cas_conflict_with_nonterminal_latest_returns_conflic
     assert adapter.calls == []
 
 
+def test_unknown_checkpoint_cas_conflict_propagates_followup_load_failure(tmp_path):
+    from aios_harness.kernel import CheckpointConflict
+
+    case = make_case(tmp_path)
+    _, approval, adapter, _, recovery, checkpoints, request, pending, record, _ = case
+    approval.approve(pending.approval_ref, approver_ref="approver:1")
+    recovery.transition(
+        pending.recovery_record_id, expected_version=2,
+        new_state=PreparedCallState.APPROVED, reason_code="approved",
+    )
+    recovery.transition(
+        pending.recovery_record_id, expected_version=3,
+        new_state=PreparedCallState.EXECUTION_CLAIMED, reason_code="claimed",
+    )
+    _move_checkpoint_to_running(case)
+
+    class FailingReadAfterConflict:
+        def __init__(self):
+            self.loads = 0
+
+        def load(self, run_id):
+            self.loads += 1
+            if self.loads == 1:
+                return checkpoints.load(run_id)
+            raise OSError("injected checkpoint read failure after CAS conflict")
+
+        def save(self, checkpoint, *, expected_version):
+            raise CheckpointConflict("injected checkpoint CAS conflict")
+
+    reconciler = RestartRecoveryReconciler(
+        recovery_store=recovery, approval_service=approval,
+        checkpoint_store=FailingReadAfterConflict(),
+    )
+    with pytest.raises(OSError, match="checkpoint read failure after CAS conflict"):
+        reconciler.reconcile(
+            pending.recovery_record_id, request.tool_request,
+            tool_spec_digest=record.tool_spec_digest, policy_version="policy:e2:v1",
+        )
+
+    # Only the expected CAS conflict is classified; an inability to inspect
+    # durable state remains an observable storage failure.
+    assert recovery.get(pending.recovery_record_id).state is PreparedCallState.UNKNOWN
+    assert adapter.calls == []
+
+
 def test_terminal_checkpoint_cas_conflict_with_nonterminal_latest_returns_conflict(tmp_path):
     from aios_harness.kernel import CheckpointConflict
 
