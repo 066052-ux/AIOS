@@ -3175,6 +3175,65 @@ def test_e4_two_processes_run_full_reconciler_concurrently_and_converge_unknown(
 
     assert adapter.calls == []
 
+@pytest.mark.parametrize(
+    ("terminal_state", "expected_classification", "expected_run", "expected_step"),
+    [
+        (PreparedCallState.SUCCEEDED, RestartRecoveryClass.SUCCEEDED, RunState.SUCCEEDED, StepState.SUCCEEDED),
+        (PreparedCallState.FAILED, RestartRecoveryClass.FAILED, RunState.FAILED, StepState.FAILED),
+    ],
+)
+def test_e4_reconciler_accepts_concurrent_terminal_recovery_version_conflict(
+    tmp_path, terminal_state, expected_classification, expected_run, expected_step,
+):
+    case = make_case(tmp_path)
+    _, approval, adapter, _, recovery, checkpoints, request, pending, record, _ = case
+    approval.approve(pending.approval_ref, approver_ref="approver:1")
+    recovery.transition(
+        pending.recovery_record_id, expected_version=2,
+        new_state=PreparedCallState.APPROVED, reason_code="approved",
+    )
+    recovery.transition(
+        pending.recovery_record_id, expected_version=3,
+        new_state=PreparedCallState.EXECUTION_CLAIMED, reason_code="claimed",
+    )
+    _consume_approval_for_case(case)
+    _move_checkpoint_to_running(case)
+
+    class ConcurrentTerminalRecoveryStore:
+        def get(self, record_id):
+            return recovery.get(record_id)
+
+        def transition(self, record_id, *, expected_version, new_state, reason_code):
+            if new_state is PreparedCallState.UNKNOWN:
+                recovery.transition(
+                    record_id, expected_version=expected_version,
+                    new_state=terminal_state, reason_code="concurrent_executor_terminal",
+                )
+                raise RecoveryVersionConflict("injected concurrent terminal transition")
+            return recovery.transition(
+                record_id, expected_version=expected_version,
+                new_state=new_state, reason_code=reason_code,
+            )
+
+    reconciler = RestartRecoveryReconciler(
+        recovery_store=ConcurrentTerminalRecoveryStore(),
+        approval_service=approval, checkpoint_store=checkpoints,
+    )
+    result = reconciler.reconcile(
+        pending.recovery_record_id, request.tool_request,
+        tool_spec_digest=record.tool_spec_digest, policy_version="policy:e2:v1",
+    )
+
+    assert result.classification is expected_classification
+    assert result.recovery_state is terminal_state
+    assert result.checkpoint_repaired is True
+    assert recovery.get(pending.recovery_record_id).state is terminal_state
+    checkpoint = checkpoints.load(request.run_id)
+    assert checkpoint.run.state is expected_run
+    assert checkpoint.steps[0].state is expected_step
+    assert adapter.calls == []
+
+
 def test_unknown_checkpoint_cas_conflict_with_nonterminal_latest_returns_conflict(tmp_path):
     from aios_harness.kernel import CheckpointConflict
 
