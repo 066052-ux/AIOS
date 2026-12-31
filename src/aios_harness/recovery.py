@@ -506,6 +506,7 @@ class IssuerKeyVersion:
         instant = issued_at.astimezone(timezone.utc)
         start = self.valid_from.astimezone(timezone.utc)
         end = self.valid_until.astimezone(timezone.utc) if self.valid_until else None
+        revoked = self.revoked_at.astimezone(timezone.utc) if self.revoked_at else None
         compromised = (
             self.compromised_at.astimezone(timezone.utc)
             if self.compromised_at else None
@@ -513,6 +514,7 @@ class IssuerKeyVersion:
         return (
             start <= instant
             and (end is None or instant < end)
+            and (revoked is None or instant < revoked)
             and (compromised is None or instant < compromised)
         )
 
@@ -555,7 +557,12 @@ class AuthorizationGrantVersion:
         instant = issued_at.astimezone(timezone.utc)
         start = self.valid_from.astimezone(timezone.utc)
         end = self.valid_until.astimezone(timezone.utc) if self.valid_until else None
-        return start <= instant and (end is None or instant < end)
+        revoked = self.revoked_at.astimezone(timezone.utc) if self.revoked_at else None
+        return (
+            start <= instant
+            and (end is None or instant < end)
+            and (revoked is None or instant < revoked)
+        )
 
 
 @dataclass(frozen=True)
