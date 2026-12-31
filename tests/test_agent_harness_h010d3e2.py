@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 import multiprocessing
 import os
 import sqlite3
@@ -23,7 +24,8 @@ from aios_harness.gateway import (
 from aios_harness.kernel import ExecutionBudget
 from aios_harness.persistence import SQLiteCheckpointStore
 from aios_harness.recovery import (
-    HMACSHA256RecordProtector, PreparedCallState, RecoveryIntegrityError,
+    HMACSHA256RecordProtector, PreparedCallState, ReconciliationAttestation,
+    ReconciliationDisposition, RecoveryIntegrityError,
     RecoveryStoreError, RecoveryVersionConflict, StaticPreparedCallRecordKeyResolver,
     SQLitePreparedCallRecoveryStore,
 )
@@ -35,6 +37,32 @@ from aios_harness.reconciliation import (
 )
 from aios_harness.state import RunState, StepState, transition_run, transition_step
 from aios_harness.tool_runtime import ApprovalGatedToolRuntime, ToolRunRequest, ToolRuntimePolicyError
+
+
+class _TestReconciliationVerifier:
+    def verify(self, attestation, record, *, now):
+        return attestation.signature == b"test-only-signature"
+
+
+def _test_attestation(record):
+    issued = datetime.now(timezone.utc)
+    return ReconciliationAttestation(
+        attestation_id=f"test-attestation:{record.record_id}:{record.version}",
+        record_id=record.record_id, expected_record_version=record.version,
+        run_id=record.run_id, task_id=record.task_id, plan_id=record.plan_id,
+        plan_version=record.plan_version, step_id=record.step_id,
+        tenant_scope=record.scope, actor_ref=record.actor_ref,
+        tool_name=record.tool_name, tool_version=record.tool_version,
+        action=record.action, resource_ref=record.resource_ref,
+        argument_digest=record.argument_digest, tool_spec_digest=record.tool_spec_digest,
+        approval_ref=record.approval_ref,
+        reconciler_principal_ref="test:reviewer", authorization_grant_ref="test:grant",
+        evidence_refs=("test:evidence",), evidence_manifest_digest="d" * 64,
+        disposition=ReconciliationDisposition.EFFECT_CONFIRMED,
+        finding_code="test_external_effect_confirmed", issued_at=issued.isoformat(),
+        expires_at=(issued + timedelta(minutes=5)).isoformat(),
+        issuer_key_id="test:issuer", signature=b"test-only-signature",
+    )
 
 
 class Policy:
@@ -168,6 +196,7 @@ def make_case(tmp_path):
     recovery = SQLitePreparedCallRecoveryStore(
         str(tmp_path / "recovery.db"),
         protector=HMACSHA256RecordProtector(b"e" * 32),
+        reconciliation_verifier=_TestReconciliationVerifier(),
     )
     approval = ApprovalService(
         ActorAuthorizer(), store=SQLiteApprovalStore(tmp_path / "approval.db"),
@@ -1319,9 +1348,10 @@ def test_reconciled_record_is_never_reopened_or_executed(tmp_path):
         pending.recovery_record_id, expected_version=4,
         new_state=PreparedCallState.UNKNOWN, reason_code="interrupted",
     )
-    recovery.transition(
-        pending.recovery_record_id, expected_version=5,
-        new_state=PreparedCallState.RECONCILED, reason_code="business_reconciliation_recorded",
+    unknown = recovery.get(pending.recovery_record_id)
+    recovery.reconcile_unknown(
+        pending.recovery_record_id, expected_version=unknown.version,
+        attestation=_test_attestation(unknown),
     )
 
     result = reconcile(case)
@@ -3813,10 +3843,9 @@ def test_e4_reconciler_preserves_concurrent_reconciled_record_without_checkpoint
                     new_state=PreparedCallState.UNKNOWN,
                     reason_code="concurrent_reconciler_marked_unknown",
                 )
-                recovery.transition(
+                recovery.reconcile_unknown(
                     record_id, expected_version=unknown.version,
-                    new_state=PreparedCallState.RECONCILED,
-                    reason_code="business_reconciliation_recorded",
+                    attestation=_test_attestation(unknown),
                 )
                 raise RecoveryVersionConflict("injected concurrent reconciliation")
             return recovery.transition(
