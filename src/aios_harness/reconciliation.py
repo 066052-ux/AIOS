@@ -152,7 +152,9 @@ class RestartRecoveryReconciler:
             return self._result(
                 updated, None if approval is None else approval.status, fresh,
                 RestartRecoveryClass.UNKNOWN_RECONCILE,
-                "interrupted_claim_marked_unknown_no_replay", repaired,
+                "explicit_reconciliation_required" if repaired is None
+                else "interrupted_claim_marked_unknown_no_replay",
+                False if repaired is None else repaired,
             )
 
         if record.state is PreparedCallState.UNKNOWN:
@@ -169,10 +171,11 @@ class RestartRecoveryReconciler:
             return self._result(
                 record, None if approval is None else approval.status, fresh,
                 RestartRecoveryClass.UNKNOWN_RECONCILE,
-                "unknown_checkpoint_repaired_without_replay" if repaired
+                "explicit_reconciliation_required" if repaired is None
+                else "unknown_checkpoint_repaired_without_replay" if repaired
                 else "unknown_checkpoint_already_repaired_no_replay" if already_repaired
                 else "explicit_reconciliation_required",
-                repaired,
+                False if repaired is None else repaired,
             )
 
         if record.state is PreparedCallState.RECONCILED:
@@ -398,7 +401,7 @@ class RestartRecoveryReconciler:
                     and latest_steps[0].state is StepState.UNKNOWN
                 ):
                     return False
-            return False
+            return None
         return True
 
     def _repair_terminal_checkpoint(
