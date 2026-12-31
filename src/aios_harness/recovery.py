@@ -3910,3 +3910,288 @@ class SQLitePreparedCallRecoveryStore:
 
     def __exit__(self, exc_type: object, exc: object, tb: object) -> None:
         self.close()
+
+
+# Durable bitemporal trust-history append-item contracts. These records carry
+# source-authenticated facts; the store, not the caller, assigns recorded sequence.
+def _trust_required_text(value: str, name: str) -> None:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{name} must be a non-empty string")
+
+
+def _trust_sha256(value: str, name: str) -> None:
+    _require_sha256(value, name)
+
+
+def _trust_utc(value: datetime, name: str) -> datetime:
+    _require_aware_datetime(value, name)
+    return value.astimezone(timezone.utc)
+
+
+def _trust_timestamp(value: datetime) -> str:
+    return _trust_utc(value, "timestamp").isoformat()
+
+
+def _trust_canonical_value(value: Any) -> Any:
+    if isinstance(value, Enum):
+        return value.value
+    if isinstance(value, datetime):
+        return _trust_timestamp(value)
+    if isinstance(value, tuple):
+        return [_trust_canonical_value(item) for item in value]
+    if isinstance(value, EvidenceObjectVersionEntry):
+        return {
+            "content_sha256": value.content_sha256,
+            "immutable_object_version_ref": value.immutable_object_version_ref,
+            "observed_at": _trust_timestamp(value.observed_at),
+        }
+    return value
+
+
+class _CanonicalTemporalTrustRecord:
+    """Shared deterministic, domain-separated serialization for trust records."""
+
+    RECORD_TYPE: str
+
+    def canonical_payload(self) -> bytes:
+        values = {
+            name: _trust_canonical_value(getattr(self, name))
+            for name in self.__dataclass_fields__
+        }
+        envelope = {
+            "protocol_version": 1,
+            "record_type": self.RECORD_TYPE,
+            "record": values,
+        }
+        return json.dumps(
+            envelope, ensure_ascii=False, sort_keys=True,
+            separators=(",", ":"), allow_nan=False,
+        ).encode("utf-8")
+
+    @property
+    def record_digest(self) -> str:
+        return hashlib.sha256(self.canonical_payload()).hexdigest()
+
+
+@dataclass(frozen=True)
+class IssuerKeyVersionRecord(_CanonicalTemporalTrustRecord):
+    """Source-provenanced immutable issuer-key version metadata; never key bytes."""
+
+    RECORD_TYPE = "issuer_key_version"
+    issuer_ref: str
+    key_id: str
+    version: int
+    algorithm: str
+    protected_key_ref: str
+    key_material_digest: str
+    valid_from: datetime
+    valid_until: datetime | None
+    source_record_ref: str
+    source_cursor: str
+    source_provenance_digest: str
+
+    def __post_init__(self) -> None:
+        for name in (
+            "issuer_ref", "key_id", "algorithm", "protected_key_ref",
+            "source_record_ref", "source_cursor",
+        ):
+            _trust_required_text(getattr(self, name), name)
+        if isinstance(self.version, bool) or not isinstance(self.version, int) or self.version < 1:
+            raise ValueError("version must be a positive integer")
+        _trust_sha256(self.key_material_digest, "key_material_digest")
+        _trust_sha256(self.source_provenance_digest, "source_provenance_digest")
+        _trust_utc(self.valid_from, "valid_from")
+        if self.valid_until is not None:
+            _trust_utc(self.valid_until, "valid_until")
+            if self.valid_until.astimezone(timezone.utc) <= self.valid_from.astimezone(timezone.utc):
+                raise ValueError("valid_until must be later than valid_from")
+
+
+class IssuerKeyStatus(str, Enum):
+    REVOKED = "revoked"
+    COMPROMISED = "compromised"
+
+
+@dataclass(frozen=True)
+class IssuerKeyStatusEvent(_CanonicalTemporalTrustRecord):
+    """Append-only key status fact; effective time is distinct from record time."""
+
+    RECORD_TYPE = "issuer_key_status_event"
+    event_id: str
+    issuer_ref: str
+    key_id: str
+    key_version: int
+    status: IssuerKeyStatus
+    effective_at: datetime
+    source_record_ref: str
+    source_cursor: str
+    source_provenance_digest: str
+
+    def __post_init__(self) -> None:
+        for name in ("event_id", "issuer_ref", "key_id", "source_record_ref", "source_cursor"):
+            _trust_required_text(getattr(self, name), name)
+        if isinstance(self.key_version, bool) or not isinstance(self.key_version, int) or self.key_version < 1:
+            raise ValueError("key_version must be a positive integer")
+        if not isinstance(self.status, IssuerKeyStatus):
+            raise ValueError("status must be an IssuerKeyStatus")
+        _trust_utc(self.effective_at, "effective_at")
+        _trust_sha256(self.source_provenance_digest, "source_provenance_digest")
+
+
+@dataclass(frozen=True)
+class AuthorizationGrantVersionRecord(_CanonicalTemporalTrustRecord):
+    """Source-provenanced immutable authorization grant version metadata."""
+
+    RECORD_TYPE = "authorization_grant_version"
+    principal_ref: str
+    grant_ref: str
+    version: int
+    tenant_scope: str
+    policy_version: str
+    allowed_actions: tuple[str, ...]
+    valid_from: datetime
+    valid_until: datetime | None
+    authority_ref: str
+    source_record_ref: str
+    source_cursor: str
+    source_provenance_digest: str
+
+    def __post_init__(self) -> None:
+        for name in (
+            "principal_ref", "grant_ref", "tenant_scope", "policy_version",
+            "authority_ref", "source_record_ref", "source_cursor",
+        ):
+            _trust_required_text(getattr(self, name), name)
+        if isinstance(self.version, bool) or not isinstance(self.version, int) or self.version < 1:
+            raise ValueError("version must be a positive integer")
+        if not isinstance(self.allowed_actions, tuple) or not self.allowed_actions:
+            raise ValueError("allowed_actions must be a non-empty tuple")
+        for action in self.allowed_actions:
+            _trust_required_text(action, "allowed action")
+        if len(set(self.allowed_actions)) != len(self.allowed_actions):
+            raise ValueError("allowed_actions must not contain duplicates")
+        _trust_utc(self.valid_from, "valid_from")
+        if self.valid_until is not None:
+            _trust_utc(self.valid_until, "valid_until")
+            if self.valid_until.astimezone(timezone.utc) <= self.valid_from.astimezone(timezone.utc):
+                raise ValueError("valid_until must be later than valid_from")
+        _trust_sha256(self.source_provenance_digest, "source_provenance_digest")
+
+
+class AuthorizationGrantStatus(str, Enum):
+    REVOKED = "revoked"
+    SUSPENDED = "suspended"
+
+
+@dataclass(frozen=True)
+class AuthorizationGrantStatusEvent(_CanonicalTemporalTrustRecord):
+    """Append-only grant status fact with independent effective and recorded time."""
+
+    RECORD_TYPE = "authorization_grant_status_event"
+    event_id: str
+    principal_ref: str
+    grant_ref: str
+    grant_version: int
+    status: AuthorizationGrantStatus
+    effective_at: datetime
+    source_record_ref: str
+    source_cursor: str
+    source_provenance_digest: str
+
+    def __post_init__(self) -> None:
+        for name in (
+            "event_id", "principal_ref", "grant_ref", "source_record_ref", "source_cursor",
+        ):
+            _trust_required_text(getattr(self, name), name)
+        if isinstance(self.grant_version, bool) or not isinstance(self.grant_version, int) or self.grant_version < 1:
+            raise ValueError("grant_version must be a positive integer")
+        if not isinstance(self.status, AuthorizationGrantStatus):
+            raise ValueError("status must be an AuthorizationGrantStatus")
+        _trust_utc(self.effective_at, "effective_at")
+        _trust_sha256(self.source_provenance_digest, "source_provenance_digest")
+
+
+@dataclass(frozen=True)
+class EvidenceObjectVersionEntry:
+    """One immutable, version-addressed evidence object; never a mutable URL alias."""
+
+    immutable_object_version_ref: str
+    content_sha256: str
+    observed_at: datetime
+
+    def __post_init__(self) -> None:
+        _trust_required_text(self.immutable_object_version_ref, "immutable_object_version_ref")
+        _trust_sha256(self.content_sha256, "content_sha256")
+        _trust_utc(self.observed_at, "observed_at")
+
+
+@dataclass(frozen=True)
+class EvidenceManifestVersionRecord(_CanonicalTemporalTrustRecord):
+    """Ordered evidence-object versions bound by a canonical manifest digest."""
+
+    RECORD_TYPE = "evidence_manifest_version"
+    manifest_ref: str
+    version: int
+    entries: tuple[EvidenceObjectVersionEntry, ...]
+    manifest_digest: str
+    authority_ref: str
+    source_record_ref: str
+    source_cursor: str
+    source_provenance_digest: str
+
+    def __post_init__(self) -> None:
+        for name in ("manifest_ref", "authority_ref", "source_record_ref", "source_cursor"):
+            _trust_required_text(getattr(self, name), name)
+        if isinstance(self.version, bool) or not isinstance(self.version, int) or self.version < 1:
+            raise ValueError("version must be a positive integer")
+        if not isinstance(self.entries, tuple) or not self.entries:
+            raise ValueError("entries must be a non-empty immutable tuple")
+        if any(not isinstance(item, EvidenceObjectVersionEntry) for item in self.entries):
+            raise ValueError("entries must contain EvidenceObjectVersionEntry values")
+        refs = tuple(item.immutable_object_version_ref for item in self.entries)
+        if len(set(refs)) != len(refs):
+            raise ValueError("immutable evidence object-version references must be unique")
+        _trust_sha256(self.manifest_digest, "manifest_digest")
+        _trust_sha256(self.source_provenance_digest, "source_provenance_digest")
+        if not hmac.compare_digest(self.manifest_digest, self.entries_digest(self.entries)):
+            raise ValueError("manifest_digest does not match canonical ordered entries")
+
+    @staticmethod
+    def entries_digest(entries: tuple[EvidenceObjectVersionEntry, ...]) -> str:
+        payload = json.dumps(
+            [_trust_canonical_value(item) for item in entries],
+            ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False,
+        ).encode("utf-8")
+        return hashlib.sha256(payload).hexdigest()
+
+    @classmethod
+    def build(
+        cls,
+        *,
+        manifest_ref: str,
+        version: int,
+        entries: tuple[EvidenceObjectVersionEntry, ...],
+        authority_ref: str,
+        source_record_ref: str,
+        source_cursor: str,
+        source_provenance_digest: str,
+    ) -> "EvidenceManifestVersionRecord":
+        return cls(
+            manifest_ref=manifest_ref,
+            version=version,
+            entries=entries,
+            manifest_digest=cls.entries_digest(entries),
+            authority_ref=authority_ref,
+            source_record_ref=source_record_ref,
+            source_cursor=source_cursor,
+            source_provenance_digest=source_provenance_digest,
+        )
+
+
+TemporalTrustAppendItem = (
+    IssuerKeyVersionRecord
+    | IssuerKeyStatusEvent
+    | AuthorizationGrantVersionRecord
+    | AuthorizationGrantStatusEvent
+    | EvidenceManifestVersionRecord
+)
