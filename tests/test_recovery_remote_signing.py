@@ -767,7 +767,7 @@ def test_remote_reconciliation_signing_failure_preserves_unknown_record_and_head
         signer.calls.clear()
         signer.transaction_states.clear()
 
-        with pytest.raises(RecoveryProtectionError, match="signing"):
+        with pytest.raises(RuntimeError, match="simulated KMS signing failure"):
             db.reconcile_unknown(
                 record.record_id, expected_version=unknown.version,
                 attestation=_remote_attestation(unknown, attestation_id="attestation:sign-failure"),
