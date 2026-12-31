@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import sqlite3
@@ -9,6 +9,8 @@ from aios_harness.recovery import (
     HMACSHA256RecordProtector,
     PreparedCallRecoveryRecord,
     PreparedCallState,
+    ReconciliationAttestation,
+    ReconciliationDisposition,
     RecoveryIntegrityError,
     RecoveryProtectionError,
     RecoveryTransitionError,
@@ -46,9 +48,37 @@ def record(**updates):
     return PreparedCallRecoveryRecord(**values)
 
 
+
+class _TestReconciliationVerifier:
+    def verify(self, attestation, record, *, now):
+        return attestation.signature == b"test-only-signature"
+
+
+def _test_attestation(record):
+    issued = datetime.now(timezone.utc)
+    return ReconciliationAttestation(
+        attestation_id=f"test-attestation:{record.record_id}",
+        record_id=record.record_id, expected_record_version=record.version,
+        run_id=record.run_id, task_id=record.task_id, plan_id=record.plan_id,
+        plan_version=record.plan_version, step_id=record.step_id,
+        tenant_scope=record.scope, actor_ref=record.actor_ref,
+        tool_name=record.tool_name, tool_version=record.tool_version,
+        action=record.action, resource_ref=record.resource_ref,
+        argument_digest=record.argument_digest, tool_spec_digest=record.tool_spec_digest,
+        approval_ref=record.approval_ref,
+        reconciler_principal_ref="test:reviewer", authorization_grant_ref="test:grant",
+        evidence_refs=("test:evidence",), evidence_manifest_digest="d" * 64,
+        disposition=ReconciliationDisposition.EFFECT_CONFIRMED,
+        finding_code="test_external_effect_confirmed", issued_at=issued.isoformat(),
+        expires_at=(issued + timedelta(minutes=5)).isoformat(),
+        issuer_key_id="test:issuer", signature=b"test-only-signature",
+    )
+
+
 def store(tmp_path, name="recovery.db", key=b"k" * 32):
     return SQLitePreparedCallRecoveryStore(
         str(tmp_path / name), protector=HMACSHA256RecordProtector(key),
+        reconciliation_verifier=_TestReconciliationVerifier(),
     )
 
 
@@ -130,9 +160,9 @@ def test_claim_must_precede_terminal_result_and_unknown_only_reconciles(tmp_path
             "prepared:1", expected_version=claimed.version,
             new_state=PreparedCallState.UNKNOWN, reason_code="crash_window",
         )
-        reconciled = db.transition(
+        reconciled = db.reconcile_unknown(
             "prepared:1", expected_version=unknown.version,
-            new_state=PreparedCallState.RECONCILED, reason_code="external_state_verified",
+            attestation=_test_attestation(unknown),
         )
         assert reconciled.state is PreparedCallState.RECONCILED
         with pytest.raises(RecoveryTransitionError):
