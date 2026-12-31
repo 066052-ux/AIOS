@@ -2839,6 +2839,17 @@ class SQLitePreparedCallRecoveryStore:
                 }
                 if any(row_signature(current_snapshot[k]) != row_signature(snapshot[k]) for k in snapshot):
                     raise RecoveryVersionConflict("recovery snapshot changed during signature preparation")
+                if event_type == "record.reconciled":
+                    attestation_id = (event_payload or {}).get("attestation_id")
+                    existing = self._db.execute(
+                        "SELECT payload_json FROM prepared_call_recovery_events "
+                        "WHERE event_type = 'record.reconciled'"
+                    ).fetchall()
+                    if any(
+                        json.loads(item["payload_json"]).get("attestation_id") == attestation_id
+                        for item in existing
+                    ):
+                        raise RecoveryTransitionError("reconciliation attestation has already been consumed")
                 for purpose in ("record", "event", "event_chain_head", "event_id_head"):
                     artifact = artifacts[purpose]
                     if not active_verifier.verify(artifact.canonical_payload, artifact.authenticator):
