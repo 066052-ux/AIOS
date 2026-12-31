@@ -232,8 +232,10 @@ def test_checkpoint_cas_serializes_independent_process_writers(tmp_path):
             persisted = reopened.load("durable")
             assert persisted == next_checkpoint
             events = reopened.list_events("durable")
-            assert [event["checkpoint_version"] for event in events] == [1, 2]
-            assert len(events) == 2
+            assert [event["checkpoint_version"] for event in events] == list(
+                range(1, next_checkpoint.checkpoint_version + 1)
+            )
+            assert len(events) == next_checkpoint.checkpoint_version
         finally:
             reopened.close()
     finally:
