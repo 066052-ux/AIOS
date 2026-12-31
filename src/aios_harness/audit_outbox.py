@@ -65,7 +65,7 @@ class AuditOutboxHealth:
 
 class SQLiteAuditOutbox:
     """SQLite outbox. Sink I/O is caller-owned; delivery is at-least-once."""
-    SCHEMA_VERSION=1
+    SCHEMA_VERSION=2
     def __init__(self,database:str,*,timeout_seconds:float=10.0):
         if not isinstance(database,str) or not database.strip() or database==":memory:": raise ValueError("database must be a persistent file path")
         if isinstance(timeout_seconds,bool) or not isinstance(timeout_seconds,(int,float)) or timeout_seconds<=0: raise ValueError("timeout_seconds must be positive")
@@ -91,6 +91,8 @@ class SQLiteAuditOutbox:
               lease_owner TEXT,lease_token TEXT,lease_until TEXT,last_error_code TEXT,
               created_at TEXT NOT NULL,delivered_at TEXT);
             CREATE INDEX IF NOT EXISTS idx_aios_audit_claim ON aios_audit_outbox(status,next_attempt_at,lease_until,created_at);
+            CREATE TABLE IF NOT EXISTS aios_audit_purge_tombstones(
+              event_id TEXT PRIMARY KEY,purged_at TEXT NOT NULL,reason_code TEXT NOT NULL);
             """)
             c.execute(f"PRAGMA user_version={self.SCHEMA_VERSION}")
     @staticmethod
@@ -104,6 +106,8 @@ class SQLiteAuditOutbox:
         occurred=_ts(e.occurred_at); meta=_meta(e.metadata); now=datetime.now(timezone.utc).isoformat()
         with self._db() as c:
             c.execute("BEGIN IMMEDIATE")
+            tombstone=c.execute("SELECT 1 FROM aios_audit_purge_tombstones WHERE event_id=?",(eid,)).fetchone()
+            if tombstone: raise AuditEventConflict("event_id has already been purged and cannot be reused")
             row=c.execute("SELECT event_type,occurred_at,metadata_json FROM aios_audit_outbox WHERE event_id=?",(eid,)).fetchone()
             if row:
                 if (row["event_type"],row["occurred_at"],row["metadata_json"])!=(e.event_type,occurred,meta): raise AuditEventConflict("event_id reused with different content")
