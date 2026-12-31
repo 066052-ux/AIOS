@@ -1,5 +1,7 @@
+import base64
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+import hashlib
 import json
 
 import pytest
@@ -109,7 +111,7 @@ def _recovery_record():
         "resource_ref": "customer:1", "side_effect_class": "consequential",
         "arguments_digest": "a" * 64,
     }
-    digest = __import__("hashlib").sha256(json.dumps(binding, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    digest = hashlib.sha256(json.dumps(binding, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     now = datetime.now(timezone.utc).isoformat()
     return PreparedCallRecoveryRecord(
         record_id="recovery:1", run_id="run:1", task_id="task:1", plan_id="plan:1",
@@ -212,7 +214,7 @@ def test_reconcile_unknown_requires_host_verifier_and_commits_attested_event_ato
             key: event_payload[key]
             for key in json.loads(attestation.canonical_payload())
         } == json.loads(attestation.canonical_payload())
-        assert event_payload["signature_b64"] == __import__("base64").b64encode(
+        assert event_payload["signature_b64"] == base64.b64encode(
             attestation.signature
         ).decode("ascii")
         assert event_payload["signature_digest"] == __import__("hashlib").sha256(
