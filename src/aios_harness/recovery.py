@@ -239,6 +239,19 @@ class ReconciliationAttestationVerifier(Protocol):
     ) -> bool: ...
 
 
+class HistoricalReconciliationAttestationVerifier(Protocol):
+    """Host trust boundary for temporal verification of a committed reconciliation."""
+
+    def verify_historical(
+        self,
+        attestation: ReconciliationAttestation,
+        current_record: "PreparedCallRecoveryRecord",
+        audit_event: Mapping[str, Any],
+        *,
+        verified_at: datetime,
+    ) -> bool: ...
+
+
 class PreparedCallState(str, Enum):
     PREPARED = "prepared"
     AWAITING_APPROVAL = "awaiting_approval"
@@ -3246,6 +3259,83 @@ class SQLitePreparedCallRecoveryStore:
                 if self._db.in_transaction:
                     self._db.execute("ROLLBACK")
                 raise
+
+    def verify_historical_reconciliation(
+        self,
+        record_id: str,
+        *,
+        attestation_id: str,
+        verifier: HistoricalReconciliationAttestationVerifier,
+        verified_at: datetime | None = None,
+    ) -> bool:
+        """Verify a committed attestation against its authenticated terminal audit event.
+
+        This is read-only: it never changes recovery state, checkpoints, approvals,
+        or adapter execution. Temporal key, identity, grant, and evidence history
+        remain the responsibility of the host-provided verifier.
+        """
+        _required(record_id, "record_id")
+        _required(attestation_id, "attestation_id")
+        if verifier is None or not callable(getattr(verifier, "verify_historical", None)):
+            raise RecoveryProtectionError("historical reconciliation verifier is not configured")
+        checked_at = verified_at or datetime.now(timezone.utc)
+        if (
+            not isinstance(checked_at, datetime)
+            or checked_at.tzinfo is None
+            or checked_at.utcoffset() is None
+        ):
+            raise ValueError("verified_at must be a timezone-aware datetime")
+
+        current = self.get(record_id)
+        if current.state is not PreparedCallState.RECONCILED:
+            raise RecoveryTransitionError("historical verification requires a RECONCILED record")
+
+        matching_event: dict[str, Any] | None = None
+        cursor = 0
+        while True:
+            page = self.list_events(record_id, after_event_id=cursor, limit=1000)
+            if not page:
+                break
+            for event in page:
+                cursor = max(cursor, event["event_id"])
+                if (
+                    event["event_type"] == "record.reconciled"
+                    and event["payload"].get("attestation_id") == attestation_id
+                ):
+                    if matching_event is not None:
+                        raise RecoveryIntegrityError(
+                            "multiple reconciliation events reference the same attestation ID"
+                        )
+                    matching_event = event
+            if len(page) < 1000:
+                break
+
+        if matching_event is None:
+            raise RecoveryProtectionError("historical reconciliation attestation event was not found")
+        try:
+            attestation = ReconciliationAttestation.from_event_payload(matching_event["payload"])
+        except (TypeError, ValueError) as exc:
+            raise RecoveryIntegrityError("historical reconciliation attestation payload is invalid") from exc
+        if (
+            attestation.attestation_id != attestation_id
+            or attestation.record_id != current.record_id
+            or attestation.expected_record_version + 1 != matching_event["record_version"]
+            or matching_event["record_version"] != current.version
+            or matching_event["record_id"] != current.record_id
+            or matching_event["payload"].get("from_state") != PreparedCallState.UNKNOWN.value
+            or matching_event["payload"].get("to_state") != PreparedCallState.RECONCILED.value
+        ):
+            raise RecoveryIntegrityError("historical reconciliation event is not bound to the current record")
+        try:
+            result = verifier.verify_historical(
+                attestation, current, MappingProxyType(dict(matching_event)),
+                verified_at=checked_at.astimezone(timezone.utc),
+            )
+        except Exception as exc:
+            raise RecoveryProtectionError("historical reconciliation verifier failed") from exc
+        if result is not True:
+            raise RecoveryProtectionError("historical reconciliation attestation was not verified")
+        return True
 
     def list_events(self, record_id: str, *, after_event_id: int = 0, limit: int = 100) -> tuple[dict[str, Any], ...]:
         _required(record_id, "record_id")
