@@ -562,16 +562,15 @@ def test_temporal_reconciliation_verifier_rejects_event_outside_attestation_vali
             item.record_id, expected_version=claimed.version,
             new_state=PreparedCallState.UNKNOWN, reason_code="uncertain",
         )
-        issued = datetime.now(timezone.utc) - timedelta(minutes=10)
-        attestation = _matching_attestation(
-            unknown, issued_at=issued.isoformat(),
-            expires_at=(issued + timedelta(minutes=1)).isoformat(),
-        )
+        attestation = _matching_attestation(unknown)
         reconciled = store.reconcile_unknown(
             item.record_id, expected_version=unknown.version,
             attestation=attestation,
         )
-        event = store.list_events(item.record_id)[-1]
+        event = dict(store.list_events(item.record_id)[-1])
+        event["created_at"] = (
+            datetime.fromisoformat(attestation.expires_at) + timedelta(seconds=1)
+        ).isoformat()
         registry = Registry()
         verifier = TemporalReconciliationAttestationVerifier(registry)
         assert verifier.verify_historical(
