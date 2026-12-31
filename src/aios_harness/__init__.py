@@ -159,6 +159,8 @@ from .recovery import (
     ReconciliationAttestation,
     ReconciliationAttestationVerifier,
     HistoricalReconciliationAttestationVerifier,
+    TemporalReconciliationTrustRegistry,
+    TemporalReconciliationAttestationVerifier,
     ReconciliationDisposition,
     HMACSHA256RecordProtector,
     PreparedCallRecordProtector,
