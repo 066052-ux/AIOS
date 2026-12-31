@@ -91,3 +91,149 @@ def test_attestation_binds_version_and_evidence_manifest_in_signed_payload():
 
     assert original.canonical_payload() != changed_version.canonical_payload()
     assert original.canonical_payload() != changed_manifest.canonical_payload()
+
+
+# The verifier below is deliberately test-only. Production hosts must supply a
+# verifier backed by their issuer, authorization, and evidence trust services.
+class _AcceptTestAttestation:
+    def verify(self, attestation, record, *, now):
+        return attestation.signature == b"test-only-signature"
+
+
+def _recovery_record():
+    from aios_harness.recovery import PreparedCallRecoveryRecord, PreparedCallState
+    binding = {
+        "task_id": "task:1", "plan_id": "plan:1", "plan_version": 1,
+        "step_id": "step:1", "actor_ref": "actor:1", "scope": "tenant:1",
+        "tool_name": "crm", "tool_version": "v1", "action": "update",
+        "resource_ref": "customer:1", "side_effect_class": "consequential",
+        "arguments_digest": "a" * 64,
+    }
+    digest = __import__("hashlib").sha256(json.dumps(binding, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    now = datetime.now(timezone.utc).isoformat()
+    return PreparedCallRecoveryRecord(
+        record_id="recovery:1", run_id="run:1", task_id="task:1", plan_id="plan:1",
+        plan_version=1, step_id="step:1", actor_ref="actor:1", scope="tenant:1",
+        tool_name="crm", tool_version="v1", action="update", resource_ref="customer:1",
+        tool_spec_digest="b" * 64, argument_digest="a" * 64,
+        idempotency_key_digest=None, side_effect_class="consequential",
+        decision_ref="decision:1", decision_effect="require_approval",
+        decision_reason_code="approval_required", decision_request_digest=digest,
+        approval_ref=None, policy_version="policy:v1", state=PreparedCallState.PREPARED,
+        version=1, created_at=now, updated_at=now,
+    )
+
+
+def _matching_attestation(record, **updates):
+    issued = datetime.now(timezone.utc)
+    values = {
+        "attestation_id": "attestation:runtime:1", "record_id": record.record_id,
+        "expected_record_version": record.version, "run_id": record.run_id,
+        "task_id": record.task_id, "plan_id": record.plan_id,
+        "plan_version": record.plan_version, "step_id": record.step_id,
+        "tenant_scope": record.scope, "actor_ref": record.actor_ref,
+        "tool_name": record.tool_name, "tool_version": record.tool_version,
+        "action": record.action, "resource_ref": record.resource_ref,
+        "argument_digest": record.argument_digest, "tool_spec_digest": record.tool_spec_digest,
+        "approval_ref": record.approval_ref or "approval:1",
+        "reconciler_principal_ref": "principal:reviewer:1",
+        "authorization_grant_ref": "grant:reconcile:1",
+        "evidence_refs": ("evidence:crm:1",), "evidence_manifest_digest": "c" * 64,
+        "disposition": ReconciliationDisposition.EFFECT_CONFIRMED,
+        "finding_code": "external_effect_confirmed", "issued_at": issued.isoformat(),
+        "expires_at": (issued + timedelta(minutes=5)).isoformat(),
+        "issuer_key_id": "test:issuer:v1", "signature": b"test-only-signature",
+    }
+    values.update(updates)
+    return _attestation(**values)
+
+
+def test_generic_transition_cannot_enter_reconciled_and_does_not_reserve_event_id(tmp_path):
+    import sqlite3
+    from aios_harness.recovery import (
+        HMACSHA256RecordProtector, PreparedCallState, RecoveryTransitionError,
+        SQLitePreparedCallRecoveryStore,
+    )
+    path = str(tmp_path / "generic-reconcile.db")
+    with SQLitePreparedCallRecoveryStore(path, protector=HMACSHA256RecordProtector(b"r" * 32)) as db:
+        item = _recovery_record()
+        db.create(item)
+        waiting = db.transition(item.record_id, expected_version=1,
+            new_state=PreparedCallState.AWAITING_APPROVAL, reason_code="approval_requested", approval_ref="approval:1")
+        approved = db.transition(item.record_id, expected_version=waiting.version,
+            new_state=PreparedCallState.APPROVED, reason_code="approved")
+        claimed = db.transition(item.record_id, expected_version=approved.version,
+            new_state=PreparedCallState.EXECUTION_CLAIMED, reason_code="claimed")
+        unknown = db.transition(item.record_id, expected_version=claimed.version,
+            new_state=PreparedCallState.UNKNOWN, reason_code="uncertain")
+        before = sqlite3.connect(path).execute(
+            "SELECT high_water FROM prepared_call_recovery_event_id_allocator WHERE singleton=1").fetchone()[0]
+        with pytest.raises(RecoveryTransitionError, match="reconcile_unknown"):
+            db.transition(item.record_id, expected_version=unknown.version,
+                new_state=PreparedCallState.RECONCILED, reason_code="bypass")
+        after = sqlite3.connect(path).execute(
+            "SELECT high_water FROM prepared_call_recovery_event_id_allocator WHERE singleton=1").fetchone()[0]
+        assert after == before
+
+
+def test_reconcile_unknown_requires_host_verifier_and_commits_attested_event_atomically(tmp_path):
+    from aios_harness.recovery import (
+        HMACSHA256RecordProtector, PreparedCallState, RecoveryProtectionError,
+        SQLitePreparedCallRecoveryStore,
+    )
+    path = str(tmp_path / "attested-reconcile.db")
+    protector = HMACSHA256RecordProtector(b"s" * 32)
+    with SQLitePreparedCallRecoveryStore(path, protector=protector) as unconfigured:
+        item = _recovery_record()
+        unconfigured.create(item)
+        waiting = unconfigured.transition(item.record_id, expected_version=1,
+            new_state=PreparedCallState.AWAITING_APPROVAL, reason_code="approval_requested", approval_ref="approval:1")
+        approved = unconfigured.transition(item.record_id, expected_version=waiting.version,
+            new_state=PreparedCallState.APPROVED, reason_code="approved")
+        claimed = unconfigured.transition(item.record_id, expected_version=approved.version,
+            new_state=PreparedCallState.EXECUTION_CLAIMED, reason_code="claimed")
+        unknown = unconfigured.transition(item.record_id, expected_version=claimed.version,
+            new_state=PreparedCallState.UNKNOWN, reason_code="uncertain")
+        with pytest.raises(RecoveryProtectionError, match="not configured"):
+            unconfigured.reconcile_unknown(item.record_id, expected_version=unknown.version,
+                attestation=_matching_attestation(replace(unknown, approval_ref="approval:1")))
+    with SQLitePreparedCallRecoveryStore(path, protector=protector,
+            reconciliation_verifier=_AcceptTestAttestation()) as db:
+        unknown = db.get(item.record_id)
+        attestation = _matching_attestation(unknown)
+        reconciled = db.reconcile_unknown(item.record_id, expected_version=unknown.version,
+            attestation=attestation)
+        assert reconciled.state is PreparedCallState.RECONCILED
+        events = db.list_events(item.record_id)
+        assert events[-1]["event_type"] == "record.reconciled"
+        assert json.loads(events[-1]["payload_json"])["attestation_id"] == attestation.attestation_id
+        assert db.get(item.record_id) == reconciled
+
+
+def test_reconcile_unknown_rejects_unverified_and_expired_attestations(tmp_path):
+    from aios_harness.recovery import (
+        HMACSHA256RecordProtector, PreparedCallState, RecoveryProtectionError,
+        SQLitePreparedCallRecoveryStore,
+    )
+    protector = HMACSHA256RecordProtector(b"t" * 32)
+    with SQLitePreparedCallRecoveryStore(str(tmp_path / "reject.db"), protector=protector,
+            reconciliation_verifier=_AcceptTestAttestation()) as db:
+        item = _recovery_record()
+        db.create(item)
+        waiting = db.transition(item.record_id, expected_version=1,
+            new_state=PreparedCallState.AWAITING_APPROVAL, reason_code="approval_requested", approval_ref="approval:1")
+        approved = db.transition(item.record_id, expected_version=waiting.version,
+            new_state=PreparedCallState.APPROVED, reason_code="approved")
+        claimed = db.transition(item.record_id, expected_version=approved.version,
+            new_state=PreparedCallState.EXECUTION_CLAIMED, reason_code="claimed")
+        unknown = db.transition(item.record_id, expected_version=claimed.version,
+            new_state=PreparedCallState.UNKNOWN, reason_code="uncertain")
+        bad_signature = _matching_attestation(unknown, signature=b"not-trusted")
+        with pytest.raises(RecoveryProtectionError, match="not verified"):
+            db.reconcile_unknown(item.record_id, expected_version=unknown.version, attestation=bad_signature)
+        expired = _matching_attestation(unknown,
+            issued_at=(datetime.now(timezone.utc)-timedelta(minutes=10)).isoformat(),
+            expires_at=(datetime.now(timezone.utc)-timedelta(minutes=1)).isoformat())
+        with pytest.raises(RecoveryProtectionError, match="not currently valid"):
+            db.reconcile_unknown(item.record_id, expected_version=unknown.version, attestation=expired)
+        assert db.get(item.record_id).state is PreparedCallState.UNKNOWN
