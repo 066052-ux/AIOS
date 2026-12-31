@@ -3226,7 +3226,7 @@ def test_terminal_checkpoint_cas_conflict_with_nonterminal_latest_returns_confli
     )
 
     assert result.classification is RestartRecoveryClass.CONFLICT
-    assert result.reason_code == "terminal_checkpoint_state_mismatch"
+    assert result.reason_code == "terminal_recovery_checkpoint_state_mismatch"
     assert result.checkpoint_repaired is False
     latest = checkpoints.load(request.run_id)
     assert latest.run.state is RunState.RUNNING
