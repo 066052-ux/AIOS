@@ -967,6 +967,40 @@ def test_h004_revocation_is_synchronized_and_checkpoint_cancelled(tmp_path):
     assert adapter.calls == []
 
 
+@pytest.mark.parametrize(
+    "terminal_state",
+    [
+        PreparedCallState.REJECTED,
+        PreparedCallState.REVOKED,
+        PreparedCallState.EXPIRED,
+    ],
+)
+def test_terminal_d3_state_with_pending_h004_approval_fails_closed_without_checkpoint_repair(
+    tmp_path, terminal_state,
+):
+    case = make_case(tmp_path)
+    _, approval, adapter, _, recovery, checkpoints, request, pending, _, _ = case
+    # Deliberately create a cross-store disagreement: D3 says terminal while
+    # H004 still says PENDING. Reconciliation must not repair H002 from D3 alone.
+    recovery.transition(
+        pending.recovery_record_id,
+        expected_version=2,
+        new_state=terminal_state,
+        reason_code="injected_terminal_approval_mismatch",
+    )
+    before = checkpoints.load(request.run_id)
+
+    result = reconcile(case)
+
+    after = checkpoints.load(request.run_id)
+    assert result.classification is RestartRecoveryClass.CONFLICT
+    assert result.reason_code == "terminal_approval_state_mismatch"
+    assert result.checkpoint_repaired is False
+    assert after == before
+    assert approval.get(pending.approval_ref).status is ApprovalStatus.PENDING
+    assert adapter.calls == []
+
+
 def test_d3_approved_with_h004_pending_is_conflict(tmp_path):
     case = make_case(tmp_path)
     _, approval, adapter, _, recovery, _, request, pending, record, reconciler = case
