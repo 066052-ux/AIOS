@@ -3188,6 +3188,54 @@ def test_e4_two_processes_run_full_reconciler_concurrently_and_converge_unknown(
         ),
     ],
 )
+def test_terminal_checkpoint_cas_conflict_with_nonterminal_latest_returns_conflict(tmp_path):
+    from aios_harness.kernel import CheckpointConflict
+
+    case = make_case(tmp_path)
+    _, approval, adapter, _, recovery, checkpoints, request, pending, record, reconciler = case
+    approval.approve(pending.approval_ref, approver_ref="approver:1")
+    recovery.transition(
+        pending.recovery_record_id, expected_version=2,
+        new_state=PreparedCallState.APPROVED, reason_code="approved",
+    )
+    recovery.transition(
+        pending.recovery_record_id, expected_version=3,
+        new_state=PreparedCallState.EXECUTION_CLAIMED, reason_code="claimed",
+    )
+    _consume_approval_for_case(case)
+    recovery.transition(
+        pending.recovery_record_id, expected_version=4,
+        new_state=PreparedCallState.SUCCEEDED, reason_code="adapter_succeeded",
+    )
+    _move_checkpoint_to_running(case)
+
+    class ConflictingCheckpointStore:
+        def load(self, run_id):
+            return checkpoints.load(run_id)
+
+        def save(self, checkpoint, *, expected_version):
+            raise CheckpointConflict("injected concurrent checkpoint version change")
+
+    conflicted = RestartRecoveryReconciler(
+        recovery_store=recovery, approval_service=approval,
+        checkpoint_store=ConflictingCheckpointStore(),
+    )
+    result = conflicted.reconcile(
+        pending.recovery_record_id, request.tool_request,
+        tool_spec_digest=record.tool_spec_digest, policy_version="policy:e2:v1",
+    )
+
+    assert result.classification is RestartRecoveryClass.CONFLICT
+    assert result.reason_code == "terminal_checkpoint_state_mismatch"
+    assert result.checkpoint_repaired is False
+    latest = checkpoints.load(request.run_id)
+    assert latest.run.state is RunState.RUNNING
+    assert latest.steps[0].state is StepState.RUNNING
+    assert recovery.get(pending.recovery_record_id).state is PreparedCallState.SUCCEEDED
+    assert approval.get(pending.approval_ref).status is ApprovalStatus.CONSUMED
+    assert adapter.calls == []
+
+
 def test_e4_two_processes_reconcile_terminal_checkpoint_and_converge(
     tmp_path, terminal_state, expected_classification, expected_run, expected_step, reason,
 ):
