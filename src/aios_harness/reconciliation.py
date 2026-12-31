@@ -189,7 +189,11 @@ class RestartRecoveryReconciler:
             )
 
         if record.state is PreparedCallState.RECONCILED:
-            if approval is None or approval.status is not ApprovalStatus.CONSUMED:
+            if (
+                approval is None
+                or approval.status is not ApprovalStatus.CONSUMED
+                or not self._approval_binding_matches(record, approval)
+            ):
                 return self._result(
                     record, None if approval is None else approval.status, checkpoint,
                     RestartRecoveryClass.CONFLICT,
