@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+import multiprocessing
 
 import pytest
 
@@ -143,3 +144,80 @@ def test_retention_store_rejects_invalid_policy_and_batch_limit(tmp_path):
         store.preview_purge(now=now, retention_seconds=float("nan"))
     with pytest.raises(ValueError, match="limit"):
         store.purge_expired(now=now, retention_seconds=10, limit=0)
+
+
+
+def _concurrent_hold_or_purge(database, event_id, operation, start_event, results, now_iso):
+    outbox = SQLiteAuditOutbox(database)
+    store = SQLiteAuditRetentionStore(outbox)
+    now = datetime.fromisoformat(now_iso)
+    start_event.wait(10)
+    try:
+        if operation == "hold":
+            store.set_legal_hold(
+                event_id, held=True, actor_code="legal_operator",
+                reason_code="concurrent_hold", at=now,
+            )
+            results.put(("hold", "committed"))
+        else:
+            report = store.purge_expired(
+                now=now + timedelta(seconds=20), retention_seconds=5,
+            )
+            results.put(("purge", report.purged_count))
+    except AuditRetentionStoreError:
+        results.put((operation, "rejected_after_purge"))
+
+
+def test_legal_hold_and_purge_serialize_across_processes(tmp_path):
+    ctx = multiprocessing.get_context("spawn")
+    database = str(tmp_path / "retention-race.db")
+    outbox = SQLiteAuditOutbox(database)
+    t0 = datetime.now(timezone.utc)
+    _deliver(outbox, "audit:retention:race", t0)
+    store = SQLiteAuditRetentionStore(outbox)
+    store.set_legal_hold(
+        "audit:retention:race", held=False, actor_code="retention_operator",
+        reason_code="initially_clear", at=t0 + timedelta(seconds=2),
+    )
+
+    start_event = ctx.Event()
+    results = ctx.Queue()
+    processes = [
+        ctx.Process(
+            target=_concurrent_hold_or_purge,
+            args=(database, "audit:retention:race", operation, start_event, results, t0.isoformat()),
+        )
+        for operation in ("hold", "purge")
+    ]
+    for process in processes:
+        process.start()
+    start_event.set()
+    observed = [results.get(timeout=20), results.get(timeout=20)]
+    for process in processes:
+        process.join(20)
+        assert process.exitcode == 0
+    assert {item[0] for item in observed} == {"hold", "purge"}
+
+    with outbox._db() as db:
+        exists = db.execute(
+            "SELECT 1 FROM aios_audit_outbox WHERE event_id=?",
+            ("audit:retention:race",),
+        ).fetchone() is not None
+        tombstoned = db.execute(
+            "SELECT 1 FROM aios_audit_purge_tombstones WHERE event_id=?",
+            ("audit:retention:race",),
+        ).fetchone() is not None
+        hold = db.execute(
+            "SELECT hold_state FROM aios_audit_legal_hold WHERE event_id=?",
+            ("audit:retention:race",),
+        ).fetchone()
+
+    if ("hold", "committed") in observed:
+        assert exists is True
+        assert tombstoned is False
+        assert hold["hold_state"] == "held"
+    else:
+        assert ("hold", "rejected_after_purge") in observed
+        assert exists is False
+        assert tombstoned is True
+        assert hold is None
