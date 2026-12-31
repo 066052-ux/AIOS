@@ -3690,15 +3690,13 @@ def test_recovery_aborted_terminal_state_rejects_all_outgoing_transitions_withou
             reason_code="terminal-transition-test",
         )
         before_events = store.list_events(record.record_id)
-        with pytest.raises(Exception) as error:
+        with pytest.raises(RecoveryTransitionError):
             store.transition(
                 record.record_id,
                 expected_version=terminal.version,
                 new_state=target,
                 reason_code="invalid-terminal-transition-test",
             )
-        from aios_harness.recovery import RecoveryTransitionError
-        assert isinstance(error.value, RecoveryTransitionError)
         current = store.get(record.record_id)
         assert current.state is PreparedCallState.ABORTED
         assert current.version == terminal.version
