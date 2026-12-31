@@ -3207,8 +3207,8 @@ def test_unknown_checkpoint_cas_conflict_with_nonterminal_latest_returns_conflic
         tool_spec_digest=record.tool_spec_digest, policy_version="policy:e2:v1",
     )
 
-    assert result.classification is RestartRecoveryClass.CONFLICT
-    assert result.reason_code == "unknown_recovery_checkpoint_state_mismatch"
+    assert result.classification is RestartRecoveryClass.UNKNOWN_RECONCILE
+    assert result.reason_code == "explicit_reconciliation_required"
     assert result.checkpoint_repaired is False
     assert recovery.get(pending.recovery_record_id).state is PreparedCallState.UNKNOWN
     latest = checkpoints.load(request.run_id)
