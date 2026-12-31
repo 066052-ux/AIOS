@@ -2993,6 +2993,16 @@ class SQLitePreparedCallRecoveryStore:
                 raise RecoveryProtectionError("reconciliation attestation verifier failed") from exc
             if verified is not True:
                 raise RecoveryProtectionError("reconciliation attestation was not verified")
+            with self._lock:
+                prior_reconciliations = self._db.execute(
+                    "SELECT payload_json FROM prepared_call_recovery_events "
+                    "WHERE event_type = 'record.reconciled'"
+                ).fetchall()
+            if any(
+                json.loads(item["payload_json"]).get("attestation_id") == attestation.attestation_id
+                for item in prior_reconciliations
+            ):
+                raise RecoveryTransitionError("reconciliation attestation has already been consumed")
             payload = _reconciliation_event_payload(attestation, from_state=current.state)
             event_id = self._reserve_event_id()
             return self._transition_with_prepared_authentication(
