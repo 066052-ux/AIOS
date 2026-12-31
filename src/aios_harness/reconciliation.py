@@ -17,7 +17,7 @@ from .gateway import ToolRequest
 from .kernel import CheckpointConflict, CheckpointStore, ExecutionCheckpoint
 from .recovery import (
     PreparedCallRecoveryRecord, PreparedCallState,
-    RecoveryRecordNotFound, SQLitePreparedCallRecoveryStore,
+    RecoveryRecordNotFound, RecoveryVersionConflict, SQLitePreparedCallRecoveryStore,
 )
 from .state import RunState, StepState, transition_run, transition_step
 
@@ -136,11 +136,17 @@ class RestartRecoveryReconciler:
                     record, approval.status, checkpoint,
                     RestartRecoveryClass.CONFLICT, "claimed_approval_binding_mismatch", False,
                 )
-            updated = self.recovery_store.transition(
-                record.record_id, expected_version=record.version,
-                new_state=PreparedCallState.UNKNOWN,
-                reason_code="process_restart_during_execution_claim",
-            )
+            try:
+                updated = self.recovery_store.transition(
+                    record.record_id, expected_version=record.version,
+                    new_state=PreparedCallState.UNKNOWN,
+                    reason_code="process_restart_during_execution_claim",
+                )
+            except RecoveryVersionConflict:
+                latest = self.recovery_store.get(record.record_id)
+                if latest.state is not PreparedCallState.UNKNOWN:
+                    raise
+                updated = latest
             repaired = self._repair_unknown_checkpoint(checkpoint, updated)
             fresh = self.checkpoint_store.load(record.run_id)
             return self._result(
