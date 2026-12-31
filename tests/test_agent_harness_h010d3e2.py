@@ -3175,7 +3175,22 @@ def test_e4_two_processes_run_full_reconciler_concurrently_and_converge_unknown(
 
     assert adapter.calls == []
 
-def test_e4_two_processes_reconcile_terminal_checkpoint_and_converge(tmp_path):
+@pytest.mark.parametrize(
+    ("terminal_state", "expected_classification", "expected_run", "expected_step", "reason"),
+    [
+        (
+            PreparedCallState.SUCCEEDED, RestartRecoveryClass.SUCCEEDED,
+            RunState.SUCCEEDED, StepState.SUCCEEDED, "adapter_succeeded",
+        ),
+        (
+            PreparedCallState.FAILED, RestartRecoveryClass.FAILED,
+            RunState.FAILED, StepState.FAILED, "adapter_failed",
+        ),
+    ],
+)
+def test_e4_two_processes_reconcile_terminal_checkpoint_and_converge(
+    tmp_path, terminal_state, expected_classification, expected_run, expected_step, reason,
+):
     case = make_case(tmp_path)
     _, approval, adapter, _, recovery, checkpoints, request, pending, record, _ = case
     approval.approve(pending.approval_ref, approver_ref="approver:1")
@@ -3190,7 +3205,7 @@ def test_e4_two_processes_reconcile_terminal_checkpoint_and_converge(tmp_path):
     _consume_approval_for_case(case)
     recovery.transition(
         pending.recovery_record_id, expected_version=4,
-        new_state=PreparedCallState.SUCCEEDED, reason_code="adapter_succeeded",
+        new_state=terminal_state, reason_code=reason,
     )
     _move_checkpoint_to_running(case)
 
@@ -3223,18 +3238,18 @@ def test_e4_two_processes_reconcile_terminal_checkpoint_and_converge(tmp_path):
         assert worker.exitcode == 0
 
     assert all(result[0] == "success" for result in results), results
-    assert all(result[1] == RestartRecoveryClass.SUCCEEDED.value for result in results)
-    assert all(result[2] == PreparedCallState.SUCCEEDED.value for result in results)
-    assert all(result[3] == RunState.SUCCEEDED.value for result in results)
+    assert all(result[1] == expected_classification.value for result in results)
+    assert all(result[2] == terminal_state.value for result in results)
+    assert all(result[3] == expected_run.value for result in results)
     assert sum(bool(result[4]) for result in results) == 1
 
     reopened_recovery, reopened_approval, reopened_checkpoints = _reopen_e4_stores(tmp_path)
     try:
         persisted = reopened_recovery.get(pending.recovery_record_id)
         checkpoint = reopened_checkpoints.load(request.run_id)
-        assert persisted.state is PreparedCallState.SUCCEEDED
-        assert checkpoint.run.state is RunState.SUCCEEDED
-        assert checkpoint.steps[0].state is StepState.SUCCEEDED
+        assert persisted.state is terminal_state
+        assert checkpoint.run.state is expected_run
+        assert checkpoint.steps[0].state is expected_step
         assert reopened_approval.get(pending.approval_ref).status is ApprovalStatus.CONSUMED
     finally:
         reopened_recovery.close()
