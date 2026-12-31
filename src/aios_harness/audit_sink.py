@@ -84,7 +84,7 @@ class HttpAuditSink:
             if not isinstance(supplied, Mapping):
                 raise AuditSinkDeliveryError("sink_auth_headers_invalid")
             for key, value in supplied.items():
-                if not isinstance(key, str) or not isinstance(value, str) or not key or "\r" in key or "\n" in key or "\r" in value or "\n" in value:
+                if not isinstance(key, str) or not isinstance(value, str) or not key or not key.replace("-", "").replace("_", "").isalnum() or "\r" in key or "\n" in key or "\r" in value or "\n" in value:
                     raise AuditSinkDeliveryError("sink_auth_headers_invalid")
                 if key.lower() in {"content-type", "idempotency-key"}:
                     raise AuditSinkDeliveryError("sink_auth_header_conflict")
