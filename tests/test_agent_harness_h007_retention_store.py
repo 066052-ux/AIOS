@@ -220,7 +220,9 @@ def test_legal_hold_and_purge_serialize_across_processes(tmp_path):
         assert ("hold", "rejected_after_purge") in observed
         assert exists is False
         assert tombstoned is True
-        assert hold is None
+        # The earlier explicit clear decision remains in the append-only hold ledger;
+        # the rejected late hold must not rewrite it after the event was purged.
+        assert hold["hold_state"] == "clear"
 
 
 
