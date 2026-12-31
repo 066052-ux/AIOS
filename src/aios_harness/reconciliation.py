@@ -14,7 +14,7 @@ from typing import Any
 
 from .approval import ApprovalNotFound, ApprovalService, ApprovalStatus
 from .gateway import ToolRequest
-from .kernel import CheckpointStore, ExecutionCheckpoint
+from .kernel import CheckpointConflict, CheckpointStore, ExecutionCheckpoint
 from .recovery import (
     PreparedCallRecoveryRecord, PreparedCallState,
     RecoveryRecordNotFound, SQLitePreparedCallRecoveryStore,
@@ -151,12 +151,21 @@ class RestartRecoveryReconciler:
 
         if record.state is PreparedCallState.UNKNOWN:
             repaired = self._repair_unknown_checkpoint(checkpoint, record)
-            fresh = self.checkpoint_store.load(record.run_id) if repaired else checkpoint
+            fresh = self.checkpoint_store.load(record.run_id)
+            already_repaired = (
+                fresh is not None
+                and fresh.run.state is RunState.FAILED
+                and any(
+                    step.step_id == record.step_id and step.state is StepState.UNKNOWN
+                    for step in fresh.steps
+                )
+            )
             return self._result(
                 record, None if approval is None else approval.status, fresh,
                 RestartRecoveryClass.UNKNOWN_RECONCILE,
-                "explicit_reconciliation_required" if not repaired
-                else "unknown_checkpoint_repaired_without_replay",
+                "unknown_checkpoint_repaired_without_replay" if repaired
+                else "unknown_checkpoint_already_repaired_no_replay" if already_repaired
+                else "explicit_reconciliation_required",
                 repaired,
             )
 
@@ -351,7 +360,19 @@ class RestartRecoveryReconciler:
             steps=tuple(updated_step if s.step_id == record.step_id else s for s in checkpoint.steps),
             checkpoint_version=checkpoint.checkpoint_version + 1,
         )
-        self.checkpoint_store.save(updated, expected_version=checkpoint.checkpoint_version)
+        try:
+            self.checkpoint_store.save(updated, expected_version=checkpoint.checkpoint_version)
+        except CheckpointConflict:
+            latest = self.checkpoint_store.load(record.run_id)
+            if latest is not None:
+                latest_steps = [s for s in latest.steps if s.step_id == record.step_id]
+                if (
+                    latest.run.state is RunState.FAILED
+                    and len(latest_steps) == 1
+                    and latest_steps[0].state is StepState.UNKNOWN
+                ):
+                    return False
+            raise
         return True
 
     def _repair_terminal_checkpoint(
@@ -388,7 +409,19 @@ class RestartRecoveryReconciler:
             steps=tuple(updated_step if s.step_id == record.step_id else s for s in checkpoint.steps),
             checkpoint_version=checkpoint.checkpoint_version + 1,
         )
-        self.checkpoint_store.save(updated, expected_version=checkpoint.checkpoint_version)
+        try:
+            self.checkpoint_store.save(updated, expected_version=checkpoint.checkpoint_version)
+        except CheckpointConflict:
+            latest = self.checkpoint_store.load(record.run_id)
+            if latest is not None:
+                latest_steps = [s for s in latest.steps if s.step_id == record.step_id]
+                if (
+                    latest.run.state is target_run
+                    and len(latest_steps) == 1
+                    and latest_steps[0].state is target_step
+                ):
+                    return False
+            raise
         return True
 
     @staticmethod
