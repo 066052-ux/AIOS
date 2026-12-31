@@ -745,7 +745,7 @@ def test_remote_reconciliation_signs_dedicated_event_and_rejects_cross_record_re
 
 
 def test_remote_reconciliation_signing_failure_preserves_unknown_record_and_heads(tmp_path):
-    signer = _Signer(fail_at=3)
+    signer = _Signer()
     verifier = _Verifier()
     db = _open_store(
         tmp_path, name="remote-reconcile-sign-failure.db", signer=signer,
@@ -766,6 +766,7 @@ def test_remote_reconciliation_signing_failure_preserves_unknown_record_and_head
         ).fetchone())
         signer.calls.clear()
         signer.transaction_states.clear()
+        signer.fail_at = 3
 
         with pytest.raises(RuntimeError, match="simulated KMS signing failure"):
             db.reconcile_unknown(
