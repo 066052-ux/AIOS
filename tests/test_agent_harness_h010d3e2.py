@@ -3934,3 +3934,59 @@ def test_e4_reconciled_recovery_requires_consumed_approval(tmp_path, approval_st
     assert checkpoints.load(request.run_id) == checkpoint_before
     assert recovery.get(pending.recovery_record_id).state is PreparedCallState.RECONCILED
     assert adapter.calls == []
+
+def test_e4_reconciled_recovery_rejects_consumed_but_wrong_approval_binding(tmp_path):
+    case = make_case(tmp_path)
+    _, approval, adapter, _, recovery, checkpoints, request, pending, record, _ = case
+    approval.approve(pending.approval_ref, approver_ref="approver:1")
+    recovery.transition(
+        pending.recovery_record_id, expected_version=2,
+        new_state=PreparedCallState.APPROVED, reason_code="approved",
+    )
+    recovery.transition(
+        pending.recovery_record_id, expected_version=3,
+        new_state=PreparedCallState.EXECUTION_CLAIMED, reason_code="claimed",
+    )
+    _consume_approval_for_case(case)
+    recovery.transition(
+        pending.recovery_record_id, expected_version=4,
+        new_state=PreparedCallState.UNKNOWN, reason_code="interrupted",
+    )
+    unknown = recovery.get(pending.recovery_record_id)
+    recovery.reconcile_unknown(
+        pending.recovery_record_id, expected_version=unknown.version,
+        attestation=_test_attestation(unknown),
+    )
+    checkpoint_before = checkpoints.load(request.run_id)
+    actual_approval = approval.get(pending.approval_ref)
+    assert actual_approval.status is ApprovalStatus.CONSUMED
+    mismatched_approval = replace(actual_approval, decision_ref="decision:other")
+
+    class MismatchedApprovalService:
+        def get(self, approval_ref):
+            assert approval_ref == pending.approval_ref
+            return mismatched_approval
+
+        def expire_if_due(self, approval_ref):
+            assert approval_ref == pending.approval_ref
+            return mismatched_approval
+
+    reconciler = RestartRecoveryReconciler(
+        recovery_store=recovery,
+        approval_service=MismatchedApprovalService(),
+        checkpoint_store=checkpoints,
+    )
+    result = reconciler.reconcile(
+        pending.recovery_record_id, request.tool_request,
+        tool_spec_digest=record.tool_spec_digest, policy_version="policy:e2:v1",
+    )
+
+    assert result.classification is RestartRecoveryClass.CONFLICT
+    assert result.reason_code == "reconciled_record_requires_matching_consumed_approval"
+    assert result.recovery_state is PreparedCallState.RECONCILED
+    assert result.approval_status is ApprovalStatus.CONSUMED
+    assert result.checkpoint_repaired is False
+    assert checkpoints.load(request.run_id) == checkpoint_before
+    assert recovery.get(pending.recovery_record_id).state is PreparedCallState.RECONCILED
+    assert adapter.calls == []
+
