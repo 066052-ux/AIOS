@@ -380,3 +380,32 @@ Required controls before enabling deletion:
 8. **Data minimization:** retain only allowlisted metadata; never add raw payloads or credentials to make retention easier.
 
 Acceptance tests must cover exact expiry boundaries, active/released holds, unknown hold state, nonterminal statuses, concurrent hold creation versus purge, replay after restore, and bounded batch behavior. Until those tests and an explicit jurisdiction-specific policy exist, the safe behavior is **retain; do not delete**.
+
+
+## H010-D3-E4 evidence refresh (2026-12-31)
+
+The current integration branch contains additional E2/E3/E4 recovery tests beyond the historical inventory above. The latest exact PR-head repository CI evidence available at this refresh is:
+
+- PR #172 head: `59f8787d27f989e3e09384f48a43ed79eb2fe4f8`.
+- KEE CI: [run 52898115486](https://github.com/066052-ux/AIOS/actions/runs/52898115486).
+- Result: **890 passed in 9.72s; 0 failed**.
+- This is full-suite CI evidence for that exact PR head; it does not convert uncovered acceptance rows into PASS.
+
+### Additional executable E4 coverage present on the current integration branch
+
+- `test_e4_two_independent_runtime_instances_race_claim_once`: independent Runtime instances contend for the shared durable claim; this is not, by itself, a cross-process proof.
+- `test_e4_spawned_processes_race_d3_claim_at_most_once`: spawned processes contend for the same D3 claim.
+- `test_e4_d3_claim_write_failure_discards_restored_h003_without_invoking_adapter`: claim persistence failure must discard the restored capability and prevent adapter invocation.
+- `test_e4_running_checkpoint_persist_failure_after_claim_never_invokes_adapter`: a failed RUNNING checkpoint after claim must not invoke the adapter.
+- `test_e4_terminal_recovery_persistence_failure_after_adapter_is_not_replayed`: terminal persistence failure after adapter return is treated as uncertain, not replayed.
+- `test_e4_spawned_process_killed_after_claim_before_adapter_is_not_replayed` and `test_e4_spawned_process_killed_after_adapter_return_before_terminal_is_not_replayed`: selected process-kill boundaries are covered.
+- `test_e4_h004_revoked_after_durable_claim_blocks_adapter_invocation`, `test_e4_h004_expired_during_restore_discards_h003_before_d3_claim`, and `test_e4_h004_consumption_storage_failure_after_claim_never_invokes_adapter`: selected approval revocation/expiry/consumption boundaries are covered.
+- `test_e4_terminal_checkpoint_persist_failure_is_repaired_from_d3_without_replay` and `test_e4_h006_evaluation_failure_after_terminal_checkpoint_does_not_replay`: selected post-execution recovery boundaries are covered.
+- `test_e4_restart_discards_h003_capability_when_h004_read_fails`, `test_e4_restart_restore_authorization_failure_never_registers_h003`, and `test_e4_restart_discards_h003_and_marks_claim_unknown_when_checkpoint_read_fails`: selected restore and cleanup failures are covered.
+- Recovery key rotation and historical-key verification are covered by `test_recovery_store_verifies_mixed_historical_and_active_key_versions`, `test_recovery_v4_migration_preserves_old_key_when_active_key_rotates`, and `test_recovery_store_unknown_historical_key_fails_closed`.
+
+### Status discipline
+
+The above tests cover specific named boundaries only. The following remain **UNVERIFIED** until dedicated deterministic tests and exact-head CI evidence are recorded: exhaustive failure injection at every pre-claim write boundary; repeated multi-process H004 revoke/expiry races at each restore/claim interleaving; full tampering matrix across HMAC, argument/request digest, ToolSpec fingerprint, policy version, approval binding and checkpoint identity; every durable-write crash boundary; cross-database atomicity between H004, D3 and H002; production audit-sink failure integration; and operational recovery procedures.
+
+The guarantee remains **at-most-once adapter invocation after a durable D3 claim**, with ambiguous outcomes requiring reconciliation. This is not exactly-once external effect: an adapter or downstream provider may commit an effect before the process loses its response. Production enablement still requires host authorization, secret/key management, durable database operations, monitoring, recovery runbooks, and deployment-specific acceptance.
