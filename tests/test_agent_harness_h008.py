@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+import multiprocessing
 from dataclasses import replace
 from datetime import datetime, timezone
 import sqlite3
@@ -174,7 +175,71 @@ def test_concurrent_checkpoint_writers_use_database_compare_and_set(tmp_path):
     store_b.close()
 
 
-def test_timeout_must_be_finite(tmp_path):
+
+def _save_checkpoint_in_process(db, checkpoint, expected_version, start, results):
+    store = SQLiteCheckpointStore(db)
+    try:
+        if not start.wait(timeout=15):
+            raise TimeoutError("checkpoint CAS race start barrier timed out")
+        try:
+            store.save(checkpoint, expected_version=expected_version)
+            results.put("saved")
+        except CheckpointConflict:
+            results.put("conflict")
+    finally:
+        store.close()
+
+
+
+def test_checkpoint_cas_serializes_independent_process_writers(tmp_path):
+    db = str(tmp_path / "cross-process-cas.sqlite3")
+    store = SQLiteCheckpointStore(db)
+    result = make_result(store)
+    next_checkpoint = replace(
+        result.checkpoint,
+        checkpoint_version=result.checkpoint.checkpoint_version + 1,
+    )
+    store.close()
+
+    context = multiprocessing.get_context("spawn")
+    start = context.Event()
+    results = context.Queue()
+    workers = [
+        context.Process(
+            target=_save_checkpoint_in_process,
+            args=(db, next_checkpoint, result.checkpoint.checkpoint_version, start, results),
+        )
+        for _ in range(2)
+    ]
+    try:
+        for worker in workers:
+            worker.start()
+        start.set()
+        outcomes = [results.get(timeout=30) for _ in workers]
+        for worker in workers:
+            worker.join(timeout=15)
+            if worker.is_alive():
+                worker.terminate()
+                worker.join(timeout=5)
+                pytest.fail("checkpoint CAS worker did not exit")
+            assert worker.exitcode == 0
+
+        assert sorted(outcomes) == ["conflict", "saved"]
+        reopened = SQLiteCheckpointStore(db)
+        try:
+            persisted = reopened.load("durable")
+            assert persisted == next_checkpoint
+            events = reopened.list_events("durable")
+            assert [event["checkpoint_version"] for event in events] == [1, 2]
+            assert len(events) == 2
+        finally:
+            reopened.close()
+    finally:
+        for worker in workers:
+            if worker.is_alive():
+                worker.terminate()
+                worker.join(timeout=5)
+
     with pytest.raises(ValueError, match="finite"):
         SQLiteCheckpointStore(str(tmp_path / "nan.sqlite3"), timeout_seconds=float("nan"))
     with pytest.raises(ValueError, match="finite"):
