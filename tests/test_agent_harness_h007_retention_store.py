@@ -257,3 +257,32 @@ def test_purge_transaction_rolls_back_tombstone_when_delete_fails(tmp_path):
         ).fetchone() is not None
     assert event_exists is True
     assert tombstone_exists is False
+
+
+
+def test_outbox_schema_v1_upgrades_without_losing_existing_events(tmp_path):
+    database = str(tmp_path / "retention-schema-upgrade.db")
+    outbox = SQLiteAuditOutbox(database)
+    now = datetime.now(timezone.utc)
+    outbox.enqueue(AuditEnvelope(
+        "audit:migration:preserve", "tool.completed", now,
+        {"component": "tool_gateway", "outcome": "succeeded"},
+    ))
+    with outbox._db() as db:
+        db.execute("DROP TABLE aios_audit_purge_tombstones")
+        db.execute("PRAGMA user_version=1")
+
+    upgraded = SQLiteAuditOutbox(database)
+    with upgraded._db() as db:
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        tombstones = db.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='aios_audit_purge_tombstones'"
+        ).fetchone()
+        preserved = db.execute(
+            "SELECT event_type FROM aios_audit_outbox WHERE event_id=?",
+            ("audit:migration:preserve",),
+        ).fetchone()
+
+    assert version == 2
+    assert tombstones is not None
+    assert preserved["event_type"] == "tool.completed"
