@@ -694,3 +694,98 @@ def test_temporal_key_and_grant_validity_intervals_are_start_inclusive_end_exclu
     assert grant.valid_at_issuance(end - timedelta(microseconds=1)) is True
     assert key.valid_at_issuance(end) is False
     assert grant.valid_at_issuance(end) is False
+
+
+def test_temporal_issuer_key_resolver_requires_one_version_valid_at_issuance():
+    from aios_harness.recovery import IssuerKeyVersion, TemporalIssuerKeyResolver, RecoveryProtectionError
+
+    start = datetime(2026, 5, 1, tzinfo=timezone.utc)
+    first = IssuerKeyVersion(
+        key_id="issuer:rotating", version=1, algorithm="ed25519",
+        key_material_digest="1" * 64, valid_from=start,
+        valid_until=start + timedelta(days=10),
+    )
+    second = IssuerKeyVersion(
+        key_id="issuer:rotating", version=2, algorithm="ed25519",
+        key_material_digest="2" * 64, valid_from=start + timedelta(days=10),
+    )
+    resolver = TemporalIssuerKeyResolver((first, second))
+    assert resolver.resolve(
+        "issuer:rotating", issued_at=start + timedelta(days=2)
+    ) is first
+    assert resolver.resolve(
+        "issuer:rotating", issued_at=start + timedelta(days=10)
+    ) is second
+    overlapping = replace(second, valid_from=start + timedelta(days=5))
+    ambiguous = TemporalIssuerKeyResolver((first, overlapping))
+    with pytest.raises(RecoveryProtectionError, match="ambiguous"):
+        ambiguous.resolve(
+            "issuer:rotating", issued_at=start + timedelta(days=7)
+        )
+
+
+def test_temporal_authorization_resolver_binds_principal_tenant_action_and_time():
+    from aios_harness.recovery import (
+        AuthorizationGrantVersion, TemporalAuthorizationResolver,
+        RecoveryProtectionError,
+    )
+
+    start = datetime(2026, 6, 1, tzinfo=timezone.utc)
+    grant = AuthorizationGrantVersion(
+        principal_ref="principal:crm", grant_ref="grant:crm",
+        version=4, tenant_scope="tenant:acme", policy_version="policy:9",
+        allowed_actions=("crm.read", "crm.update"), valid_from=start,
+        revoked_at=start + timedelta(days=5),
+    )
+    resolver = TemporalAuthorizationResolver((grant,))
+    assert resolver.resolve(
+        "principal:crm", "grant:crm", "tenant:acme", "crm.update",
+        issued_at=start + timedelta(days=2),
+    ) is grant
+    for args, at in (
+        (("principal:other", "grant:crm", "tenant:acme", "crm.update"), start),
+        (("principal:crm", "grant:crm", "tenant:other", "crm.update"), start),
+        (("principal:crm", "grant:crm", "tenant:acme", "crm.delete"), start),
+        (("principal:crm", "grant:crm", "tenant:acme", "crm.update"), start + timedelta(days=5)),
+    ):
+        with pytest.raises(RecoveryProtectionError):
+            resolver.resolve(*args, issued_at=at)
+
+
+def test_temporal_evidence_resolver_checks_manifest_digest_refs_and_observation_time():
+    from aios_harness.recovery import (
+        EvidenceManifestVersion, TemporalEvidenceResolver, RecoveryProtectionError,
+    )
+
+    observed = datetime(2026, 7, 1, tzinfo=timezone.utc)
+    entry_time = observed.isoformat()
+    manifest = EvidenceManifestVersion.build(
+        "evidence:manifest:7", 7,
+        (("crm:event:7", "7" * 64, entry_time),),
+    )
+    resolver = TemporalEvidenceResolver((manifest,))
+    assert resolver.resolve(
+        manifest.manifest_digest, ("crm:event:7",),
+        observed_at=observed + timedelta(seconds=1),
+    ) is manifest
+    for digest, refs, at in (
+        ("8" * 64, ("crm:event:7",), observed + timedelta(seconds=1)),
+        (manifest.manifest_digest, ("crm:event:other",), observed + timedelta(seconds=1)),
+        (manifest.manifest_digest, ("crm:event:7",), observed - timedelta(seconds=1)),
+    ):
+        with pytest.raises(RecoveryProtectionError):
+            resolver.resolve(digest, refs, observed_at=at)
+
+
+def test_temporal_resolvers_reject_mutable_catalog_inputs():
+    from aios_harness.recovery import (
+        TemporalIssuerKeyResolver, TemporalAuthorizationResolver,
+        TemporalEvidenceResolver, RecoveryProtectionError,
+    )
+
+    for resolver in (
+        TemporalIssuerKeyResolver, TemporalAuthorizationResolver,
+        TemporalEvidenceResolver,
+    ):
+        with pytest.raises(RecoveryProtectionError, match="immutable tuple"):
+            resolver([])
