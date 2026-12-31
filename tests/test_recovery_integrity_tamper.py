@@ -47,6 +47,7 @@ from aios_harness.recovery import (
     RecoveryProtectionError,
     RecoveryVersionConflict,
     RecoveryStoreError,
+    RecoveryTransitionError,
     StaticPreparedCallRecordKeyResolver,
     _audit_event_authenticator,
     _audit_event_digest,
@@ -3646,15 +3647,13 @@ def test_recovery_prepared_state_rejects_skipped_or_terminal_transitions_without
     try:
         store.create(record)
         before_events = store.list_events(record.record_id)
-        with pytest.raises(Exception) as error:
+        with pytest.raises(RecoveryTransitionError):
             store.transition(
                 record.record_id,
                 expected_version=1,
                 new_state=target,
                 reason_code="invalid-transition-test",
             )
-        from aios_harness.recovery import RecoveryTransitionError
-        assert isinstance(error.value, RecoveryTransitionError)
         current = store.get(record.record_id)
         assert current.state is PreparedCallState.PREPARED
         assert current.version == 1
