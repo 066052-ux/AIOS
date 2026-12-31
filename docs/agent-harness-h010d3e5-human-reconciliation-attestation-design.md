@@ -171,3 +171,42 @@ Not implemented / not accepted for production:
 The exact PR head `c2d585ff0939ece6acd2c60a68d4be1bc92dd95c` passed KEE CI run `52962941584`: **977 passed in 13.80s; 0 failed**. This is repository test evidence for the implemented local path and fail-closed boundaries only. It does not validate production trust services or the remote-signer path.
 
 Keep PR #172 Draft. Do not enable production reconciliation until the remote path and host trust services pass their dedicated acceptance matrix.
+
+## 10. Historical attestation verification (follow-up requirement)
+
+The initial `verify(attestation, record, now=...)` contract is an admission-time check. It answers whether the attestation may be accepted **now**. It must not be reused as a historical audit API by passing `issued_at` as `now`; doing so is safe only if every host adapter explicitly implements temporal lookups, and the current protocol does not express that requirement.
+
+A historical verification operation must be separate and fail closed. Its contract must distinguish these times:
+
+- **Assertion time (`issued_at`)**: when the issuer signed the attestation.
+- **Evidence observation time(s)**: when each immutable source version was observed; these belong in the evidence manifest.
+- **Verification time (`verified_at`)**: when an auditor is performing the historical check now. This is not a substitute for assertion time.
+
+The historical verifier must resolve, as of `issued_at` (or the exact signed authorization/evidence timestamps where the policy requires them):
+
+1. The issuer key version and its validity/revocation history. A key revoked today may still have been valid at issuance; a key compromised before issuance must not be accepted merely because it is available now.
+2. The reconciler principal's authenticated identity and the authorization grant/policy version active at issuance, including scope and permitted disposition.
+3. The exact immutable evidence versions and content digests reviewed by the reconciler. Current mutable source state must not overwrite the historical evidence snapshot.
+4. The attestation's binding to the pre-transition UNKNOWN record version and the authenticated `record.reconciled` event that committed it.
+
+Do not synthesize a historical `PreparedCallRecoveryRecord` by copying the current RECONCILED row and decrementing its version. That can fabricate historical fields such as `updated_at` or `reason_code`. Pass the authenticated current record and the verified audit event separately, and have the historical verifier explicitly validate the attestation's `expected_record_version` against the event's recorded transition anchor.
+
+Suggested separate host boundary:
+
+```python
+class HistoricalReconciliationAttestationVerifier(Protocol):
+    def verify_historical(
+        self,
+        attestation: ReconciliationAttestation,
+        current_record: PreparedCallRecoveryRecord,
+        audit_event: RecoveryEvent,
+        *,
+        verified_at: datetime,
+    ) -> bool: ...
+```
+
+The host implementation must use temporal key, identity, authorization, and evidence registries. It must return the literal boolean `True`; missing history, unavailable registries, ambiguous timestamps, unverifiable event ancestry, or any non-boolean/truthy result fails closed. The audit event itself must first pass the store's authenticated event-chain and payload-integrity checks. The method must not mutate recovery state, repair H002 checkpoints, consume or revoke H004 approval, or invoke an adapter.
+
+Acceptance tests must cover: key valid at issuance but revoked later; key revoked/compromised before issuance; authorization grant valid at issuance but expired/revoked later; grant not yet valid at issuance; evidence source changed after reconciliation while the retained immutable version remains verifiable; missing historical key/grant/evidence history; event payload tampering; wrong record/version/event binding; verifier exception; and non-literal-True verifier results.
+
+Until this protocol, store-level event selection/binding, and tests are implemented, historical verification is **not implemented**. `from_event_payload()` remains a reconstruction and digest-integrity check only; it does not authenticate the issuer or establish historical authorization/evidence truth.
