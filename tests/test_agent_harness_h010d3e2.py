@@ -3784,3 +3784,60 @@ def test_terminal_recovery_checkpoint_shape_conflicts_fail_closed_without_overwr
     assert after == before
     assert adapter.calls == []
 
+
+
+def test_e4_reconciler_preserves_concurrent_reconciled_record_without_checkpoint_repair(tmp_path):
+    case = make_case(tmp_path)
+    _, approval, adapter, _, recovery, checkpoints, request, pending, record, _ = case
+    approval.approve(pending.approval_ref, approver_ref="approver:1")
+    recovery.transition(
+        pending.recovery_record_id, expected_version=2,
+        new_state=PreparedCallState.APPROVED, reason_code="approved",
+    )
+    recovery.transition(
+        pending.recovery_record_id, expected_version=3,
+        new_state=PreparedCallState.EXECUTION_CLAIMED, reason_code="claimed",
+    )
+    _consume_approval_for_case(case)
+    _move_checkpoint_to_running(case)
+    checkpoint_before = checkpoints.load(request.run_id)
+
+    class ConcurrentReconciledRecoveryStore:
+        def get(self, record_id):
+            return recovery.get(record_id)
+
+        def transition(self, record_id, *, expected_version, new_state, reason_code):
+            if new_state is PreparedCallState.UNKNOWN:
+                unknown = recovery.transition(
+                    record_id, expected_version=expected_version,
+                    new_state=PreparedCallState.UNKNOWN,
+                    reason_code="concurrent_reconciler_marked_unknown",
+                )
+                recovery.transition(
+                    record_id, expected_version=unknown.version,
+                    new_state=PreparedCallState.RECONCILED,
+                    reason_code="business_reconciliation_recorded",
+                )
+                raise RecoveryVersionConflict("injected concurrent reconciliation")
+            return recovery.transition(
+                record_id, expected_version=expected_version,
+                new_state=new_state, reason_code=reason_code,
+            )
+
+    reconciler = RestartRecoveryReconciler(
+        recovery_store=ConcurrentReconciledRecoveryStore(),
+        approval_service=approval, checkpoint_store=checkpoints,
+    )
+    result = reconciler.reconcile(
+        pending.recovery_record_id, request.tool_request,
+        tool_spec_digest=record.tool_spec_digest, policy_version="policy:e2:v1",
+    )
+
+    assert result.classification is RestartRecoveryClass.RECONCILED
+    assert result.reason_code == "reconciled_record_is_terminal_checkpoint_outcome_not_persisted"
+    assert result.recovery_state is PreparedCallState.RECONCILED
+    assert result.approval_status is ApprovalStatus.CONSUMED
+    assert result.checkpoint_repaired is False
+    assert recovery.get(pending.recovery_record_id).state is PreparedCallState.RECONCILED
+    assert checkpoints.load(request.run_id) == checkpoint_before
+    assert adapter.calls == []
