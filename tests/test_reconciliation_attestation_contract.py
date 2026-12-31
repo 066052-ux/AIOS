@@ -776,6 +776,18 @@ def test_temporal_evidence_resolver_checks_manifest_digest_refs_and_observation_
         with pytest.raises(RecoveryProtectionError):
             resolver.resolve(digest, refs, observed_at=at)
 
+    for invalid_refs in (
+        ("crm:event:7", "crm:event:7"),
+        ("crm:event:7", ""),
+        ("crm:event:7", 7),
+        ("crm:event:7", None),
+    ):
+        with pytest.raises(RecoveryProtectionError, match="evidence references"):
+            resolver.resolve(
+                manifest.manifest_digest, invalid_refs,
+                observed_at=observed + timedelta(seconds=1),
+            )
+
 
 def test_temporal_resolvers_reject_mutable_catalog_inputs():
     from aios_harness.recovery import (
