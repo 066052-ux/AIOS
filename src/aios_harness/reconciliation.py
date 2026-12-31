@@ -149,6 +149,18 @@ class RestartRecoveryReconciler:
                 updated = latest
             repaired = self._repair_unknown_checkpoint(checkpoint, updated)
             fresh = self.checkpoint_store.load(record.run_id)
+            fresh_steps = [] if fresh is None else [
+                step for step in fresh.steps if step.step_id == record.step_id
+            ]
+            if (
+                fresh is None or fresh.run.state is not RunState.FAILED
+                or len(fresh_steps) != 1 or fresh_steps[0].state is not StepState.UNKNOWN
+            ):
+                return self._result(
+                    updated, None if approval is None else approval.status, fresh,
+                    RestartRecoveryClass.CONFLICT,
+                    "unknown_recovery_checkpoint_state_mismatch", False,
+                )
             return self._result(
                 updated, None if approval is None else approval.status, fresh,
                 RestartRecoveryClass.UNKNOWN_RECONCILE,
@@ -166,12 +178,17 @@ class RestartRecoveryReconciler:
                     for step in fresh.steps
                 )
             )
+            if not already_repaired:
+                return self._result(
+                    record, None if approval is None else approval.status, fresh,
+                    RestartRecoveryClass.CONFLICT,
+                    "unknown_recovery_checkpoint_state_mismatch", False,
+                )
             return self._result(
                 record, None if approval is None else approval.status, fresh,
                 RestartRecoveryClass.UNKNOWN_RECONCILE,
                 "unknown_checkpoint_repaired_without_replay" if repaired
-                else "unknown_checkpoint_already_repaired_no_replay" if already_repaired
-                else "explicit_reconciliation_required",
+                else "unknown_checkpoint_already_repaired_no_replay",
                 repaired,
             )
 
@@ -398,7 +415,7 @@ class RestartRecoveryReconciler:
                     and latest_steps[0].state is StepState.UNKNOWN
                 ):
                     return False
-            raise
+            return False
         return True
 
     def _repair_terminal_checkpoint(
