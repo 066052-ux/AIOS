@@ -121,7 +121,6 @@ def _revoke_approval_in_process(db_path, approval_ref, start_event, result_queue
         store.close()
 
 
-
 def _verify_approval_at_in_process(
     db_path, approval_ref, request, decision, verify_at, start_event, result_queue,
 ):
