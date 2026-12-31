@@ -153,11 +153,21 @@ Prefer storing the attestation in the append-only authenticated event rather tha
 
 ## 9. Current implementation status
 
-As of the design review:
-- generic store transition accepts `UNKNOWN -> RECONCILED` with only a reason code;
-- the recovery record has no attestation identity/evidence fields;
-- the transition event records state, reason code, and approval reference;
-- the runtime has no dedicated authorized business-reconciliation operation;
-- M021 evidence comparison detects changes/opposing claims but does not fetch sources, verify retractions, establish source authority, estimate independence, or establish truth.
+Implementation status is partial; do not treat this capability as production-ready.
 
-Therefore the reconciliation attestation capability is **NOT IMPLEMENTED**. This document specifies the minimum acceptance boundary; it does not upgrade the implementation status.
+Implemented on the AIOS integration branch:
+- immutable `ReconciliationAttestation` and bounded `ReconciliationDisposition` value types with deterministic canonical signed claims and strict shape validation;
+- host-injected `ReconciliationAttestationVerifier` protocol; absence of a verifier fails closed;
+- dedicated `SQLitePreparedCallRecoveryStore.reconcile_unknown()` for the local-protector path, with record/version/request/approval binding, issue/expiry checks, strict verifier result (`is True`), store-wide attestation-ID replay scan, and one SQLite transaction for the record update plus authenticated `record.reconciled` event, event-chain head, and event-ID head;
+- generic `transition(..., new_state=RECONCILED)` rejects before reserving an event ID;
+- legacy direct-transition test fixtures were migrated to explicit test-only verifier/attestation fixtures.
+
+Not implemented / not accepted for production:
+- remote-signer reconciliation: it currently fails closed; the attestation envelope has not been added to the remote prepared-authentication bundle and snapshot/CAS flow;
+- production issuer-key authentication, reconciler identity and authorization-grant resolution, evidence retrieval/immutability/source authentication, and evidence truth evaluation. These remain host-owned trust services; the repository protocol alone does not supply them;
+- complete acceptance matrix for remote signing, multi-process replay races across different recovery records, exhaustive concurrent-attestation races, and fault injection at every signature/commit boundary;
+- reconciliation-to-H002 policy mapping or any automatic adapter/checkpoint side effect. `RECONCILED` remains a terminal H010 record state and must not be interpreted as H002 success.
+
+The exact PR head `c2d585ff0939ece6acd2c60a68d4be1bc92dd95c` passed KEE CI run `52962941584`: **977 passed in 13.80s; 0 failed**. This is repository test evidence for the implemented local path and fail-closed boundaries only. It does not validate production trust services or the remote-signer path.
+
+Keep PR #172 Draft. Do not enable production reconciliation until the remote path and host trust services pass their dedicated acceptance matrix.
