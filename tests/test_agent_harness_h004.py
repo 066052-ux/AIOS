@@ -344,3 +344,55 @@ def test_sqlite_audit_events_are_append_only_at_database_layer(tmp_path):
         )
     connection.rollback()
     connection.close()
+
+
+def test_sqlite_revoke_races_with_single_use_consumption_across_connections(tmp_path):
+    database = tmp_path / "approval-revoke-consume-race.sqlite3"
+    store_a = SQLiteApprovalStore(database)
+    store_b = SQLiteApprovalStore(database)
+    service_a, request, decision, record = create_pending(make_service(store=store_a))
+    service_a.approve(record.approval_ref, approver_ref="manager:1", at=NOW + timedelta(seconds=1))
+    service_b = make_service(store=store_b)
+    gate = __import__("threading").Barrier(2)
+
+    def consume():
+        gate.wait(timeout=10)
+        return service_a.verify(
+            record.approval_ref, request, decision, at=NOW + timedelta(seconds=2)
+        )
+
+    def revoke():
+        gate.wait(timeout=10)
+        try:
+            return service_b.revoke(
+                record.approval_ref, actor_ref="admin:1", at=NOW + timedelta(seconds=2)
+            )
+        except (ApprovalStateError, ApprovalVersionConflict) as exc:
+            return exc
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            consume_future = pool.submit(consume)
+            revoke_future = pool.submit(revoke)
+            consumed = consume_future.result(timeout=15)
+            revoked = revoke_future.result(timeout=15)
+
+        final = service_a.get(record.approval_ref)
+        terminal_events = [
+            event for event in service_a.events(record.approval_ref)
+            if event.event_type in {ApprovalEventType.CONSUMED, ApprovalEventType.REVOKED}
+        ]
+        assert len(terminal_events) == 1
+        if final.status is ApprovalStatus.CONSUMED:
+            assert consumed is True
+            assert isinstance(revoked, (ApprovalStateError, ApprovalVersionConflict))
+            assert terminal_events[0].event_type is ApprovalEventType.CONSUMED
+        else:
+            assert final.status is ApprovalStatus.REVOKED
+            assert consumed is False
+            assert not isinstance(revoked, Exception)
+            assert revoked.status is ApprovalStatus.REVOKED
+            assert terminal_events[0].event_type is ApprovalEventType.REVOKED
+    finally:
+        store_a.close()
+        store_b.close()
