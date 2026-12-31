@@ -240,6 +240,9 @@ def test_checkpoint_cas_serializes_independent_process_writers(tmp_path):
                 worker.terminate()
                 worker.join(timeout=5)
 
+
+
+def test_timeout_must_be_finite(tmp_path):
     with pytest.raises(ValueError, match="finite"):
         SQLiteCheckpointStore(str(tmp_path / "nan.sqlite3"), timeout_seconds=float("nan"))
     with pytest.raises(ValueError, match="finite"):
