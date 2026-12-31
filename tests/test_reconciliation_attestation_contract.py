@@ -223,6 +223,9 @@ def test_reconcile_unknown_requires_host_verifier_and_commits_attested_event_ato
         assert event_payload["attestation_digest"] == __import__("hashlib").sha256(
             attestation.canonical_payload()
         ).hexdigest()
+        restored = ReconciliationAttestation.from_event_payload(event_payload)
+        assert restored == attestation
+        assert restored.canonical_payload() == attestation.canonical_payload()
         assert db.get(item.record_id) == reconciled
 
 
