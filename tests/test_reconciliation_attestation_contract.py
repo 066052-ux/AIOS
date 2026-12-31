@@ -381,3 +381,201 @@ def test_historical_reconciliation_verification_uses_authenticated_event_and_fai
                 verifier=accepted,
             )
 
+
+
+def test_temporal_reconciliation_verifier_checks_all_three_historical_trust_domains(tmp_path):
+    from aios_harness.recovery import (
+        HMACSHA256RecordProtector,
+        PreparedCallState,
+        SQLitePreparedCallRecoveryStore,
+        TemporalReconciliationAttestationVerifier,
+    )
+
+    class Registry:
+        def __init__(self):
+            self.calls = []
+
+        def verify_issuer_key_and_signature(self, attestation, *, issued_at, verified_at):
+            self.calls.append(("key", attestation.issuer_key_id, issued_at, verified_at))
+            return attestation.signature == b"test-only-signature"
+
+        def verify_principal_and_grant(self, attestation, *, issued_at, verified_at):
+            self.calls.append((
+                "grant", attestation.reconciler_principal_ref,
+                attestation.authorization_grant_ref, issued_at, verified_at,
+            ))
+            return True
+
+        def verify_evidence_manifest(self, attestation, *, observed_at, verified_at):
+            self.calls.append((
+                "evidence", attestation.evidence_refs,
+                attestation.evidence_manifest_digest, observed_at, verified_at,
+            ))
+            return True
+
+    path = str(tmp_path / "temporal-trust.db")
+    with SQLitePreparedCallRecoveryStore(
+        path,
+        protector=HMACSHA256RecordProtector(b"t" * 32),
+        reconciliation_verifier=_AcceptTestAttestation(),
+    ) as store:
+        item = _recovery_record()
+        store.create(item)
+        waiting = store.transition(
+            item.record_id, expected_version=1,
+            new_state=PreparedCallState.AWAITING_APPROVAL,
+            reason_code="approval_requested", approval_ref="approval:1",
+        )
+        approved = store.transition(
+            item.record_id, expected_version=waiting.version,
+            new_state=PreparedCallState.APPROVED, reason_code="approved",
+        )
+        claimed = store.transition(
+            item.record_id, expected_version=approved.version,
+            new_state=PreparedCallState.EXECUTION_CLAIMED, reason_code="claimed",
+        )
+        unknown = store.transition(
+            item.record_id, expected_version=claimed.version,
+            new_state=PreparedCallState.UNKNOWN, reason_code="uncertain",
+        )
+        attestation = _matching_attestation(unknown)
+        reconciled = store.reconcile_unknown(
+            item.record_id, expected_version=unknown.version,
+            attestation=attestation,
+        )
+        event = store.list_events(item.record_id)[-1]
+        registry = Registry()
+        verifier = TemporalReconciliationAttestationVerifier(registry)
+
+        assert verifier.verify_historical(
+            attestation, reconciled, event,
+            verified_at=datetime.now(timezone.utc),
+        ) is True
+        assert [call[0] for call in registry.calls] == ["key", "grant", "evidence"]
+        issued_at = datetime.fromisoformat(attestation.issued_at).astimezone(timezone.utc)
+        assert all(call[-2] == issued_at for call in registry.calls)
+        assert registry.calls[2][1] == attestation.evidence_refs
+        assert registry.calls[2][2] == attestation.evidence_manifest_digest
+
+
+@pytest.mark.parametrize("result", [False, 1, "true", None])
+def test_temporal_reconciliation_verifier_fails_closed_for_untrusted_registry_results(tmp_path, result):
+    from aios_harness.recovery import (
+        HMACSHA256RecordProtector,
+        PreparedCallState,
+        SQLitePreparedCallRecoveryStore,
+        TemporalReconciliationAttestationVerifier,
+    )
+
+    class Registry:
+        def verify_issuer_key_and_signature(self, attestation, *, issued_at, verified_at):
+            return result
+
+        def verify_principal_and_grant(self, attestation, *, issued_at, verified_at):
+            return True
+
+        def verify_evidence_manifest(self, attestation, *, observed_at, verified_at):
+            return True
+
+    with SQLitePreparedCallRecoveryStore(
+        str(tmp_path / "temporal-reject.db"),
+        protector=HMACSHA256RecordProtector(b"u" * 32),
+        reconciliation_verifier=_AcceptTestAttestation(),
+    ) as store:
+        item = _recovery_record()
+        store.create(item)
+        waiting = store.transition(
+            item.record_id, expected_version=1,
+            new_state=PreparedCallState.AWAITING_APPROVAL,
+            reason_code="approval_requested", approval_ref="approval:1",
+        )
+        approved = store.transition(
+            item.record_id, expected_version=waiting.version,
+            new_state=PreparedCallState.APPROVED, reason_code="approved",
+        )
+        claimed = store.transition(
+            item.record_id, expected_version=approved.version,
+            new_state=PreparedCallState.EXECUTION_CLAIMED, reason_code="claimed",
+        )
+        unknown = store.transition(
+            item.record_id, expected_version=claimed.version,
+            new_state=PreparedCallState.UNKNOWN, reason_code="uncertain",
+        )
+        attestation = _matching_attestation(unknown)
+        reconciled = store.reconcile_unknown(
+            item.record_id, expected_version=unknown.version,
+            attestation=attestation,
+        )
+        event = store.list_events(item.record_id)[-1]
+        verifier = TemporalReconciliationAttestationVerifier(Registry())
+        assert verifier.verify_historical(
+            attestation, reconciled, event,
+            verified_at=datetime.now(timezone.utc),
+        ) is False
+
+
+def test_temporal_reconciliation_verifier_rejects_event_outside_attestation_validity(tmp_path):
+    from aios_harness.recovery import (
+        HMACSHA256RecordProtector,
+        PreparedCallState,
+        SQLitePreparedCallRecoveryStore,
+        TemporalReconciliationAttestationVerifier,
+    )
+
+    class Registry:
+        def __init__(self):
+            self.calls = 0
+
+        def verify_issuer_key_and_signature(self, attestation, *, issued_at, verified_at):
+            self.calls += 1
+            return True
+
+        def verify_principal_and_grant(self, attestation, *, issued_at, verified_at):
+            self.calls += 1
+            return True
+
+        def verify_evidence_manifest(self, attestation, *, observed_at, verified_at):
+            self.calls += 1
+            return True
+
+    with SQLitePreparedCallRecoveryStore(
+        str(tmp_path / "temporal-expiry.db"),
+        protector=HMACSHA256RecordProtector(b"v" * 32),
+        reconciliation_verifier=_AcceptTestAttestation(),
+    ) as store:
+        item = _recovery_record()
+        store.create(item)
+        waiting = store.transition(
+            item.record_id, expected_version=1,
+            new_state=PreparedCallState.AWAITING_APPROVAL,
+            reason_code="approval_requested", approval_ref="approval:1",
+        )
+        approved = store.transition(
+            item.record_id, expected_version=waiting.version,
+            new_state=PreparedCallState.APPROVED, reason_code="approved",
+        )
+        claimed = store.transition(
+            item.record_id, expected_version=approved.version,
+            new_state=PreparedCallState.EXECUTION_CLAIMED, reason_code="claimed",
+        )
+        unknown = store.transition(
+            item.record_id, expected_version=claimed.version,
+            new_state=PreparedCallState.UNKNOWN, reason_code="uncertain",
+        )
+        issued = datetime.now(timezone.utc) - timedelta(minutes=10)
+        attestation = _matching_attestation(
+            unknown, issued_at=issued.isoformat(),
+            expires_at=(issued + timedelta(minutes=1)).isoformat(),
+        )
+        reconciled = store.reconcile_unknown(
+            item.record_id, expected_version=unknown.version,
+            attestation=attestation,
+        )
+        event = store.list_events(item.record_id)[-1]
+        registry = Registry()
+        verifier = TemporalReconciliationAttestationVerifier(registry)
+        assert verifier.verify_historical(
+            attestation, reconciled, event,
+            verified_at=datetime.now(timezone.utc),
+        ) is False
+        assert registry.calls == 0
