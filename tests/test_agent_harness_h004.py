@@ -1,5 +1,5 @@
-from concurrent.futures import ThreadPoolExecutor
 import multiprocessing
+from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 import sqlite3
 from dataclasses import replace
@@ -90,7 +90,6 @@ def create_pending(service=None, *, ttl_seconds=300):
     return service, request, decision, record
 
 
-
 def _consume_approval_in_process(db_path, approval_ref, request, decision, start_event, result_queue):
     store = SQLiteApprovalStore(db_path)
     service = make_service(store=store)
@@ -120,6 +119,7 @@ def _revoke_approval_in_process(db_path, approval_ref, start_event, result_queue
             result_queue.put(("revoke", "rejected", type(exc).__name__))
     finally:
         store.close()
+
 
 def test_create_request_persists_exact_action_binding_and_audit_event():
     service, request, decision, record = create_pending()
