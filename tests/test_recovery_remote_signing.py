@@ -731,3 +731,99 @@ def test_remote_reconciliation_signs_dedicated_event_and_rejects_cross_record_re
         assert db.list_events(second.record_id)[-1]["event_type"] != "record.reconciled"
     finally:
         db.close()
+
+
+
+def test_remote_reconciliation_signing_failure_preserves_unknown_record_and_heads(tmp_path):
+    signer = _Signer(fail_at=3)
+    verifier = _Verifier()
+    db = _open_store(
+        tmp_path, name="remote-reconcile-sign-failure.db", signer=signer,
+        verifier=verifier, reconciliation_verifier=_TestReconciliationVerifier(),
+    )
+    try:
+        record = _record("prepared:remote-reconcile-sign-failure")
+        db.create(record)
+        unknown = _to_unknown(db, record.record_id)
+        before_events = db.list_events(record.record_id)
+        before_chain = dict(db._db.execute(
+            "SELECT * FROM prepared_call_recovery_event_chain_heads WHERE record_id=?",
+            (record.record_id,),
+        ).fetchone())
+        before_identity = dict(db._db.execute(
+            "SELECT * FROM prepared_call_recovery_event_id_heads WHERE record_id=?",
+            (record.record_id,),
+        ).fetchone())
+        signer.calls.clear()
+        signer.transaction_states.clear()
+
+        with pytest.raises(RecoveryProtectionError, match="signing"):
+            db.reconcile_unknown(
+                record.record_id, expected_version=unknown.version,
+                attestation=_remote_attestation(unknown, attestation_id="attestation:sign-failure"),
+            )
+
+        assert db.get(record.record_id).state is PreparedCallState.UNKNOWN
+        assert db.get(record.record_id).version == unknown.version
+        assert db.list_events(record.record_id) == before_events
+        assert dict(db._db.execute(
+            "SELECT * FROM prepared_call_recovery_event_chain_heads WHERE record_id=?",
+            (record.record_id,),
+        ).fetchone()) == before_chain
+        assert dict(db._db.execute(
+            "SELECT * FROM prepared_call_recovery_event_id_heads WHERE record_id=?",
+            (record.record_id,),
+        ).fetchone()) == before_identity
+        assert signer.transaction_states == [False, False, False]
+    finally:
+        db.close()
+
+
+def test_remote_reconciliation_discards_signed_bundle_when_snapshot_changes(tmp_path):
+    database = str(tmp_path / "remote-reconcile-cas-race.db")
+    primary_signer = _Signer()
+    primary_verifier = _Verifier()
+    reconciliation_verifier = _TestReconciliationVerifier()
+    primary = _open_store(
+        tmp_path, name="remote-reconcile-cas-race.db", signer=primary_signer,
+        verifier=primary_verifier, reconciliation_verifier=reconciliation_verifier,
+    )
+    secondary_signer = _Signer()
+    secondary_verifier = _Verifier()
+    secondary = _open_store(
+        tmp_path, name="remote-reconcile-cas-race.db", signer=secondary_signer,
+        verifier=secondary_verifier, reconciliation_verifier=reconciliation_verifier,
+    )
+    try:
+        record = _record("prepared:remote-reconcile-cas-race")
+        primary.create(record)
+        unknown = _to_unknown(primary, record.record_id)
+        attestation = _remote_attestation(unknown, attestation_id="attestation:cas-race")
+
+        def concurrent_reconciliation():
+            secondary.reconcile_unknown(
+                record.record_id, expected_version=unknown.version,
+                attestation=attestation,
+            )
+
+        racing_signer = _MutatingSigner(concurrent_reconciliation)
+        racing_signer.store_ref = primary
+        primary._remote_signer = racing_signer
+        racing_signer.calls.clear()
+        racing_signer.transaction_states.clear()
+
+        with pytest.raises(RecoveryVersionConflict, match="snapshot changed"):
+            primary.reconcile_unknown(
+                record.record_id, expected_version=unknown.version,
+                attestation=attestation,
+            )
+
+        assert primary.get(record.record_id).state is PreparedCallState.RECONCILED
+        events = primary.list_events(record.record_id)
+        reconciliation_events = [x for x in events if x["event_type"] == "record.reconciled"]
+        assert len(reconciliation_events) == 1
+        assert reconciliation_events[0]["payload"]["attestation_id"] == attestation.attestation_id
+        assert racing_signer.transaction_states == [False] * 4
+    finally:
+        secondary.close()
+        primary.close()
