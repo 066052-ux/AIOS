@@ -3012,3 +3012,61 @@ def test_e4_unknown_reconciliation_checkpoint_write_failure_is_retryable_without
     assert repaired.run.state is RunState.FAILED
     assert repaired.steps[0].state is StepState.UNKNOWN
     assert adapter.calls == []
+
+def test_e4_terminal_reconciliation_checkpoint_write_failure_is_retryable_without_replay(tmp_path):
+    case = make_case(tmp_path)
+    runtime, approval, adapter, _, recovery, checkpoints, request, pending, record, reconciler = case
+    approval.approve(pending.approval_ref, approver_ref="approver:1")
+
+    class FailSucceededCheckpointStoreTwice:
+        def __init__(self):
+            self.failures_remaining = 2
+
+        def load(self, run_id):
+            return checkpoints.load(run_id)
+
+        def save(self, checkpoint, *, expected_version):
+            if checkpoint.run.state is RunState.SUCCEEDED and self.failures_remaining:
+                self.failures_remaining -= 1
+                raise RuntimeError("injected terminal checkpoint persistence failure")
+            return checkpoints.save(checkpoint, expected_version=expected_version)
+
+    flaky_checkpoints = FailSucceededCheckpointStoreTwice()
+    runtime.checkpoint_store = flaky_checkpoints
+    with pytest.raises(RuntimeError, match="terminal checkpoint persistence failure"):
+        runtime.resume_approved(
+            request, recovery_record_id=pending.recovery_record_id,
+            tool_spec_digest=record.tool_spec_digest, policy_version="policy:e2:v1",
+            authorize_restart=lambda submitted: True,
+        )
+
+    # The adapter returned and D3 committed SUCCEEDED; only H002 persistence failed.
+    assert len(adapter.calls) == 1
+    assert recovery.get(pending.recovery_record_id).state is PreparedCallState.SUCCEEDED
+    assert approval.get(pending.approval_ref).status is ApprovalStatus.CONSUMED
+    assert checkpoints.load(request.run_id).run.state is RunState.RUNNING
+
+    reconciler.checkpoint_store = flaky_checkpoints
+    with pytest.raises(RuntimeError, match="terminal checkpoint persistence failure"):
+        reconciler.reconcile(
+            pending.recovery_record_id, request.tool_request,
+            tool_spec_digest=record.tool_spec_digest,
+            policy_version="policy:e2:v1",
+        )
+
+    # A second failure still leaves the authenticated terminal recovery record intact.
+    assert recovery.get(pending.recovery_record_id).state is PreparedCallState.SUCCEEDED
+    assert checkpoints.load(request.run_id).run.state is RunState.RUNNING
+    assert len(adapter.calls) == 1
+
+    retried = reconciler.reconcile(
+        pending.recovery_record_id, request.tool_request,
+        tool_spec_digest=record.tool_spec_digest,
+        policy_version="policy:e2:v1",
+    )
+    assert retried.classification is RestartRecoveryClass.SUCCEEDED
+    assert retried.checkpoint_repaired is True
+    repaired = checkpoints.load(request.run_id)
+    assert repaired.run.state is RunState.SUCCEEDED
+    assert repaired.steps[0].state is StepState.SUCCEEDED
+    assert len(adapter.calls) == 1
