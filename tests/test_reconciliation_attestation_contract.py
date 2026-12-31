@@ -1095,3 +1095,111 @@ def test_evidence_manifest_rejects_duplicate_immutable_object_version_refs():
             authority_ref="evidence:authority:1", source_record_ref="source:1",
             source_cursor="cursor:1", source_provenance_digest="f" * 64,
         )
+
+
+
+def _trust_checkpoint_fixture():
+    from aios_harness.recovery import TrustHistoryCheckpointRef
+
+    return TrustHistoryCheckpointRef(
+        sequence=7,
+        checkpoint_id="trust-checkpoint:7",
+        checkpoint_digest="c" * 64,
+        signer_key_ref="kms://trust-checkpoint-signer/version/3",
+        signature=b"test-only-checkpoint-signature",
+    )
+
+
+def test_trust_history_checkpoint_ref_is_immutable_and_requires_signed_digest():
+    from dataclasses import FrozenInstanceError
+    from aios_harness.recovery import TrustHistoryCheckpointRef
+
+    checkpoint = _trust_checkpoint_fixture()
+    with pytest.raises(FrozenInstanceError):
+        checkpoint.sequence = 8
+    with pytest.raises(ValueError, match="signature"):
+        TrustHistoryCheckpointRef(
+            sequence=1, checkpoint_id="checkpoint:1",
+            checkpoint_digest="a" * 64, signer_key_ref="kms://signer/1",
+            signature=bytearray(b"mutable"),
+        )
+    with pytest.raises(ValueError, match="sequence"):
+        TrustHistoryCheckpointRef(
+            sequence=True, checkpoint_id="checkpoint:1",
+            checkpoint_digest="a" * 64, signer_key_ref="kms://signer/1",
+            signature=b"signature",
+        )
+
+
+def test_trust_history_append_batch_requires_typed_immutable_items_and_cursors():
+    from aios_harness.recovery import TrustHistoryAppendBatch
+
+    record = _trust_record_fixtures()[0]
+    batch = TrustHistoryAppendBatch(
+        batch_id="trust-batch:1",
+        items=(record,),
+        source_cursor_refs=("kms-seq:42",),
+    )
+    assert batch.items == (record,)
+    with pytest.raises(ValueError, match="immutable tuple"):
+        TrustHistoryAppendBatch(
+            batch_id="trust-batch:2", items=[record],
+            source_cursor_refs=("kms-seq:42",),
+        )
+    with pytest.raises(ValueError, match="duplicates"):
+        TrustHistoryAppendBatch(
+            batch_id="trust-batch:3", items=(record,),
+            source_cursor_refs=("kms-seq:42", "kms-seq:42"),
+        )
+    with pytest.raises(ValueError, match="unsupported"):
+        TrustHistoryAppendBatch(
+            batch_id="trust-batch:4", items=(object(),),
+            source_cursor_refs=("kms-seq:42",),
+        )
+
+
+def test_temporal_trust_snapshot_binds_checkpoint_and_rejects_future_status_or_evidence():
+    from aios_harness.recovery import TemporalTrustSnapshot
+
+    records = _trust_record_fixtures()
+    snapshot = TemporalTrustSnapshot(
+        checkpoint=_trust_checkpoint_fixture(),
+        valid_at=datetime(2026, 12, 31, 12, 0, tzinfo=timezone.utc),
+        issuer_key_versions=(records[0],),
+        issuer_key_status_events=(),
+        authorization_grant_versions=(records[2],),
+        authorization_grant_status_events=(),
+        evidence_manifest_versions=(records[4],),
+    )
+    assert snapshot.checkpoint.sequence == 7
+    assert snapshot.issuer_key_versions == (records[0],)
+    with pytest.raises(ValueError, match="after valid_at"):
+        TemporalTrustSnapshot(
+            checkpoint=_trust_checkpoint_fixture(),
+            valid_at=datetime(2026, 12, 31, 12, 0, tzinfo=timezone.utc),
+            issuer_key_versions=(),
+            issuer_key_status_events=(records[1],),
+            authorization_grant_versions=(),
+            authorization_grant_status_events=(),
+            evidence_manifest_versions=(),
+        )
+    with pytest.raises(ValueError, match="immutable tuple"):
+        TemporalTrustSnapshot(
+            checkpoint=_trust_checkpoint_fixture(),
+            valid_at=datetime(2026, 12, 31, 12, 0, tzinfo=timezone.utc),
+            issuer_key_versions=[records[0]],
+            issuer_key_status_events=(),
+            authorization_grant_versions=(),
+            authorization_grant_status_events=(),
+            evidence_manifest_versions=(),
+        )
+
+
+def test_temporal_trust_history_store_is_a_protocol_contract():
+    from typing import Protocol
+    from aios_harness.recovery import TemporalTrustHistoryStore
+
+    assert issubclass(TemporalTrustHistoryStore, Protocol)
+    assert {
+        "current_checkpoint", "append_batch", "read_snapshot", "verify_snapshot",
+    }.issubset(TemporalTrustHistoryStore.__dict__)
