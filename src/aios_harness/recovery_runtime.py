@@ -1,13 +1,12 @@
 """H010-D3-D durable prepared-call recovery coordinator.
 
-This module joins authenticated recovery records, H003 prepared-call restoration,
-and H004 single-use approvals. It deliberately never replays a claimed call.
+Joins authenticated recovery records, H003 prepared-call restoration, and H004
+single-use approvals. A claimed call is never replayed after process restart.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
-import hashlib
 import uuid
 
 from .approval import ApprovalService, ApprovalStatus
@@ -17,7 +16,7 @@ from .gateway import (
 )
 from .recovery import (
     PreparedCallRecoveryRecord, PreparedCallState,
-    RecoveryStoreError, SQLitePreparedCallRecoveryStore,
+    SQLitePreparedCallRecoveryStore,
 )
 
 
@@ -69,9 +68,7 @@ class SQLitePreparedCallRestoreAuthorizer:
             record = self.recovery_store.get(recovery_record_id)
             if record.state not in {
                 PreparedCallState.AWAITING_APPROVAL, PreparedCallState.APPROVED,
-            }:
-                return False
-            if not record.approval_ref:
+            } or not record.approval_ref:
                 return False
             approval = self.approval_service.get(record.approval_ref)
             expected_status = (
@@ -105,24 +102,34 @@ class SQLitePreparedCallRestoreAuthorizer:
                 and record.idempotency_key_digest == idempotency_key_digest
             )
         except Exception:
-            # Any missing, malformed, unauthenticated, or unavailable record fails closed.
             return False
 
 
 class PreparedCallRecoveryCoordinator:
-    """Durable state coordinator; requires H003 to use the same H004 verifier."""
+    """Durable state coordinator; H003 must use the same H004 verifier instance."""
 
     def __init__(
         self, *, recovery_store: SQLitePreparedCallRecoveryStore,
         approval_service: ApprovalService, tool_gateway: ToolGateway,
+        restore_authorizer: SQLitePreparedCallRestoreAuthorizer,
     ) -> None:
         if not callable(getattr(tool_gateway, "restore_prepared", None)) or not callable(
             getattr(tool_gateway, "invoke_prepared", None)
         ) or not callable(getattr(tool_gateway, "discard_prepared", None)):
             raise ValueError("tool_gateway must implement restore_prepared, invoke_prepared and discard_prepared")
+        if not isinstance(restore_authorizer, SQLitePreparedCallRestoreAuthorizer):
+            raise ValueError("restore_authorizer must be a SQLitePreparedCallRestoreAuthorizer")
+        if (
+            restore_authorizer.recovery_store is not recovery_store
+            or restore_authorizer.approval_service is not approval_service
+            or not tool_gateway.uses_approval_verifier(approval_service)
+            or not tool_gateway.uses_prepared_call_restore_authorizer(restore_authorizer)
+        ):
+            raise ValueError("ToolGateway, restore authorizer, recovery store and ApprovalService must share exact instances")
         self.recovery_store = recovery_store
         self.approval_service = approval_service
         self.tool_gateway = tool_gateway
+        self.restore_authorizer = restore_authorizer
 
     def create_record(
         self, *, run_id: str, prepared: PreparedToolCall, policy_version: str,
@@ -134,8 +141,7 @@ class PreparedCallRecoveryCoordinator:
             raise ValueError("run_id must be a non-empty string")
         if not isinstance(policy_version, str) or not policy_version.strip():
             raise ValueError("policy_version must be a non-empty string")
-        permission = prepared.permission_request
-        decision = prepared.permission_decision
+        permission, decision = prepared.permission_request, prepared.permission_decision
         if not prepared.requires_approval or decision.effect is not PermissionEffect.REQUIRE_APPROVAL:
             raise RecoveryBindingError("only approval-gated prepared calls can enter durable recovery")
         now = datetime.now(timezone.utc).isoformat()
@@ -157,7 +163,11 @@ class PreparedCallRecoveryCoordinator:
             state=PreparedCallState.PREPARED, version=1,
             created_at=now, updated_at=now,
         )
-        self.recovery_store.create(record)
+        try:
+            self.recovery_store.create(record)
+        except Exception:
+            self.tool_gateway.discard_prepared(prepared.prepared_call_ref)
+            raise
         return record
 
     def bind_approval(self, record_id: str, approval_ref: str) -> PreparedCallRecoveryRecord:
@@ -177,7 +187,7 @@ class PreparedCallRecoveryCoordinator:
         )
 
     def synchronize_approval(self, record_id: str) -> PreparedCallRecoveryRecord:
-        """Reflect an H004 approval transition that committed before a process crash."""
+        """Reflect an H004 transition that committed before a process crash."""
         record = self.recovery_store.get(record_id)
         if record.state is not PreparedCallState.AWAITING_APPROVAL:
             return record
@@ -217,16 +227,12 @@ class PreparedCallRecoveryCoordinator:
             resource_ref=record.resource_ref,
         )
 
-    def restore(
-        self, record_id: str, request: ToolRequest,
-    ) -> RestoredPreparedCall:
+    def restore(self, record_id: str, request: ToolRequest) -> RestoredPreparedCall:
         record = self.synchronize_approval(record_id)
         if record.state not in {
             PreparedCallState.AWAITING_APPROVAL, PreparedCallState.APPROVED,
         }:
-            raise RecoveryBindingError(
-                f"recovery record is not restorable in state {record.state.value}"
-            )
+            raise RecoveryBindingError(f"recovery record is not restorable in state {record.state.value}")
         if not record.approval_ref:
             raise RecoveryBindingError("recovery record has no H004 approval reference")
         approval = self.approval_service.get(record.approval_ref)
@@ -235,9 +241,7 @@ class PreparedCallRecoveryCoordinator:
         )
         return RestoredPreparedCall(record, prepared, approval.status)
 
-    def execute_approved(
-        self, record_id: str, request: ToolRequest,
-    ) -> RecoveryExecutionResult:
+    def execute_approved(self, record_id: str, request: ToolRequest) -> RecoveryExecutionResult:
         restored = self.restore(record_id, request)
         if (
             restored.record.state is not PreparedCallState.APPROVED
@@ -245,17 +249,21 @@ class PreparedCallRecoveryCoordinator:
         ):
             self.tool_gateway.discard_prepared(restored.prepared.prepared_call_ref)
             raise RecoveryBindingError("execution requires both durable and H004 approval states")
-        claimed = self.recovery_store.transition(
-            record_id, expected_version=restored.record.version,
-            new_state=PreparedCallState.EXECUTION_CLAIMED,
-            reason_code="execution_claimed_before_adapter",
-        )
+        try:
+            claimed = self.recovery_store.transition(
+                record_id, expected_version=restored.record.version,
+                new_state=PreparedCallState.EXECUTION_CLAIMED,
+                reason_code="execution_claimed_before_adapter",
+            )
+        except Exception:
+            self.tool_gateway.discard_prepared(restored.prepared.prepared_call_ref)
+            raise
         try:
             result = self.tool_gateway.invoke_prepared(
-                restored.prepared.prepared_call_ref,
-                approval_ref=claimed.approval_ref,
+                restored.prepared.prepared_call_ref, approval_ref=claimed.approval_ref,
             )
         except Exception as exc:
+            self.tool_gateway.discard_prepared(restored.prepared.prepared_call_ref)
             try:
                 self.recovery_store.transition(
                     record_id, expected_version=claimed.version,
@@ -269,7 +277,6 @@ class PreparedCallRecoveryCoordinator:
             raise RecoveryExecutionUncertain(
                 "adapter outcome is unknown; automatic replay is prohibited"
             ) from exc
-
         target = {
             "succeeded": PreparedCallState.SUCCEEDED,
             "failed": PreparedCallState.FAILED,
