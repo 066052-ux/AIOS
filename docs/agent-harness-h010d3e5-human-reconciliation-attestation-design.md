@@ -205,7 +205,14 @@ class HistoricalReconciliationAttestationVerifier(Protocol):
     ) -> bool: ...
 ```
 
-The host implementation must use temporal key, identity, authorization, and evidence registries. It must return the literal boolean `True`; missing history, unavailable registries, ambiguous timestamps, unverifiable event ancestry, or any non-boolean/truthy result fails closed. The audit event itself must first pass the store's authenticated event-chain and payload-integrity checks. The method must not mutate recovery state, repair H002 checkpoints, consume or revoke H004 approval, or invoke an adapter.
+The repository now also provides `TemporalReconciliationTrustRegistry` and `TemporalReconciliationAttestationVerifier`. The registry contract separates three lookups:
+- issuer key-version and signature validity at `issued_at`, including revocation/compromise history;
+- reconciler identity and grant/policy validity at `issued_at`;
+- immutable evidence-version and manifest verification at the signed observation time (currently the attestation's `issued_at`).
+
+The composite verifier independently checks record/event bindings, requires the authenticated reconciliation event time to fall within the attestation validity interval, requires the audit check time not to precede the event, normalizes all lookup times to UTC, and accepts only literal `True` from each lookup. A failed lookup short-circuits subsequent lookups; exceptions fail closed.
+
+The host implementation must back these three lookups with temporal key, identity, authorization, and evidence registries. Missing history, unavailable registries, ambiguous timestamps, unverifiable event ancestry, or any non-boolean/truthy result fails closed. The composite class is orchestration only; it does not itself provide KMS/HSM, identity, policy, or immutable evidence storage. The audit event itself must first pass the store's authenticated event-chain and payload-integrity checks. The method must not mutate recovery state, repair H002 checkpoints, consume or revoke H004 approval, or invoke an adapter.
 
 Acceptance tests must cover: key valid at issuance but revoked later; key revoked/compromised before issuance; authorization grant valid at issuance but expired/revoked later; grant not yet valid at issuance; evidence source changed after reconciliation while the retained immutable version remains verifiable; missing historical key/grant/evidence history; event payload tampering; wrong record/version/event binding; verifier exception; and non-literal-True verifier results.
 
