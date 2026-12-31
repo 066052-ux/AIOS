@@ -2208,6 +2208,51 @@ def _reconcile_claimed_record_in_process(
 
 
 
+def _reconcile_terminal_record_in_process(
+    database_dir, record_id, request, tool_spec_digest, policy_version,
+    barrier, result_queue,
+):
+    recovery, approval, checkpoints = _reopen_e4_stores(Path(database_dir))
+
+    class BarrierRecoveryStore:
+        def __init__(self, delegate):
+            self.delegate = delegate
+            self.first_read = True
+
+        def get(self, requested_id):
+            record_value = self.delegate.get(requested_id)
+            if self.first_read:
+                self.first_read = False
+                barrier.wait(timeout=30)
+            return record_value
+
+        def transition(self, *args, **kwargs):
+            return self.delegate.transition(*args, **kwargs)
+
+    try:
+        reconciler = RestartRecoveryReconciler(
+            recovery_store=BarrierRecoveryStore(recovery),
+            approval_service=approval,
+            checkpoint_store=checkpoints,
+        )
+        result = reconciler.reconcile(
+            record_id, request,
+            tool_spec_digest=tool_spec_digest,
+            policy_version=policy_version,
+        )
+        result_queue.put((
+            "success", result.classification.value, result.recovery_state.value,
+            result.checkpoint_state.value, result.checkpoint_repaired,
+        ))
+    except Exception as exc:
+        result_queue.put(("error", type(exc).__name__, str(exc)))
+        raise
+    finally:
+        recovery.close()
+        approval._store.close()
+        checkpoints.close()
+
+
 def _e4_concurrent_resume_worker(database_dir, request, recovery_record_id,
                                   tool_spec_digest, barrier, result_queue, marker_path):
     """Run restart continuation in an independent process and SQLite connections."""
@@ -3129,6 +3174,75 @@ def test_e4_two_processes_run_full_reconciler_concurrently_and_converge_unknown(
         reopened_checkpoints.close()
 
     assert adapter.calls == []
+
+def test_e4_two_processes_reconcile_terminal_checkpoint_and_converge(tmp_path):
+    case = make_case(tmp_path)
+    _, approval, adapter, _, recovery, checkpoints, request, pending, record, _ = case
+    approval.approve(pending.approval_ref, approver_ref="approver:1")
+    recovery.transition(
+        pending.recovery_record_id, expected_version=2,
+        new_state=PreparedCallState.APPROVED, reason_code="approved",
+    )
+    recovery.transition(
+        pending.recovery_record_id, expected_version=3,
+        new_state=PreparedCallState.EXECUTION_CLAIMED, reason_code="claimed",
+    )
+    _consume_approval_for_case(case)
+    recovery.transition(
+        pending.recovery_record_id, expected_version=4,
+        new_state=PreparedCallState.SUCCEEDED, reason_code="adapter_succeeded",
+    )
+    _move_checkpoint_to_running(case)
+
+    recovery.close()
+    checkpoints.close()
+    approval._store.close()
+
+    context = multiprocessing.get_context("spawn")
+    barrier = context.Barrier(2)
+    result_queue = context.Queue()
+    workers = [
+        context.Process(
+            target=_reconcile_terminal_record_in_process,
+            args=(
+                str(tmp_path), pending.recovery_record_id, request.tool_request,
+                record.tool_spec_digest, "policy:e2:v1", barrier, result_queue,
+            ),
+        )
+        for _ in range(2)
+    ]
+    for worker in workers:
+        worker.start()
+    results = [result_queue.get(timeout=45) for _ in workers]
+    for worker in workers:
+        worker.join(timeout=20)
+        if worker.is_alive():
+            worker.terminate()
+            worker.join(timeout=5)
+            pytest.fail("terminal reconciler worker did not exit")
+        assert worker.exitcode == 0
+
+    assert all(result[0] == "success" for result in results), results
+    assert all(result[1] == RestartRecoveryClass.SUCCEEDED.value for result in results)
+    assert all(result[2] == PreparedCallState.SUCCEEDED.value for result in results)
+    assert all(result[3] == RunState.SUCCEEDED.value for result in results)
+    assert sum(bool(result[4]) for result in results) == 1
+
+    reopened_recovery, reopened_approval, reopened_checkpoints = _reopen_e4_stores(tmp_path)
+    try:
+        persisted = reopened_recovery.get(pending.recovery_record_id)
+        checkpoint = reopened_checkpoints.load(request.run_id)
+        assert persisted.state is PreparedCallState.SUCCEEDED
+        assert checkpoint.run.state is RunState.SUCCEEDED
+        assert checkpoint.steps[0].state is StepState.SUCCEEDED
+        assert reopened_approval.get(pending.approval_ref).status is ApprovalStatus.CONSUMED
+    finally:
+        reopened_recovery.close()
+        reopened_approval._store.close()
+        reopened_checkpoints.close()
+
+    assert adapter.calls == []
+
 
 def test_e4_unknown_reconciliation_checkpoint_write_failure_is_retryable_without_replay(tmp_path):
     case = make_case(tmp_path)
