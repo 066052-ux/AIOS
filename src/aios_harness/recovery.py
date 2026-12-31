@@ -631,6 +631,116 @@ class EvidenceManifestVersion:
         )
 
 
+class TemporalIssuerKeyResolver:
+    """Resolve exactly one issuer key version active at the requested instant.
+
+    Returns metadata only. The host KMS/HSM must still verify the signature
+    using key material whose digest matches the resolved version.
+    """
+
+    def __init__(self, versions: tuple[IssuerKeyVersion, ...]) -> None:
+        if not isinstance(versions, tuple) or any(
+            not isinstance(item, IssuerKeyVersion) for item in versions
+        ):
+            raise RecoveryProtectionError("issuer key versions must be an immutable tuple")
+        self._versions = versions
+
+    def resolve(self, key_id: str, *, issued_at: datetime) -> IssuerKeyVersion:
+        _required(key_id, "key_id")
+        _require_aware_datetime(issued_at, "issued_at")
+        matches = tuple(
+            item for item in self._versions
+            if item.key_id == key_id and item.valid_at_issuance(issued_at)
+        )
+        if len(matches) != 1:
+            raise RecoveryProtectionError(
+                "issuer key version is missing or temporally ambiguous"
+            )
+        return matches[0]
+
+
+class TemporalAuthorizationResolver:
+    """Resolve one grant valid for the exact principal, tenant, action and time."""
+
+    def __init__(self, versions: tuple[AuthorizationGrantVersion, ...]) -> None:
+        if not isinstance(versions, tuple) or any(
+            not isinstance(item, AuthorizationGrantVersion) for item in versions
+        ):
+            raise RecoveryProtectionError("authorization grant versions must be an immutable tuple")
+        self._versions = versions
+
+    def resolve(
+        self,
+        principal_ref: str,
+        grant_ref: str,
+        tenant_scope: str,
+        action: str,
+        *,
+        issued_at: datetime,
+    ) -> AuthorizationGrantVersion:
+        for value, name in (
+            (principal_ref, "principal_ref"), (grant_ref, "grant_ref"),
+            (tenant_scope, "tenant_scope"), (action, "action"),
+        ):
+            _required(value, name)
+        _require_aware_datetime(issued_at, "issued_at")
+        matches = tuple(
+            item for item in self._versions
+            if item.principal_ref == principal_ref
+            and item.grant_ref == grant_ref
+            and item.tenant_scope == tenant_scope
+            and action in item.allowed_actions
+            and item.valid_at_issuance(issued_at)
+        )
+        if len(matches) != 1:
+            raise RecoveryProtectionError(
+                "authorization grant is missing, insufficient, or temporally ambiguous"
+            )
+        return matches[0]
+
+
+class TemporalEvidenceResolver:
+    """Resolve one immutable manifest matching the attested digest and references."""
+
+    def __init__(self, versions: tuple[EvidenceManifestVersion, ...]) -> None:
+        if not isinstance(versions, tuple) or any(
+            not isinstance(item, EvidenceManifestVersion) for item in versions
+        ):
+            raise RecoveryProtectionError("evidence manifest versions must be an immutable tuple")
+        self._versions = versions
+
+    def resolve(
+        self,
+        manifest_digest: str,
+        evidence_refs: tuple[str, ...],
+        *,
+        observed_at: datetime,
+    ) -> EvidenceManifestVersion:
+        _require_sha256(manifest_digest, "manifest_digest")
+        if not isinstance(evidence_refs, tuple) or not evidence_refs:
+            raise RecoveryProtectionError("evidence references must be a non-empty immutable tuple")
+        _require_aware_datetime(observed_at, "observed_at")
+        expected_refs = set(evidence_refs)
+        matches = []
+        for item in self._versions:
+            if not hmac.compare_digest(item.manifest_digest, manifest_digest):
+                continue
+            actual_refs = {entry[0] for entry in item.entries}
+            if actual_refs != expected_refs:
+                continue
+            observation_times = tuple(
+                datetime.fromisoformat(entry[2]).astimezone(timezone.utc)
+                for entry in item.entries
+            )
+            if all(value <= observed_at.astimezone(timezone.utc) for value in observation_times):
+                matches.append(item)
+        if len(matches) != 1:
+            raise RecoveryProtectionError(
+                "evidence manifest is missing, temporally invalid, or ambiguous"
+            )
+        return matches[0]
+
+
 @dataclass(frozen=True)
 class PreparedCallRecoveryRecord:
     record_id: str
