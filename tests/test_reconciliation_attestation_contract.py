@@ -936,3 +936,162 @@ def test_resolved_temporal_trust_adapter_rejects_missing_historical_versions():
         adapter.verify_issuer_key_and_signature(
             attestation, issued_at=issued_at, verified_at=issued_at,
         )
+
+
+
+def _trust_record_fixtures():
+    from aios_harness.recovery import (
+        AuthorizationGrantStatus,
+        AuthorizationGrantStatusEvent,
+        AuthorizationGrantVersionRecord,
+        EvidenceManifestVersionRecord,
+        EvidenceObjectVersionEntry,
+        IssuerKeyStatus,
+        IssuerKeyStatusEvent,
+        IssuerKeyVersionRecord,
+    )
+
+    instant = datetime(2026, 12, 31, 12, 0, tzinfo=timezone.utc)
+    provenance = "f" * 64
+    evidence_entries = (
+        EvidenceObjectVersionEntry(
+            immutable_object_version_ref="s3://evidence/object-a?versionId=17",
+            content_sha256="a" * 64,
+            observed_at=instant,
+        ),
+        EvidenceObjectVersionEntry(
+            immutable_object_version_ref="s3://evidence/object-b?versionId=29",
+            content_sha256="b" * 64,
+            observed_at=instant - timedelta(minutes=1),
+        ),
+    )
+    return (
+        IssuerKeyVersionRecord(
+            issuer_ref="issuer:1", key_id="key:1", version=2,
+            algorithm="Ed25519", protected_key_ref="kms://key/1/version/2",
+            key_material_digest="c" * 64, valid_from=instant,
+            valid_until=instant + timedelta(days=30),
+            source_record_ref="kms-audit:record:2", source_cursor="kms-seq:42",
+            source_provenance_digest=provenance,
+        ),
+        IssuerKeyStatusEvent(
+            event_id="key-status:1", issuer_ref="issuer:1", key_id="key:1",
+            key_version=2, status=IssuerKeyStatus.REVOKED,
+            effective_at=instant - timedelta(hours=1),
+            source_record_ref="kms-audit:revoke:1", source_cursor="kms-seq:43",
+            source_provenance_digest=provenance,
+        ),
+        AuthorizationGrantVersionRecord(
+            principal_ref="principal:1", grant_ref="grant:1", version=3,
+            tenant_scope="tenant:1", policy_version="policy:8",
+            allowed_actions=("customer.read", "customer.update"),
+            valid_from=instant, valid_until=instant + timedelta(days=1),
+            authority_ref="iam:authority:1", source_record_ref="iam:grant:3",
+            source_cursor="iam-seq:81", source_provenance_digest=provenance,
+        ),
+        AuthorizationGrantStatusEvent(
+            event_id="grant-status:1", principal_ref="principal:1",
+            grant_ref="grant:1", grant_version=3,
+            status=AuthorizationGrantStatus.SUSPENDED,
+            effective_at=instant - timedelta(minutes=10),
+            source_record_ref="iam:suspend:1", source_cursor="iam-seq:82",
+            source_provenance_digest=provenance,
+        ),
+        EvidenceManifestVersionRecord.build(
+            manifest_ref="evidence-manifest:1", version=4, entries=evidence_entries,
+            authority_ref="evidence:authority:1", source_record_ref="evidence:manifest:4",
+            source_cursor="evidence-seq:19", source_provenance_digest=provenance,
+        ),
+    )
+
+
+def test_temporal_trust_append_records_have_domain_separated_canonical_digests():
+    records = _trust_record_fixtures()
+    expected_types = (
+        "issuer_key_version",
+        "issuer_key_status_event",
+        "authorization_grant_version",
+        "authorization_grant_status_event",
+        "evidence_manifest_version",
+    )
+    for record, expected_type in zip(records, expected_types, strict=True):
+        payload = json.loads(record.canonical_payload())
+        assert payload["protocol_version"] == 1
+        assert payload["record_type"] == expected_type
+        assert len(record.record_digest) == 64
+        assert record.record_digest == hashlib.sha256(record.canonical_payload()).hexdigest()
+
+
+def test_temporal_trust_record_canonical_timestamps_normalize_to_utc():
+    from aios_harness.recovery import IssuerKeyVersionRecord
+
+    utc = datetime(2026, 12, 31, 12, 0, tzinfo=timezone.utc)
+    offset = timezone(timedelta(hours=8))
+    local = utc.astimezone(offset)
+    common = {
+        "issuer_ref": "issuer:1", "key_id": "key:1", "version": 1,
+        "algorithm": "Ed25519", "protected_key_ref": "kms://key/1",
+        "key_material_digest": "a" * 64, "valid_until": None,
+        "source_record_ref": "source:1", "source_cursor": "cursor:1",
+        "source_provenance_digest": "b" * 64,
+    }
+    first = IssuerKeyVersionRecord(valid_from=utc, **common)
+    second = IssuerKeyVersionRecord(valid_from=local, **common)
+    assert first.canonical_payload() == second.canonical_payload()
+    assert json.loads(first.canonical_payload())["record"]["valid_from"].endswith("+00:00")
+
+
+def test_evidence_manifest_digest_binds_order_and_immutable_object_versions():
+    from dataclasses import replace
+    from aios_harness.recovery import EvidenceManifestVersionRecord
+
+    manifest = _trust_record_fixtures()[-1]
+    reversed_entries = tuple(reversed(manifest.entries))
+    assert EvidenceManifestVersionRecord.entries_digest(reversed_entries) != manifest.manifest_digest
+    with pytest.raises(ValueError, match="canonical ordered entries"):
+        replace(manifest, entries=reversed_entries)
+
+
+def test_temporal_trust_records_are_frozen_and_do_not_accept_caller_recorded_sequence():
+    from dataclasses import FrozenInstanceError
+
+    record = _trust_record_fixtures()[0]
+    with pytest.raises(FrozenInstanceError):
+        record.version = 9
+    assert "recorded_sequence" not in json.loads(record.canonical_payload())["record"]
+
+
+@pytest.mark.parametrize(
+    "factory",
+    [
+        lambda: _trust_record_fixtures()[0].__class__(
+            issuer_ref="issuer:1", key_id="key:1", version=True,
+            algorithm="Ed25519", protected_key_ref="kms://key/1",
+            key_material_digest="a" * 64, valid_from=datetime.now(),
+            valid_until=None, source_record_ref="source:1", source_cursor="cursor:1",
+            source_provenance_digest="b" * 64,
+        ),
+        lambda: _trust_record_fixtures()[1].__class__(
+            event_id="event:1", issuer_ref="issuer:1", key_id="key:1",
+            key_version=1, status="revoked", effective_at=datetime.now(timezone.utc),
+            source_record_ref="source:1", source_cursor="cursor:1",
+            source_provenance_digest="b" * 64,
+        ),
+    ],
+)
+def test_temporal_trust_records_reject_invalid_version_and_status_shapes(factory):
+    with pytest.raises(ValueError):
+        factory()
+
+
+def test_evidence_manifest_rejects_duplicate_immutable_object_version_refs():
+    from aios_harness.recovery import EvidenceManifestVersionRecord
+
+    manifest = _trust_record_fixtures()[-1]
+    duplicate = (manifest.entries[0], manifest.entries[0])
+    with pytest.raises(ValueError, match="unique"):
+        EvidenceManifestVersionRecord.build(
+            manifest_ref="manifest:duplicate", version=1, entries=duplicate,
+            authority_ref="evidence:authority:1", source_record_ref="source:1",
+            source_cursor="cursor:1", source_provenance_digest="f" * 64,
+        )
