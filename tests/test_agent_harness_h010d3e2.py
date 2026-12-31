@@ -1942,8 +1942,9 @@ def _e4_crash_worker(
 
             def save(self, checkpoint, *, expected_version):
                 if checkpoint.run.state is RunState.SUCCEEDED:
-                    # D3 has already durably committed SUCCEEDED; terminate
-                    # before H002 can persist the terminal checkpoint.
+                    # D3 terminal success is durable; notify the parent so it
+                    # can join this process and assert the intended exit code.
+                    ready_event.set()
                     os._exit(74)
                 return checkpoints.save(checkpoint, expected_version=expected_version)
 
@@ -1981,12 +1982,19 @@ def _run_e4_process_crash(tmp_path, case, mode):
     process.start()
     try:
         assert ready.wait(30), "worker did not reach the requested crash boundary"
+        if mode == "after_terminal_commit_before_checkpoint":
+            process.join(30)
+            assert process.exitcode == 74
+        else:
+            if process.is_alive():
+                process.terminate()
+            process.join(10)
+            assert process.exitcode is not None
+            assert process.exitcode != 0
     finally:
         if process.is_alive():
             process.terminate()
-        process.join(10)
-    assert process.exitcode is not None
-    assert process.exitcode != 0
+            process.join(5)
     return marker_path, request, pending, record
 
 
