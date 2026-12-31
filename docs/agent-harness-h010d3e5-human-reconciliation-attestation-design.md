@@ -452,3 +452,20 @@ The store assigns `recorded_sequence` only when the enclosing signed batch commi
 ### 17.6 Implementation gate
 
 Before writing a migration, add the new append-item contracts and their canonical serialization tests. Decide whether the current `IssuerKeyVersion`, `AuthorizationGrantVersion`, and `EvidenceManifestVersion` remain lightweight resolver projections or are replaced by richer persistence records. Do not silently change their constructors or semantics in a storage patch. Add tests proving late-recorded revocation is absent at an earlier checkpoint and present at a later checkpoint, despite the same earlier `effective_at`; prove that an evidence manifest's observation cutoff is independent of checkpoint visibility; and prove ordered manifest entries are bound by digest. Only after those contracts are reviewed should a SQLite adapter be implemented.
+
+
+## 18. Typed temporal trust append-item contracts (code-level contract, not storage)
+
+The five append-item variants identified in section 17 are now represented by frozen value objects in `aios_harness.recovery`:
+
+- `IssuerKeyVersionRecord`: issuer, key/version identity, algorithm, protected KMS/HSM key reference, key-material digest, validity interval, source record/cursor, and source-provenance digest.
+- `IssuerKeyStatusEvent`: immutable event identity, exact issuer/key/version binding, `revoked` or `compromised` status, effective time, and source provenance.
+- `AuthorizationGrantVersionRecord`: principal/grant/version, tenant, policy version, allowed action tuple, validity interval, authority/source references, cursor, and provenance digest.
+- `AuthorizationGrantStatusEvent`: immutable event identity, exact principal/grant/version binding, `revoked` or `suspended` status, effective time, and source provenance.
+- `EvidenceManifestVersionRecord`: manifest identity/version, ordered `EvidenceObjectVersionEntry` values, authority/source references, cursor, provenance digest, and a digest over the canonical ordered immutable object-version references, content digests, and observation times.
+
+Every record has domain-separated canonical JSON bytes and a SHA-256 `record_digest`. Datetimes are required to be timezone-aware and are normalized to UTC before serialization. Nested evidence entries and action collections are tuples; record objects are frozen. Evidence references must be immutable, version-addressed object identities, not mutable URLs or aliases. Manifest order is cryptographically bound.
+
+The record DTOs deliberately do not include `recorded_sequence` or caller-supplied `recorded_at`. The future store allocates the global commit sequence atomically and generates audit-time metadata at commit. Source cursors are opaque source-version references at this contract layer; source-specific monotonicity and gap detection remain responsibilities of the authority adapter.
+
+Focused tests cover all five record kinds, domain separation, digest reproducibility, UTC normalization, frozen objects, invalid version/status shapes, and ordered-manifest tampering. These are append-item data contracts only: no trust-history database schema, checkpoint signer, append transaction, bitemporal resolver, or SQLite adapter has been implemented. The earlier production authority/anchor gate remains in force.
