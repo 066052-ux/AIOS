@@ -140,7 +140,7 @@ __all__ = [
     "RecoveryCoordinatorError", "RecoveryExecutionResult",
     "RecoveryExecutionUncertain", "RestoredPreparedCall",
     "SQLitePreparedCallRestoreAuthorizer",
-    "HMACSHA256RecordProtector", "PreparedCallRecordProtector",
+    "HMACSHA256RecordProtector", "PreparedCallRecordProtector",\n    "ReconciliationAttestation", "ReconciliationAttestationVerifier", "ReconciliationDisposition",
     "PreparedCallRecoveryRecord", "PreparedCallState", "RecoveryIntegrityError",
     "RecoveryProtectionError", "RecoveryRecordNotFound", "RecoveryStoreError",
     "RecoveryTransitionError", "RecoveryVersionConflict", "SQLitePreparedCallRecoveryStore",
