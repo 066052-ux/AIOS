@@ -78,7 +78,7 @@ class ReconciliationAttestationVerifier(Protocol):
         record: PreparedCallRecoveryRecord,
         *,
         now: datetime,
-    ) -> VerifiedReconciliationAttestation: ...
+    ) -> bool: ...
 ```
 
 The returned verified object must be created only after all checks succeed:
@@ -199,7 +199,7 @@ class HistoricalReconciliationAttestationVerifier(Protocol):
         self,
         attestation: ReconciliationAttestation,
         current_record: PreparedCallRecoveryRecord,
-        audit_event: RecoveryEvent,
+        audit_event: Mapping[str, Any],
         *,
         verified_at: datetime,
     ) -> bool: ...
@@ -209,4 +209,6 @@ The host implementation must use temporal key, identity, authorization, and evid
 
 Acceptance tests must cover: key valid at issuance but revoked later; key revoked/compromised before issuance; authorization grant valid at issuance but expired/revoked later; grant not yet valid at issuance; evidence source changed after reconciliation while the retained immutable version remains verifiable; missing historical key/grant/evidence history; event payload tampering; wrong record/version/event binding; verifier exception; and non-literal-True verifier results.
 
-Until this protocol, store-level event selection/binding, and tests are implemented, historical verification is **not implemented**. `from_event_payload()` remains a reconstruction and digest-integrity check only; it does not authenticate the issuer or establish historical authorization/evidence truth.
+The repository now implements the separate `HistoricalReconciliationAttestationVerifier` protocol and the read-only `SQLitePreparedCallRecoveryStore.verify_historical_reconciliation()` operation. The store authenticates the event chain before selecting the unique attestation event, reconstructs and digest-checks the attestation, binds it to the current RECONCILED record and transition version, normalizes `verified_at` to UTC, and accepts only literal `True` from the host verifier. Its contract tests cover rejection, exceptions, malformed timestamps, event selection, and read-only behavior.
+
+This is **store-level historical verification orchestration**, not a deployed temporal trust service. The repository does not yet provide production key-revocation/compromise history, identity/grant policy history, or immutable evidence-version registries. A host must implement those lookups and the acceptance matrix above. `from_event_payload()` remains reconstruction and digest-integrity validation only; it does not authenticate the issuer or establish historical authorization/evidence truth.
