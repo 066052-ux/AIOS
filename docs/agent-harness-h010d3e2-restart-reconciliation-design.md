@@ -58,9 +58,11 @@ The E2 test suite exercises:
 - request, ToolSpec and policy mismatch;
 - wrong HMAC key;
 - SQLite checkpoint store reopen;
-- concurrent recovery-record CAS from independent SQLite connections;
-- injected checkpoint-store write failure followed by safe state-only repair;
-- no adapter invocation across the exercised E2 paths.
+- concurrent recovery-record CAS from independent SQLite connections and OS processes;
+- concurrent full-Reconciler execution from two OS processes converging on one UNKNOWN outcome;
+- injected UNKNOWN and terminal checkpoint-store write failures followed by safe state-only repair;
+- real process termination after durable UNKNOWN and SUCCEEDED commits, followed by reopen-and-repair without adapter replay;
+- no adapter invocation across the exercised E2 paths, including the restart-repair paths.
 
 The failure-injection test verifies that a failed H002 write does not roll back the authenticated D3 terminal record and that a later E2 pass can repair the checkpoint without replaying the adapter.
 
@@ -70,7 +72,7 @@ The following are not claimed as implemented or fully tested:
 
 - recovery of PREPARED records that already have a durable approval reference but whose D3/H004/checkpoint writes stopped at intermediate boundaries;
 - reconstruction of a missing H002 checkpoint;
-- comprehensive CAS race coverage for every H002/H004/D3 transition and concurrent E2 reconciliation;
+- exhaustive CAS race coverage for every H002/H004/D3 transition (targeted D3 CAS and full-Reconciler process races are covered, but not every cross-store interleaving);
 - failure injection at every read/write boundary across all three independent stores;
 - a dedicated spy proving every H003 restore/invoke/discard method is untouched (current tests assert no adapter calls and the E2 implementation has no H003 dependency);
 - restart continuation into approved execution (future E3 scope).
