@@ -171,3 +171,14 @@ def test_dispatcher_persists_adapter_error_code_without_exception_details(tmp_pa
             ("audit:http:1",),
         ).fetchone()[0]
     assert stored == "sink_http_retryable"
+
+
+def test_http_sink_rejects_invalid_auth_header_name():
+    sink = HttpAuditSink(
+        "https://audit.example.test/events",
+        FakeTransport(),
+        auth_headers=lambda: {"Bad Header": "value"},
+    )
+    with pytest.raises(AuditSinkDeliveryError) as error:
+        sink.deliver(envelope())
+    assert str(error.value) == "sink_auth_headers_invalid"
