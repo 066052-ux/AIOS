@@ -741,6 +741,96 @@ class TemporalEvidenceResolver:
         return matches[0]
 
 
+class ResolvedTemporalReconciliationTrustAdapter:
+    """Bind temporal metadata resolvers to mandatory host verification callbacks.
+
+    The callbacks must perform real cryptographic signature verification,
+    resource-level authorization/policy evaluation, and evidence-byte plus
+    provenance verification. This adapter only resolves version metadata and
+    enforces strict callback results; it is not a KMS, policy engine, or store.
+    """
+
+    def __init__(
+        self,
+        *,
+        issuer_keys: TemporalIssuerKeyResolver,
+        authorization: TemporalAuthorizationResolver,
+        evidence: TemporalEvidenceResolver,
+        verify_signature: Any,
+        verify_authorization_policy: Any,
+        verify_evidence_content: Any,
+    ) -> None:
+        if not isinstance(issuer_keys, TemporalIssuerKeyResolver):
+            raise RecoveryProtectionError("issuer key resolver is required")
+        if not isinstance(authorization, TemporalAuthorizationResolver):
+            raise RecoveryProtectionError("authorization resolver is required")
+        if not isinstance(evidence, TemporalEvidenceResolver):
+            raise RecoveryProtectionError("evidence resolver is required")
+        callbacks = (
+            verify_signature, verify_authorization_policy, verify_evidence_content,
+        )
+        if any(not callable(callback) for callback in callbacks):
+            raise RecoveryProtectionError("all host trust verification callbacks are required")
+        self._issuer_keys = issuer_keys
+        self._authorization = authorization
+        self._evidence = evidence
+        self._verify_signature = verify_signature
+        self._verify_authorization_policy = verify_authorization_policy
+        self._verify_evidence_content = verify_evidence_content
+
+    def verify_issuer_key_and_signature(
+        self,
+        attestation: ReconciliationAttestation,
+        *,
+        issued_at: datetime,
+        verified_at: datetime,
+    ) -> bool:
+        _require_aware_datetime(issued_at, "issued_at")
+        _require_aware_datetime(verified_at, "verified_at")
+        key_version = self._issuer_keys.resolve(
+            attestation.issuer_key_id, issued_at=issued_at,
+        )
+        return self._verify_signature(attestation, key_version) is True
+
+    def verify_principal_and_grant(
+        self,
+        attestation: ReconciliationAttestation,
+        *,
+        issued_at: datetime,
+        verified_at: datetime,
+    ) -> bool:
+        _require_aware_datetime(issued_at, "issued_at")
+        _require_aware_datetime(verified_at, "verified_at")
+        grant_version = self._authorization.resolve(
+            attestation.reconciler_principal_ref,
+            attestation.authorization_grant_ref,
+            attestation.tenant_scope,
+            attestation.action,
+            issued_at=issued_at,
+        )
+        return self._verify_authorization_policy(
+            attestation, grant_version,
+        ) is True
+
+    def verify_evidence_manifest(
+        self,
+        attestation: ReconciliationAttestation,
+        *,
+        observed_at: datetime,
+        verified_at: datetime,
+    ) -> bool:
+        _require_aware_datetime(observed_at, "observed_at")
+        _require_aware_datetime(verified_at, "verified_at")
+        manifest_version = self._evidence.resolve(
+            attestation.evidence_manifest_digest,
+            attestation.evidence_refs,
+            observed_at=observed_at,
+        )
+        return self._verify_evidence_content(
+            attestation, manifest_version, verified_at,
+        ) is True
+
+
 @dataclass(frozen=True)
 class PreparedCallRecoveryRecord:
     record_id: str
