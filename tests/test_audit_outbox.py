@@ -210,7 +210,9 @@ def test_dispatcher_uses_stable_idempotency_key_and_receiver_receipt(tmp_path):
 
 
 def test_dispatcher_timeout_becomes_unknown_and_never_redelivers(tmp_path):
-    from aios_harness.audit_outbox import AuditOutboxDispatcher
+    from aios_harness.audit_outbox import (
+        AuditOutboxDispatcher, ReceiverDeliveryOutcome, ReceiverDeliveryResult,
+    )
 
     class Receiver:
         def __init__(self):
