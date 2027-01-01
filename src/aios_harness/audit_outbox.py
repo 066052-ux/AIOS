@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 import hashlib
+import hmac
 import json
 import sqlite3
 import uuid
@@ -157,7 +158,7 @@ class SQLiteAuditOutbox:
         expected = hashlib.sha256(
             b"AIOS-AUDIT-OUTBOX-EVENT-v1\\0" + row[1].encode("utf-8") + b"\\0" + row[2].encode("utf-8")
         ).hexdigest()
-        if not hashlib.compare_digest(expected, row[3]) if hasattr(hashlib, "compare_digest") else expected != row[3]:
+        if not hmac.compare_digest(expected, row[3]):
             raise RuntimeError("audit event integrity check failed")
         return self._record(row)
 
