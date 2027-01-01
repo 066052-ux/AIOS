@@ -8,6 +8,7 @@ import hashlib
 import hmac
 import json
 import sqlite3
+from math import isfinite
 from threading import RLock
 from typing import Protocol, runtime_checkable
 
@@ -140,6 +141,7 @@ class BusinessOutcomeHMACVerifier:
     def __init__(
         self, *, keys: dict[str, bytes], verifier_identity: str,
         revoked_key_ids: frozenset[str] = frozenset(),
+        max_age_seconds: float = 300.0,
     ) -> None:
         if not isinstance(keys, dict) or not keys:
             raise ValueError("keys must be a non-empty key-id mapping")
@@ -147,6 +149,10 @@ class BusinessOutcomeHMACVerifier:
             raise ValueError("verifier_identity must be a non-empty string")
         if not isinstance(revoked_key_ids, frozenset):
             raise ValueError("revoked_key_ids must be a frozenset")
+        if any(not isinstance(key_id, str) or not key_id.strip() for key_id in revoked_key_ids):
+            raise ValueError("revoked key ids must be non-empty strings")
+        if isinstance(max_age_seconds, bool) or not isinstance(max_age_seconds, (int, float)) or not isfinite(max_age_seconds) or max_age_seconds <= 0:
+            raise ValueError("max_age_seconds must be finite and positive")
         self._keys: dict[str, bytes] = {}
         for key_id, key in keys.items():
             if not isinstance(key_id, str) or not key_id.strip():
@@ -156,6 +162,7 @@ class BusinessOutcomeHMACVerifier:
             self._keys[key_id] = bytes(key)
         self._verifier_identity = verifier_identity
         self._revoked_key_ids = revoked_key_ids
+        self._max_age_seconds = float(max_age_seconds)
 
     def verify(
         self, evidence: BusinessOutcomeEvidence, *, provider_operation_ref: str,
@@ -163,6 +170,9 @@ class BusinessOutcomeHMACVerifier:
         payload = business_outcome_signature_payload(
             evidence, provider_operation_ref=provider_operation_ref,
         )
+        age = (datetime.now(timezone.utc) - evidence.observed_at.astimezone(timezone.utc)).total_seconds()
+        if age < -5 or age > self._max_age_seconds:
+            raise ValueError("business outcome evidence is outside the freshness window")
         if evidence.key_id in self._revoked_key_ids:
             raise ValueError("business evidence signing key is revoked")
         key = self._keys.get(evidence.key_id)
