@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
+import hashlib
 import sqlite3
 from threading import RLock
 from typing import Protocol, runtime_checkable
@@ -102,6 +103,17 @@ class ProviderEvidenceVerifier(Protocol):
 
     def verify(self, observation: ProviderLookupResult) -> EvidenceVerificationResult: ...
 
+@runtime_checkable
+class ProviderEvidenceReplayStore(Protocol):
+    """Atomic registry for independently verified provider evidence."""
+
+    def register_verified_evidence(
+        self, *, evidence_digest: str, provider_operation_ref: str,
+        adapter_identity: str, verifier_identity: str, observed_at: datetime,
+        registered_at: datetime,
+    ) -> bool: ...
+
+
 class SQLiteEvidenceReplayStore:
     """Durable, cross-instance evidence-digest registry backed by SQLite.
 
@@ -124,7 +136,7 @@ class SQLiteEvidenceReplayStore:
         self._db.execute("""
             CREATE TABLE IF NOT EXISTS provider_evidence_replay (
                 evidence_digest TEXT PRIMARY KEY,
-                provider_operation_ref TEXT NOT NULL,
+                provider_operation_ref_digest TEXT NOT NULL,
                 adapter_identity TEXT NOT NULL,
                 verifier_identity TEXT NOT NULL,
                 observed_at TEXT NOT NULL,
@@ -153,7 +165,7 @@ class SQLiteEvidenceReplayStore:
                 self._db.execute("BEGIN IMMEDIATE")
                 self._db.execute(
                     """INSERT INTO provider_evidence_replay
-                    (evidence_digest, provider_operation_ref, adapter_identity,
+                    (evidence_digest, provider_operation_ref_digest, adapter_identity,
                      verifier_identity, observed_at, registered_at)
                     VALUES (?, ?, ?, ?, ?, ?)""",
                     (evidence_digest, provider_operation_ref, adapter_identity,
