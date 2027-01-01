@@ -14,7 +14,7 @@ from typing import Any, Mapping, Protocol
 
 from .contracts import SideEffectClass, ToolCall, ToolOutcome, ToolResult
 from .provider_reconciliation import (
-    ProviderEvidenceTrust, ProviderLookupResult, ProviderOperationLookup, ProviderEvidenceVerifier, EvidenceVerificationResult, SQLiteEvidenceReplayStore,
+    ProviderEvidenceTrust, ProviderLookupResult, ProviderOperationLookup, ProviderEvidenceVerifier, EvidenceVerificationResult, ProviderEvidenceReplayStore, SQLiteEvidenceReplayStore,
 )
 
 
@@ -431,7 +431,7 @@ class ToolGateway:
         approval_verifier: ApprovalVerifier | None = None,
         prepared_call_restore_authorizer: PreparedCallRestoreAuthorizer | None = None,
         evidence_verifier: ProviderEvidenceVerifier | None = None,
-        evidence_replay_store: SQLiteEvidenceReplayStore | None = None,
+        evidence_replay_store: ProviderEvidenceReplayStore | None = None,
         expected_verifier_identity: str | None = None,
         evidence_max_age_seconds: float = 300.0,
         max_prepared_calls: int = 1024,
@@ -457,8 +457,8 @@ class ToolGateway:
             raise ValueError("expected_verifier_identity is required with evidence_verifier")
         if isinstance(evidence_max_age_seconds, bool) or not isinstance(evidence_max_age_seconds, (int, float)) or not isfinite(evidence_max_age_seconds) or evidence_max_age_seconds <= 0:
             raise ValueError("evidence_max_age_seconds must be finite and positive")
-        if evidence_replay_store is not None and not isinstance(evidence_replay_store, SQLiteEvidenceReplayStore):
-            raise ValueError("evidence_replay_store must be a SQLiteEvidenceReplayStore")
+        if evidence_replay_store is not None and not callable(getattr(evidence_replay_store, "register_verified_evidence", None)):
+            raise ValueError("evidence_replay_store must implement register_verified_evidence")
         self._evidence_verifier = evidence_verifier
         self._evidence_replay_store = evidence_replay_store
         self._expected_verifier_identity = expected_verifier_identity
