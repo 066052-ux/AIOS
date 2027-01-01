@@ -763,9 +763,13 @@ def test_verifier_trust_policy_rejects_identity_conflict(tmp_path):
 
 def test_verifier_trust_policy_requires_durable_replay_store(tmp_path):
     policy = ProviderVerifierTrustPolicy("verifier:test")
+    class Verifier:
+        def verify(self, observation):
+            raise AssertionError("constructor must reject missing durable store first")
+
     with pytest.raises(ValueError, match="durable evidence replay store"):
         _gateway(
-            LookupAdapter(), evidence_verifier=object(),
+            LookupAdapter(), evidence_verifier=Verifier(),
             verifier_trust_policy=policy,
         )
 
