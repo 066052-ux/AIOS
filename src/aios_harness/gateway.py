@@ -14,7 +14,7 @@ from typing import Any, Mapping, Protocol
 
 from .contracts import SideEffectClass, ToolCall, ToolOutcome, ToolResult
 from .provider_reconciliation import (
-    ProviderEvidenceTrust, ProviderLookupResult, ProviderOperationLookup, ProviderEvidenceVerifier, EvidenceVerificationResult, ProviderEvidenceReplayStore, SQLiteEvidenceReplayStore,
+    ProviderEvidenceTrust, ProviderLookupResult, ProviderOperationLookup, ProviderEvidenceVerifier, EvidenceVerificationResult, ProviderEvidenceReplayStore, SQLiteEvidenceReplayStore, ProviderVerifierTrustPolicy,
 )
 
 
@@ -433,6 +433,7 @@ class ToolGateway:
         evidence_verifier: ProviderEvidenceVerifier | None = None,
         evidence_replay_store: ProviderEvidenceReplayStore | None = None,
         expected_verifier_identity: str | None = None,
+        verifier_trust_policy: ProviderVerifierTrustPolicy | None = None,
         evidence_max_age_seconds: float = 300.0,
         max_prepared_calls: int = 1024,
     ) -> None:
@@ -453,8 +454,22 @@ class ToolGateway:
             raise ValueError("prepared_call_restore_authorizer must implement authorize_restore")
         if evidence_verifier is not None and not callable(getattr(evidence_verifier, "verify", None)):
             raise ValueError("evidence_verifier must implement verify")
+        if verifier_trust_policy is not None and not isinstance(verifier_trust_policy, ProviderVerifierTrustPolicy):
+            raise ValueError("verifier_trust_policy must be a ProviderVerifierTrustPolicy")
+        if verifier_trust_policy is not None:
+            if expected_verifier_identity is not None and expected_verifier_identity != verifier_trust_policy.verifier_identity:
+                raise ValueError("expected_verifier_identity conflicts with verifier_trust_policy")
+            expected_verifier_identity = verifier_trust_policy.verifier_identity
         if evidence_verifier is not None and (not isinstance(expected_verifier_identity, str) or not expected_verifier_identity.strip()):
             raise ValueError("expected_verifier_identity is required with evidence_verifier")
+        if verifier_trust_policy is not None and evidence_verifier is None:
+            raise ValueError("verifier_trust_policy requires evidence_verifier")
+        if (
+            verifier_trust_policy is not None
+            and verifier_trust_policy.require_durable_replay_store
+            and evidence_replay_store is None
+        ):
+            raise ValueError("verifier_trust_policy requires a durable evidence replay store")
         if isinstance(evidence_max_age_seconds, bool) or not isinstance(evidence_max_age_seconds, (int, float)) or not isfinite(evidence_max_age_seconds) or evidence_max_age_seconds <= 0:
             raise ValueError("evidence_max_age_seconds must be finite and positive")
         if evidence_replay_store is not None and not callable(getattr(evidence_replay_store, "register_verified_evidence", None)):
@@ -462,6 +477,12 @@ class ToolGateway:
         self._evidence_verifier = evidence_verifier
         self._evidence_replay_store = evidence_replay_store
         self._expected_verifier_identity = expected_verifier_identity
+        self._verifier_trust_policy = verifier_trust_policy
+        self._allowed_evidence_trust_levels = (
+            verifier_trust_policy.allowed_trust_levels
+            if verifier_trust_policy is not None
+            else frozenset({ProviderEvidenceTrust.EXTERNALLY_VERIFIED})
+        )
         self._evidence_max_age = timedelta(seconds=evidence_max_age_seconds)
         self._verified_evidence_digests: set[str] = set()
         self._evidence_lock = RLock()
@@ -832,8 +853,8 @@ class ToolGateway:
                 raise PermissionDecisionInvalid("evidence verification timestamp is outside the allowed freshness window")
             if verification.verifier_identity != self._expected_verifier_identity:
                 raise PermissionDecisionInvalid("evidence verifier identity mismatch")
-            if verification.trust is ProviderEvidenceTrust.UNVERIFIED:
-                raise PermissionDecisionInvalid("independent verifier did not establish evidence trust")
+            if verification.trust not in self._allowed_evidence_trust_levels:
+                raise PermissionDecisionInvalid("evidence trust level is not allowed by verifier policy")
             if self._evidence_replay_store is not None:
                 try:
                     registered = self._evidence_replay_store.register_verified_evidence(
