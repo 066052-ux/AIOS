@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
 import hashlib
+import hmac
 import sqlite3
 from threading import RLock
 from typing import Protocol, runtime_checkable
@@ -234,7 +235,7 @@ class SQLiteEvidenceReplayStore:
             expected = hashlib.sha256(
                 b"AIOS-PROVIDER-EVIDENCE-REPLAY-EVENT-v1\\0" + payload_json.encode("utf-8")
             ).hexdigest()
-            if not hashlib.compare_digest(expected, event_digest):
+            if not hmac.compare_digest(expected, event_digest):
                 raise RuntimeError("provider evidence audit event integrity check failed")
             payload = json.loads(payload_json)
             if payload.get("evidence_digest") != evidence_digest:
