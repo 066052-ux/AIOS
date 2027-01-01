@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from enum import Enum
 import sqlite3
 from threading import RLock
@@ -157,8 +157,8 @@ class SQLiteEvidenceReplayStore:
                      verifier_identity, observed_at, registered_at)
                     VALUES (?, ?, ?, ?, ?, ?)""",
                     (evidence_digest, provider_operation_ref, adapter_identity,
-                     verifier_identity, observed_at.astimezone().isoformat(),
-                     registered_at.astimezone().isoformat()),
+                     verifier_identity, observed_at.astimezone(timezone.utc).isoformat(),
+                     registered_at.astimezone(timezone.utc).isoformat()),
                 )
                 self._db.execute("COMMIT")
                 return True
