@@ -483,3 +483,109 @@ def test_sqlite_evidence_replay_store_database_failure_raises_not_success(tmp_pa
             adapter_identity="adapter:test", verifier_identity="verifier:test",
             observed_at=now, registered_at=now,
         )
+
+
+
+def test_sqlite_evidence_replay_registration_and_audit_event_commit_atomically(tmp_path):
+    import sqlite3
+    from aios_harness.provider_reconciliation import SQLiteEvidenceReplayStore
+
+    database = str(tmp_path / "evidence-audit-atomic.sqlite")
+    now = datetime.now(timezone.utc)
+    store = SQLiteEvidenceReplayStore(database)
+    try:
+        connection = sqlite3.connect(database)
+        try:
+            connection.execute("""
+                CREATE TRIGGER reject_evidence_audit
+                BEFORE INSERT ON provider_evidence_replay_events
+                BEGIN SELECT RAISE(ABORT, 'forced audit failure'); END
+            """)
+            connection.commit()
+        finally:
+            connection.close()
+
+        with pytest.raises(Exception):
+            store.register_verified_evidence(
+                evidence_digest="f" * 64, provider_operation_ref="provider-op:audit-failure",
+                adapter_identity="adapter:test", verifier_identity="verifier:test",
+                observed_at=now, registered_at=now,
+            )
+        connection = sqlite3.connect(database)
+        try:
+            assert connection.execute(
+                "SELECT COUNT(*) FROM provider_evidence_replay_v2 WHERE evidence_digest=?",
+                ("f" * 64,),
+            ).fetchone()[0] == 0
+            assert connection.execute(
+                "SELECT COUNT(*) FROM provider_evidence_replay_events WHERE evidence_digest=?",
+                ("f" * 64,),
+            ).fetchone()[0] == 0
+        finally:
+            connection.close()
+    finally:
+        store.close()
+
+
+def test_sqlite_evidence_replay_audit_event_is_written_and_verified(tmp_path):
+    from aios_harness.provider_reconciliation import SQLiteEvidenceReplayStore
+
+    store = SQLiteEvidenceReplayStore(str(tmp_path / "evidence-audit.sqlite"))
+    now = datetime.now(timezone.utc)
+    try:
+        assert store.register_verified_evidence(
+            evidence_digest="1" * 64, provider_operation_ref="provider-op:audit",
+            adapter_identity="adapter:test", verifier_identity="verifier:test",
+            observed_at=now, registered_at=now,
+        )
+        events = store.list_audit_events()
+        assert len(events) == 1
+        assert events[0]["evidence_digest"] == "1" * 64
+        assert events[0]["event_type"] == "provider.evidence_replay_registered"
+        assert "provider-op:audit" not in events[0]["payload_json"]
+    finally:
+        store.close()
+
+
+def test_sqlite_evidence_replay_audit_events_reject_mutation_and_tampering(tmp_path):
+    import sqlite3
+    from aios_harness.provider_reconciliation import SQLiteEvidenceReplayStore
+
+    database = str(tmp_path / "evidence-audit-integrity.sqlite")
+    store = SQLiteEvidenceReplayStore(database)
+    now = datetime.now(timezone.utc)
+    try:
+        assert store.register_verified_evidence(
+            evidence_digest="2" * 64, provider_operation_ref="provider-op:immutable",
+            adapter_identity="adapter:test", verifier_identity="verifier:test",
+            observed_at=now, registered_at=now,
+        )
+        with pytest.raises(sqlite3.DatabaseError):
+            store._db.execute(
+                "UPDATE provider_evidence_replay_events SET event_type='tampered'"
+            )
+        with pytest.raises(sqlite3.DatabaseError):
+            store._db.execute("DELETE FROM provider_evidence_replay_events")
+        store._db.execute(
+            "UPDATE provider_evidence_replay_events SET event_digest=?",
+            ("0" * 64,),
+        ) if False else None
+    finally:
+        store.close()
+
+    connection = sqlite3.connect(database)
+    try:
+        connection.execute("DROP TRIGGER provider_evidence_replay_events_no_update")
+        connection.execute(
+            "UPDATE provider_evidence_replay_events SET payload_json=?",
+            ('{"evidence_digest":"changed"}',),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+    verifier = SQLiteEvidenceReplayStore(database)
+    try:
+        with pytest.raises(RuntimeError, match="integrity"):
+            verifier.list_audit_events()
+    finally:
+        verifier.close()
