@@ -823,6 +823,7 @@ class ToolGateway:
             result, adapter_identity=adapter_identity, observed_at=observed_at,
             evidence_digest=evidence_digest,
             evidence_trust=ProviderEvidenceTrust.UNVERIFIED,
+            provider_operation_ref=provider_operation_ref,
         )
         trust = ProviderEvidenceTrust.UNVERIFIED
         if self._evidence_verifier is not None:
