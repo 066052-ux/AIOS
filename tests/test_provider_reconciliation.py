@@ -252,3 +252,31 @@ def test_verifier_exception_fails_closed():
     gateway, spec = _gateway(LookupAdapter(ProviderLookupResult(ProviderOperationOutcome.SUCCEEDED)), evidence_verifier=BrokenVerifier())
     with pytest.raises(RuntimeError, match="verification unavailable"):
         gateway.lookup_provider_operation(tool_name="billing", tool_version="v2", action="charge", tool_spec_digest=_tool_spec_digest(spec), provider_operation_ref="provider-op:error")
+
+
+
+def test_verifier_attestation_cannot_be_reused_for_another_provider_operation():
+    from aios_harness.provider_reconciliation import EvidenceVerificationResult, ProviderEvidenceTrust
+
+    class ReboundVerifier:
+        def verify(self, observation):
+            return EvidenceVerificationResult(
+                trust=ProviderEvidenceTrust.EXTERNALLY_VERIFIED,
+                verifier_identity="verifier:test",
+                verified_at=datetime.now(timezone.utc),
+                evidence_digest=observation.evidence_digest,
+                provider_operation_ref="provider-op:some-other-operation",
+                adapter_identity=observation.adapter_identity,
+                observed_at=observation.observed_at,
+            )
+
+    gateway, spec = _gateway(
+        LookupAdapter(ProviderLookupResult(ProviderOperationOutcome.SUCCEEDED)),
+        evidence_verifier=ReboundVerifier(),
+    )
+    with pytest.raises(PermissionDecisionInvalid, match="binding"):
+        gateway.lookup_provider_operation(
+            tool_name="billing", tool_version="v2", action="charge",
+            tool_spec_digest=_tool_spec_digest(spec),
+            provider_operation_ref="provider-op:target",
+        )
