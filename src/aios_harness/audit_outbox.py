@@ -194,8 +194,8 @@ class SQLiteAuditOutbox:
         cursor = self._db.execute("""
             UPDATE audit_outbox_v1
             SET status='PENDING', lease_owner=NULL, lease_until=NULL, updated_at=?
-            WHERE event_id=? AND status='CLAIMED' AND lease_owner=?
-        """, (current, event_id, worker_id))
+            WHERE event_id=? AND status='CLAIMED' AND lease_owner=? AND lease_until>?
+        """, (current, event_id, worker_id, current))
         if cursor.rowcount != 1:
             raise RuntimeError("outbox claim does not match worker or state")
         return self.get(event_id)
@@ -208,8 +208,8 @@ class SQLiteAuditOutbox:
             UPDATE audit_outbox_v1
             SET status='UNKNOWN', lease_owner=NULL, lease_until=NULL,
                 last_error_code=?, updated_at=?
-            WHERE event_id=? AND status='CLAIMED' AND lease_owner=?
-        """, (error_code, self._utc(now, "now"), event_id, worker_id))
+            WHERE event_id=? AND status='CLAIMED' AND lease_owner=? AND lease_until>?
+        """, (error_code, self._utc(now, "now"), event_id, worker_id, self._utc(now, "now")))
         if cursor.rowcount != 1:
             raise RuntimeError("outbox claim does not match worker or state")
         return self.get(event_id)
@@ -221,8 +221,8 @@ class SQLiteAuditOutbox:
             UPDATE audit_outbox_v1
             SET status='DELIVERED', receipt_ref=?, lease_owner=NULL,
                 lease_until=NULL, updated_at=?
-            WHERE event_id=? AND status='CLAIMED' AND lease_owner=?
-        """, (receipt_ref, self._utc(now, "now"), event_id, worker_id))
+            WHERE event_id=? AND status='CLAIMED' AND lease_owner=? AND lease_until>?
+        """, (receipt_ref, self._utc(now, "now"), event_id, worker_id, self._utc(now, "now")))
         if cursor.rowcount != 1:
             raise RuntimeError("outbox claim does not match worker or state")
         return self.get(event_id)
@@ -235,8 +235,8 @@ class SQLiteAuditOutbox:
             UPDATE audit_outbox_v1
             SET status='FAILED', last_error_code=?, lease_owner=NULL,
                 lease_until=NULL, updated_at=?
-            WHERE event_id=? AND status='CLAIMED' AND lease_owner=?
-        """, (error_code, self._utc(now, "now"), event_id, worker_id))
+            WHERE event_id=? AND status='CLAIMED' AND lease_owner=? AND lease_until>?
+        """, (error_code, self._utc(now, "now"), event_id, worker_id, self._utc(now, "now")))
         if cursor.rowcount != 1:
             raise RuntimeError("outbox claim does not match worker or state")
         return self.get(event_id)
@@ -274,6 +274,19 @@ class SQLiteAuditOutbox:
                 self._db.execute("ROLLBACK")
             raise
         return tuple(self.get(row[0]) for row in ids)
+
+    def expire_claim_to_unknown(self, event_id: str, *, now: datetime) -> OutboxRecord:
+        """Expired worker leases become UNKNOWN, never PENDING or automatically replayable."""
+        current = self._utc(now, "now")
+        cursor = self._db.execute("""
+            UPDATE audit_outbox_v1
+            SET status='UNKNOWN', lease_owner=NULL, lease_until=NULL,
+                last_error_code='WORKER_LEASE_EXPIRED', updated_at=?
+            WHERE event_id=? AND status='CLAIMED' AND lease_until<=?
+        """, (current, event_id, current))
+        if cursor.rowcount != 1:
+            raise RuntimeError("outbox claim is not expired or not CLAIMED")
+        return self.get(event_id)
 
     def resolve_unknown(
         self, event_id: str, *, now: datetime,
