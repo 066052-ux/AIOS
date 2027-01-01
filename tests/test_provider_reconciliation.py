@@ -33,7 +33,7 @@ class LookupAdapter:
         raise AssertionError("provider lookup must never invoke the adapter")
 
 
-def _gateway(adapter, *, evidence_verifier=None, evidence_replay_store=None):
+def _gateway(adapter, *, evidence_verifier=None, evidence_replay_store=None, verifier_trust_policy=None):
     registry = ToolRegistry()
     spec = ToolSpec(
         "billing", "v2", "charge",
@@ -45,7 +45,8 @@ def _gateway(adapter, *, evidence_verifier=None, evidence_replay_store=None):
     return ToolGateway(
         registry, AllowAll(), evidence_verifier=evidence_verifier,
         evidence_replay_store=evidence_replay_store,
-        expected_verifier_identity="verifier:test" if evidence_verifier is not None else None,
+        expected_verifier_identity="verifier:test" if evidence_verifier is not None and verifier_trust_policy is None else None,
+        verifier_trust_policy=verifier_trust_policy,
     ), spec
 
 
@@ -631,6 +632,129 @@ def test_sqlite_evidence_replay_registry_rejects_malformed_digest(tmp_path):
                 evidence_digest="not-a-digest", provider_operation_ref="provider-op:invalid",
                 adapter_identity="adapter:test", verifier_identity="verifier:test",
                 observed_at=now, registered_at=now,
+            )
+    finally:
+        store.close()
+
+
+
+def test_verifier_trust_policy_requires_durable_replay_store(tmp_path):
+    from aios_harness.provider_reconciliation import (
+        ProviderEvidenceTrust, ProviderVerifierTrustPolicy,
+    )
+
+    class Verifier:
+        def verify(self, observation):
+            raise AssertionError("constructor must reject before verification")
+
+    policy = ProviderVerifierTrustPolicy("verifier:test")
+    with pytest.raises(ValueError, match="durable evidence replay store"):
+        _gateway(
+            LookupAdapter(ProviderLookupResult(ProviderOperationOutcome.SUCCEEDED)),
+            evidence_verifier=Verifier(),
+            verifier_trust_policy=policy,
+        )
+
+
+def test_verifier_trust_policy_rejects_unapproved_trust_level(tmp_path):
+    from aios_harness.provider_reconciliation import (
+        EvidenceVerificationResult, ProviderEvidenceTrust,
+        ProviderVerifierTrustPolicy, SQLiteEvidenceReplayStore,
+    )
+
+    class UnderqualifiedVerifier:
+        def verify(self, observation):
+            return EvidenceVerificationResult(
+                trust=ProviderEvidenceTrust.PROVIDER_SIGNED,
+                verifier_identity="verifier:test",
+                verified_at=datetime.now(timezone.utc),
+                evidence_digest=observation.evidence_digest,
+                provider_operation_ref="provider-op:policy-deny",
+                adapter_identity=observation.adapter_identity,
+                observed_at=observation.observed_at,
+            )
+
+    store = SQLiteEvidenceReplayStore(str(tmp_path / "policy-deny.sqlite"))
+    try:
+        gateway, spec = _gateway(
+            LookupAdapter(ProviderLookupResult(ProviderOperationOutcome.SUCCEEDED)),
+            evidence_verifier=UnderqualifiedVerifier(),
+            evidence_replay_store=store,
+            verifier_trust_policy=ProviderVerifierTrustPolicy(
+                "verifier:test",
+                allowed_trust_levels=frozenset({ProviderEvidenceTrust.EXTERNALLY_VERIFIED}),
+            ),
+        )
+        with pytest.raises(PermissionDecisionInvalid, match="not allowed by verifier policy"):
+            gateway.lookup_provider_operation(
+                tool_name="billing", tool_version="v2", action="charge",
+                tool_spec_digest=_tool_spec_digest(spec),
+                provider_operation_ref="provider-op:policy-deny",
+            )
+    finally:
+        store.close()
+
+
+def test_verifier_trust_policy_allows_only_explicitly_configured_level(tmp_path):
+    from aios_harness.provider_reconciliation import (
+        EvidenceVerificationResult, ProviderEvidenceTrust,
+        ProviderVerifierTrustPolicy, SQLiteEvidenceReplayStore,
+    )
+
+    class ConfiguredVerifier:
+        def verify(self, observation):
+            return EvidenceVerificationResult(
+                trust=ProviderEvidenceTrust.PROVIDER_SIGNED,
+                verifier_identity="verifier:test",
+                verified_at=datetime.now(timezone.utc),
+                evidence_digest=observation.evidence_digest,
+                provider_operation_ref="provider-op:policy-allow",
+                adapter_identity=observation.adapter_identity,
+                observed_at=observation.observed_at,
+            )
+
+    store = SQLiteEvidenceReplayStore(str(tmp_path / "policy-allow.sqlite"))
+    try:
+        gateway, spec = _gateway(
+            LookupAdapter(ProviderLookupResult(ProviderOperationOutcome.SUCCEEDED)),
+            evidence_verifier=ConfiguredVerifier(),
+            evidence_replay_store=store,
+            verifier_trust_policy=ProviderVerifierTrustPolicy(
+                "verifier:test",
+                allowed_trust_levels=frozenset({ProviderEvidenceTrust.PROVIDER_SIGNED}),
+            ),
+        )
+        result = gateway.lookup_provider_operation(
+            tool_name="billing", tool_version="v2", action="charge",
+            tool_spec_digest=_tool_spec_digest(spec),
+            provider_operation_ref="provider-op:policy-allow",
+        )
+        assert result.evidence_trust is ProviderEvidenceTrust.PROVIDER_SIGNED
+    finally:
+        store.close()
+
+
+def test_verifier_trust_policy_rejects_identity_conflict(tmp_path):
+    from aios_harness.provider_reconciliation import (
+        ProviderVerifierTrustPolicy, SQLiteEvidenceReplayStore,
+    )
+
+    store = SQLiteEvidenceReplayStore(str(tmp_path / "policy-conflict.sqlite"))
+    try:
+        registry = ToolRegistry()
+        adapter = LookupAdapter()
+        spec = ToolSpec(
+            "billing", "v2", "charge",
+            {"type": "object", "properties": {}, "additionalProperties": False},
+            side_effect_class=SideEffectClass.CONSEQUENTIAL,
+        )
+        registry.register(spec, adapter)
+        with pytest.raises(ValueError, match="conflicts"):
+            ToolGateway(
+                registry, AllowAll(), evidence_verifier=object(),
+                evidence_replay_store=store,
+                expected_verifier_identity="verifier:other",
+                verifier_trust_policy=ProviderVerifierTrustPolicy("verifier:test"),
             )
     finally:
         store.close()
