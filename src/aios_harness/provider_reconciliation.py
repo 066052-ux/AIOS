@@ -59,6 +59,134 @@ class BusinessOutcome(str, Enum):
     CONFIRMED_FAILURE = "CONFIRMED_FAILURE"
 
 
+@dataclass(frozen=True)
+class BusinessOutcomeEvidence:
+    """Independent business-system evidence; Provider observations are not evidence."""
+
+    outcome: BusinessOutcome
+    source_identity: str
+    subject_ref: str
+    observed_at: datetime
+    key_id: str
+    signature: str
+
+    def __post_init__(self) -> None:
+        if self.outcome not in {
+            BusinessOutcome.CONFIRMED_SUCCESS,
+            BusinessOutcome.CONFIRMED_FAILURE,
+        }:
+            raise ValueError("business evidence must assert a confirmed outcome")
+        for name in ("source_identity", "subject_ref", "key_id", "signature"):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{name} must be a non-empty string")
+        if not isinstance(self.observed_at, datetime) or self.observed_at.tzinfo is None or self.observed_at.utcoffset() is None:
+            raise ValueError("observed_at must be timezone-aware")
+
+
+@dataclass(frozen=True)
+class BusinessOutcomeVerificationResult:
+    outcome: BusinessOutcome
+    verifier_identity: str
+    source_identity: str
+    provider_operation_ref_digest: str
+    subject_ref_digest: str
+    evidence_digest: str
+    verified_at: datetime
+
+    def __post_init__(self) -> None:
+        if self.outcome not in {
+            BusinessOutcome.CONFIRMED_SUCCESS,
+            BusinessOutcome.CONFIRMED_FAILURE,
+        }:
+            raise ValueError("verified business outcome must be confirmed")
+        for name in (
+            "verifier_identity", "source_identity", "provider_operation_ref_digest",
+            "subject_ref_digest", "evidence_digest",
+        ):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{name} must be a non-empty string")
+        if not isinstance(self.verified_at, datetime) or self.verified_at.tzinfo is None or self.verified_at.utcoffset() is None:
+            raise ValueError("verified_at must be timezone-aware")
+
+
+def business_outcome_signature_payload(
+    evidence: BusinessOutcomeEvidence, *, provider_operation_ref: str,
+) -> bytes:
+    """Canonical business evidence payload, bound to one provider operation."""
+    if not isinstance(evidence, BusinessOutcomeEvidence):
+        raise ValueError("evidence must be BusinessOutcomeEvidence")
+    if not isinstance(provider_operation_ref, str) or not provider_operation_ref.strip():
+        raise ValueError("provider_operation_ref must be a non-empty string")
+    payload = {
+        "domain": "AIOS-BUSINESS-OUTCOME-HMAC-SHA256-v1",
+        "provider_operation_ref": provider_operation_ref,
+        "outcome": evidence.outcome.value,
+        "source_identity": evidence.source_identity,
+        "subject_ref": evidence.subject_ref,
+        "observed_at": evidence.observed_at.astimezone(timezone.utc).isoformat(),
+        "key_id": evidence.key_id,
+    }
+    return json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+class BusinessOutcomeHMACVerifier:
+    """Authenticate independent business-system outcome evidence with shared keys."""
+
+    def __init__(
+        self, *, keys: dict[str, bytes], verifier_identity: str,
+        revoked_key_ids: frozenset[str] = frozenset(),
+    ) -> None:
+        if not isinstance(keys, dict) or not keys:
+            raise ValueError("keys must be a non-empty key-id mapping")
+        if not isinstance(verifier_identity, str) or not verifier_identity.strip():
+            raise ValueError("verifier_identity must be a non-empty string")
+        if not isinstance(revoked_key_ids, frozenset):
+            raise ValueError("revoked_key_ids must be a frozenset")
+        self._keys: dict[str, bytes] = {}
+        for key_id, key in keys.items():
+            if not isinstance(key_id, str) or not key_id.strip():
+                raise ValueError("business evidence key ids must be non-empty strings")
+            if not isinstance(key, bytes) or len(key) < 32:
+                raise ValueError("business evidence HMAC keys must contain at least 32 bytes")
+            self._keys[key_id] = bytes(key)
+        self._verifier_identity = verifier_identity
+        self._revoked_key_ids = revoked_key_ids
+
+    def verify(
+        self, evidence: BusinessOutcomeEvidence, *, provider_operation_ref: str,
+    ) -> BusinessOutcomeVerificationResult:
+        payload = business_outcome_signature_payload(
+            evidence, provider_operation_ref=provider_operation_ref,
+        )
+        if evidence.key_id in self._revoked_key_ids:
+            raise ValueError("business evidence signing key is revoked")
+        key = self._keys.get(evidence.key_id)
+        if key is None:
+            raise ValueError("business evidence signing key is not trusted")
+        if (
+            len(evidence.signature) != 64
+            or any(char not in "0123456789abcdef" for char in evidence.signature)
+        ):
+            raise ValueError("business evidence HMAC must be lowercase SHA-256 hex")
+        expected = hmac.new(key, payload, hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(expected, evidence.signature):
+            raise ValueError("business evidence HMAC signature mismatch")
+        subject_digest = hashlib.sha256(evidence.subject_ref.encode("utf-8")).hexdigest()
+        operation_digest = hashlib.sha256(provider_operation_ref.encode("utf-8")).hexdigest()
+        evidence_digest = hashlib.sha256(payload).hexdigest()
+        return BusinessOutcomeVerificationResult(
+            outcome=evidence.outcome,
+            verifier_identity=self._verifier_identity,
+            source_identity=evidence.source_identity,
+            provider_operation_ref_digest=operation_digest,
+            subject_ref_digest=subject_digest,
+            evidence_digest=evidence_digest,
+            verified_at=datetime.now(timezone.utc),
+        )
+
+
 class ProviderOperationOutcome(str, Enum):
     SUCCEEDED = "SUCCEEDED"
     FAILED = "FAILED"
