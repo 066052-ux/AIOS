@@ -8,6 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
+import json
 import uuid
 
 from .approval import ApprovalService, ApprovalStatus
@@ -19,6 +20,7 @@ from .recovery import (
     PreparedCallRecoveryRecord, PreparedCallState,
     RecoveryStoreError, SQLitePreparedCallRecoveryStore,
 )
+from .provider_reconciliation import BusinessOutcome, ProviderLookupResult
 
 
 class RecoveryCoordinatorError(RuntimeError):
@@ -44,6 +46,13 @@ class RestoredPreparedCall:
 class RecoveryExecutionResult:
     record: PreparedCallRecoveryRecord
     gateway_result: GatewayResult
+
+
+@dataclass(frozen=True)
+class ProviderReconciliationResult:
+    record: PreparedCallRecoveryRecord
+    lookup_result: ProviderLookupResult
+    business_outcome: BusinessOutcome = BusinessOutcome.NOT_ASSESSED
 
 
 class SQLitePreparedCallRestoreAuthorizer:
@@ -176,6 +185,49 @@ class PreparedCallRecoveryCoordinator:
             reason_code="approval_bound", approval_ref=approval_ref,
         )
 
+    def cancel_before_execution(
+        self, record_id: str, *, actor_ref: str,
+    ) -> PreparedCallRecoveryRecord:
+        """Cancel only before an execution claim; never imply in-flight effects were stopped."""
+        if not isinstance(actor_ref, str) or not actor_ref.strip():
+            raise ValueError("actor_ref must be a non-empty string")
+        record = self.recovery_store.get(record_id)
+        if record.state is PreparedCallState.PREPARED:
+            if actor_ref != record.actor_ref:
+                raise RecoveryBindingError("only the task actor may cancel before an approval is bound")
+            return self.recovery_store.transition(
+                record_id, expected_version=record.version,
+                new_state=PreparedCallState.ABORTED,
+                reason_code="cancelled_before_approval",
+            )
+        if record.state not in {
+            PreparedCallState.AWAITING_APPROVAL, PreparedCallState.APPROVED,
+        }:
+            raise RecoveryBindingError(
+                f"cancellation is only supported before execution claim; current state is {record.state.value}"
+            )
+        if not record.approval_ref:
+            raise RecoveryBindingError("pre-execution cancellation requires a bound approval")
+        # Revoke first: if the recovery CAS loses a race, the approval remains closed.
+        # If execution consumed it first, revoke fails and cancellation is not reported.
+        self.approval_service.revoke(
+            record.approval_ref, actor_ref=actor_ref,
+            reason_code="task_cancelled_before_execution",
+        )
+        current = self.recovery_store.get(record_id)
+        if current.state is PreparedCallState.AWAITING_APPROVAL:
+            return self.synchronize_approval(record_id)
+        if current.state is PreparedCallState.REVOKED:
+            return current
+        if current.state is PreparedCallState.APPROVED:
+            return self.recovery_store.transition(
+                record_id, expected_version=current.version,
+                new_state=PreparedCallState.REVOKED,
+                reason_code="approval_revoked_before_execution",
+            )
+        raise RecoveryBindingError(
+            f"execution state changed during cancellation; current state is {current.state.value}"
+        )
     def synchronize_approval(self, record_id: str) -> PreparedCallRecoveryRecord:
         """Reflect an H004 approval transition that committed before a process crash."""
         record = self.recovery_store.get(record_id)
@@ -270,6 +322,17 @@ class PreparedCallRecoveryCoordinator:
                 "adapter outcome is unknown; automatic replay is prohibited"
             ) from exc
 
+        if result.result.provider_operation_ref is not None:
+            try:
+                claimed = self.recovery_store.record_provider_operation_ref(
+                    record_id, expected_version=claimed.version,
+                    provider_operation_ref=result.result.provider_operation_ref,
+                )
+            except Exception as exc:
+                raise RecoveryExecutionUncertain(
+                    "adapter returned a provider operation reference but it could not be persisted; reconcile and never replay"
+                ) from exc
+
         target = {
             "succeeded": PreparedCallState.SUCCEEDED,
             "failed": PreparedCallState.FAILED,
@@ -287,6 +350,93 @@ class PreparedCallRecoveryCoordinator:
                 "adapter returned but terminal recovery state was not persisted; reconcile and never replay"
             ) from exc
         return RecoveryExecutionResult(final, result)
+
+    def reconcile_provider_operation(
+        self, record_id: str, request: ToolRequest,
+    ) -> ProviderReconciliationResult:
+        """Read provider state and persist its typed observation; never invoke the tool."""
+        if not isinstance(request, ToolRequest):
+            raise ValueError("request must be a ToolRequest")
+        record = self.recovery_store.get(record_id)
+        if record.state not in {PreparedCallState.UNKNOWN, PreparedCallState.EXECUTION_CLAIMED}:
+            raise RecoveryBindingError("provider reconciliation requires UNKNOWN or interrupted EXECUTION_CLAIMED state")
+        if not record.provider_operation_ref:
+            raise RecoveryBindingError("provider operation reference is unavailable; manual reconciliation required")
+        arguments_digest = hashlib.sha256(json.dumps(
+            request.arguments, sort_keys=True, separators=(",", ":"),
+            ensure_ascii=False, allow_nan=False,
+        ).encode("utf-8")).hexdigest()
+        expected = (
+            record.task_id, record.plan_id, record.plan_version, record.step_id,
+            record.actor_ref, record.scope, record.tool_name, record.tool_version,
+            record.action, record.resource_ref, record.argument_digest,
+        )
+        actual = (
+            request.task_id, request.plan_id, request.plan_version, request.step_id,
+            request.actor_ref, request.scope, request.tool_name, request.tool_version,
+            request.action, request.resource_ref, arguments_digest,
+        )
+        if actual != expected:
+            raise RecoveryBindingError("provider reconciliation request does not match the durable task and argument binding")
+        key_digest = hashlib.sha256(request.idempotency_key.encode("utf-8")).hexdigest() if request.idempotency_key else None
+        if key_digest != record.idempotency_key_digest:
+            raise RecoveryBindingError("provider reconciliation idempotency binding mismatch")
+        if not record.approval_ref:
+            raise RecoveryBindingError("provider reconciliation requires the original approval binding")
+        approval = self.approval_service.get(record.approval_ref)
+        if (
+            approval.status is not ApprovalStatus.CONSUMED
+            or approval.permission_request.request_digest != record.decision_request_digest
+            or approval.decision_ref != record.decision_ref
+            or approval.requested_by != record.actor_ref
+        ):
+            raise RecoveryBindingError("provider reconciliation approval binding is not consumed and exact")
+        if record.state is PreparedCallState.EXECUTION_CLAIMED:
+            record = self.recovery_store.transition(
+                record_id, expected_version=record.version,
+                new_state=PreparedCallState.UNKNOWN,
+                reason_code="provider_reconciliation_started_after_interrupted_claim",
+            )
+        try:
+            lookup = self.tool_gateway.lookup_provider_operation(
+                tool_name=record.tool_name, tool_version=record.tool_version,
+                action=record.action, tool_spec_digest=record.tool_spec_digest,
+                provider_operation_ref=record.provider_operation_ref,
+            )
+        except Exception as exc:
+            raise RecoveryExecutionUncertain(
+                "provider lookup failed; recovery remains UNKNOWN and automatic replay is prohibited"
+            ) from exc
+        digest_payload = {
+            "outcome": lookup.outcome.value,
+            "provider_status_code": lookup.provider_status_code,
+            "evidence_ref": lookup.evidence_ref,
+            "adapter_identity": lookup.adapter_identity,
+            "observed_at": lookup.observed_at.isoformat() if lookup.observed_at else None,
+            "evidence_digest": lookup.evidence_digest,
+            "evidence_trust": lookup.evidence_trust.value,
+        }
+        result_digest = hashlib.sha256(json.dumps(
+            digest_payload, sort_keys=True, separators=(",", ":"),
+            ensure_ascii=False, allow_nan=False,
+        ).encode("utf-8")).hexdigest()
+        # A provider-side status is only an observation. Until an independent
+        # verifier upgrades its trust, it must not finalize the business recovery
+        # state—even when the provider reports SUCCEEDED or FAILED.
+        # Persist the provider's observation verbatim; the recovery store keeps
+        # the execution state UNKNOWN independently of this observation.
+        persisted_outcome = lookup.outcome.value
+        try:
+            persisted = self.recovery_store.record_provider_reconciliation(
+                record_id, expected_version=record.version,
+                provider_operation_ref=record.provider_operation_ref,
+                outcome=persisted_outcome, result_digest=result_digest,
+            )
+        except Exception as exc:
+            raise RecoveryExecutionUncertain(
+                "provider observation was obtained but could not be persisted; recovery remains uncertain and must not replay"
+            ) from exc
+        return ProviderReconciliationResult(persisted, lookup)
 
     def mark_interrupted_claim_unknown(self, record_id: str) -> PreparedCallRecoveryRecord:
         """Close a crash-left EXECUTION_CLAIMED record without invoking the adapter."""
