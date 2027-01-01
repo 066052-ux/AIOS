@@ -240,5 +240,150 @@ class SQLiteAuditOutbox:
             raise RuntimeError("outbox claim does not match worker or state")
         return self.get(event_id)
 
+    def resolve_unknown(
+        self, event_id: str, *, now: datetime,
+        receipt_ref: str | None = None, error_code: str | None = None,
+    ) -> OutboxRecord:
+        """Resolve UNKNOWN only from an authoritative read-only receiver lookup."""
+        if (receipt_ref is None) == (error_code is None):
+            raise ValueError("provide exactly one of receipt_ref or error_code")
+        if receipt_ref is not None and (not isinstance(receipt_ref, str) or not receipt_ref.strip()):
+            raise ValueError("receipt_ref must be a non-empty string")
+        if error_code is not None and (not isinstance(error_code, str) or not error_code.strip()):
+            raise ValueError("error_code must be a non-empty string")
+        if receipt_ref is not None:
+            cursor = self._db.execute("""
+                UPDATE audit_outbox_v1
+                SET status='DELIVERED', receipt_ref=?, updated_at=?
+                WHERE event_id=? AND status='UNKNOWN'
+            """, (receipt_ref, self._utc(now, "now"), event_id))
+        else:
+            cursor = self._db.execute("""
+                UPDATE audit_outbox_v1
+                SET status='FAILED', last_error_code=?, updated_at=?
+                WHERE event_id=? AND status='UNKNOWN'
+            """, (error_code, self._utc(now, "now"), event_id))
+        if cursor.rowcount != 1:
+            raise RuntimeError("outbox event is not in UNKNOWN state")
+        return self.get(event_id)
+
+
+
+class ReceiverDeliveryOutcome(str, Enum):
+    """Authoritative response from an idempotent audit receiver."""
+
+    ACKNOWLEDGED = "ACKNOWLEDGED"
+    REJECTED = "REJECTED"
+    PENDING = "PENDING"
+    UNKNOWN = "UNKNOWN"
+
+
+@dataclass(frozen=True)
+class ReceiverDeliveryResult:
+    outcome: ReceiverDeliveryOutcome
+    receipt_ref: str | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.outcome, ReceiverDeliveryOutcome):
+            raise ValueError("outcome must be a ReceiverDeliveryOutcome")
+        if self.receipt_ref is not None and (
+            not isinstance(self.receipt_ref, str) or not self.receipt_ref.strip()
+        ):
+            raise ValueError("receipt_ref must be a non-empty string when supplied")
+
+
+class AuditOutboxReceiver:
+    """Receiver contract; deliver MUST deduplicate by the supplied idempotency key."""
+
+    def deliver(
+        self, *, event_id: str, event_type: str, payload: dict,
+        idempotency_key: str,
+    ) -> ReceiverDeliveryResult:
+        raise NotImplementedError
+
+    def lookup_delivery(self, *, event_id: str) -> ReceiverDeliveryResult:
+        """Read-only lookup used to resolve UNKNOWN; must never redeliver."""
+        raise NotImplementedError
+
+
+class AuditOutboxDispatcher:
+    """Synchronous dispatcher. Network ambiguity is persisted as UNKNOWN."""
+
+    def __init__(self, store: SQLiteAuditOutbox, receiver: AuditOutboxReceiver) -> None:
+        if not callable(getattr(receiver, "deliver", None)) or not callable(
+            getattr(receiver, "lookup_delivery", None)
+        ):
+            raise TypeError("receiver must implement deliver and lookup_delivery")
+        self._store = store
+        self._receiver = receiver
+
+    def dispatch(self, event_id: str, *, worker_id: str, now: datetime) -> OutboxRecord:
+        claimed = self._store.claim(event_id, worker_id=worker_id, now=now)
+        payload = json.loads(claimed.payload_json)
+        try:
+            result = self._receiver.deliver(
+                event_id=claimed.event_id,
+                event_type=claimed.event_type,
+                payload=payload,
+                idempotency_key=claimed.idempotency_key,
+            )
+        except TimeoutError:
+            return self._store.mark_unknown(
+                event_id, worker_id=worker_id, now=now,
+                error_code="DELIVERY_TIMEOUT",
+            )
+        except Exception:
+            # Once the receiver call has begun, an arbitrary exception does not
+            # prove that the remote side effect did not happen.
+            return self._store.mark_unknown(
+                event_id, worker_id=worker_id, now=now,
+                error_code="DELIVERY_OUTCOME_UNCERTAIN",
+            )
+        if not isinstance(result, ReceiverDeliveryResult):
+            return self._store.mark_unknown(
+                event_id, worker_id=worker_id, now=now,
+                error_code="INVALID_RECEIVER_RESPONSE",
+            )
+        if result.outcome is ReceiverDeliveryOutcome.ACKNOWLEDGED:
+            if not result.receipt_ref:
+                return self._store.mark_unknown(
+                    event_id, worker_id=worker_id, now=now,
+                    error_code="ACK_WITHOUT_RECEIPT",
+                )
+            return self._store.mark_delivered(
+                event_id, worker_id=worker_id, now=now,
+                receipt_ref=result.receipt_ref,
+            )
+        if result.outcome is ReceiverDeliveryOutcome.REJECTED:
+            return self._store.mark_failed(
+                event_id, worker_id=worker_id, now=now,
+                error_code="RECEIVER_REJECTED",
+            )
+        return self._store.mark_unknown(
+            event_id, worker_id=worker_id, now=now,
+            error_code="RECEIVER_PENDING_OR_UNKNOWN",
+        )
+
+    def reconcile_unknown(self, event_id: str, *, now: datetime) -> OutboxRecord:
+        """Resolve UNKNOWN by read-only receiver lookup; never calls deliver()."""
+        record = self._store.get(event_id)
+        if record.status is not OutboxStatus.UNKNOWN:
+            raise RuntimeError("only UNKNOWN outbox events can be reconciled")
+        try:
+            result = self._receiver.lookup_delivery(event_id=event_id)
+        except Exception:
+            return record
+        if not isinstance(result, ReceiverDeliveryResult):
+            return record
+        if result.outcome is ReceiverDeliveryOutcome.ACKNOWLEDGED and result.receipt_ref:
+            return self._store.resolve_unknown(
+                event_id, now=now, receipt_ref=result.receipt_ref,
+            )
+        if result.outcome is ReceiverDeliveryOutcome.REJECTED:
+            return self._store.resolve_unknown(
+                event_id, now=now, error_code="RECEIVER_REJECTED",
+            )
+        return record
+
     def close(self) -> None:
         self._db.close()
