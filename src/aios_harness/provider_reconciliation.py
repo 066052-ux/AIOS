@@ -146,6 +146,16 @@ class SQLiteEvidenceReplayStore:
             )
         """)
         self._db.execute("""
+            CREATE TRIGGER IF NOT EXISTS provider_evidence_replay_registry_no_update
+            BEFORE UPDATE ON provider_evidence_replay_v2
+            BEGIN SELECT RAISE(ABORT, 'provider evidence replay registry is immutable'); END
+        """)
+        self._db.execute("""
+            CREATE TRIGGER IF NOT EXISTS provider_evidence_replay_registry_no_delete
+            BEFORE DELETE ON provider_evidence_replay_v2
+            BEGIN SELECT RAISE(ABORT, 'provider evidence replay registry is retained permanently'); END
+        """)
+        self._db.execute("""
             CREATE TABLE IF NOT EXISTS provider_evidence_replay_events (
                 event_id INTEGER PRIMARY KEY AUTOINCREMENT,
                 evidence_digest TEXT NOT NULL UNIQUE,
@@ -180,6 +190,11 @@ class SQLiteEvidenceReplayStore:
         ):
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(f"{name} must be a non-empty string")
+        if (
+            len(evidence_digest) != 64
+            or any(character not in "0123456789abcdef" for character in evidence_digest)
+        ):
+            raise ValueError("evidence_digest must be a lowercase SHA-256 hex digest")
         for name, value in (("observed_at", observed_at), ("registered_at", registered_at)):
             if not isinstance(value, datetime) or value.tzinfo is None or value.utcoffset() is None:
                 raise ValueError(f"{name} must be timezone-aware")
