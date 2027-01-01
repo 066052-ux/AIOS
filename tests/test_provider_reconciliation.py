@@ -161,6 +161,10 @@ def test_only_independent_verifier_can_upgrade_provider_evidence_trust():
             return EvidenceVerificationResult(
                 trust=ProviderEvidenceTrust.EXTERNALLY_VERIFIED,
                 verifier_identity="verifier:test", verified_at=datetime.now(timezone.utc),
+                evidence_digest=observation.evidence_digest,
+                provider_operation_ref="provider-op:opaque-123",
+                adapter_identity=observation.adapter_identity,
+                observed_at=observation.observed_at,
             )
 
     verifier = IndependentVerifier()
@@ -202,6 +206,10 @@ def test_stale_verifier_timestamp_is_rejected():
                 trust=ProviderEvidenceTrust.EXTERNALLY_VERIFIED,
                 verifier_identity="verifier:test",
                 verified_at=datetime.now(timezone.utc) - timedelta(minutes=10),
+                evidence_digest=observation.evidence_digest,
+                provider_operation_ref="provider-op:stale",
+                adapter_identity=observation.adapter_identity,
+                observed_at=observation.observed_at,
             )
 
     gateway, spec = _gateway(LookupAdapter(ProviderLookupResult(ProviderOperationOutcome.SUCCEEDED)), evidence_verifier=StaleVerifier())
@@ -214,7 +222,7 @@ def test_verifier_identity_mismatch_is_rejected():
 
     class WrongIdentityVerifier:
         def verify(self, observation):
-            return EvidenceVerificationResult(ProviderEvidenceTrust.EXTERNALLY_VERIFIED, "verifier:other", datetime.now(timezone.utc))
+            return EvidenceVerificationResult(ProviderEvidenceTrust.EXTERNALLY_VERIFIED, "verifier:other", datetime.now(timezone.utc), observation.evidence_digest, "provider-op:identity", observation.adapter_identity, observation.observed_at)
 
     gateway, spec = _gateway(LookupAdapter(ProviderLookupResult(ProviderOperationOutcome.SUCCEEDED)), evidence_verifier=WrongIdentityVerifier())
     with pytest.raises(PermissionDecisionInvalid, match="identity"):
@@ -226,7 +234,7 @@ def test_duplicate_verified_evidence_digest_is_rejected():
 
     class Verifier:
         def verify(self, observation):
-            return EvidenceVerificationResult(ProviderEvidenceTrust.EXTERNALLY_VERIFIED, "verifier:test", datetime.now(timezone.utc))
+            return EvidenceVerificationResult(ProviderEvidenceTrust.EXTERNALLY_VERIFIED, "verifier:test", datetime.now(timezone.utc), observation.evidence_digest, "provider-op:duplicate", observation.adapter_identity, observation.observed_at)
 
     adapter = LookupAdapter(ProviderLookupResult(ProviderOperationOutcome.SUCCEEDED, evidence_ref="same-evidence"))
     gateway, spec = _gateway(adapter, evidence_verifier=Verifier())
