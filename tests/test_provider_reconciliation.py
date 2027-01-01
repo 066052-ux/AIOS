@@ -313,6 +313,24 @@ def test_stale_provider_observation_is_rejected_even_when_verifier_is_fresh():
             provider_operation_ref="provider-op:old-observation",
         )
 
+
+def _evidence_replay_process_worker(database, barrier, queue):
+    from aios_harness.provider_reconciliation import SQLiteEvidenceReplayStore
+    store = SQLiteEvidenceReplayStore(database)
+    try:
+        barrier.wait(timeout=10)
+        result = store.register_verified_evidence(
+            evidence_digest="d" * 64, provider_operation_ref="provider-op:process-race",
+            adapter_identity="adapter:process", verifier_identity="verifier:process",
+            observed_at=datetime.now(timezone.utc), registered_at=datetime.now(timezone.utc),
+        )
+        queue.put(result)
+    except Exception as exc:
+        queue.put(("error", type(exc).__name__))
+    finally:
+        store.close()
+
+
 def test_sqlite_evidence_replay_registry_survives_store_restart(tmp_path):
     from aios_harness.provider_reconciliation import SQLiteEvidenceReplayStore
 
@@ -426,3 +444,42 @@ def test_sqlite_evidence_replay_store_persists_only_provider_reference_digest(tm
         assert reference not in row[0]
     finally:
         connection.close()
+
+def test_sqlite_evidence_replay_registry_serializes_independent_processes(tmp_path):
+    import multiprocessing
+    import pytest
+
+    if "fork" not in multiprocessing.get_all_start_methods():
+        pytest.skip("fork multiprocessing context is unavailable on this platform")
+    context = multiprocessing.get_context("fork")
+    database = str(tmp_path / "evidence-process-race.sqlite")
+    barrier = context.Barrier(2)
+    queue = context.Queue()
+    processes = [
+        context.Process(target=_evidence_replay_process_worker, args=(database, barrier, queue))
+        for _ in range(2)
+    ]
+    for process in processes:
+        process.start()
+    outcomes = [queue.get(timeout=20) for _ in processes]
+    for process in processes:
+        process.join(timeout=20)
+        if process.is_alive():
+            process.terminate()
+            process.join()
+        assert process.exitcode == 0
+    assert sorted(outcomes) == [False, True]
+
+
+def test_sqlite_evidence_replay_store_database_failure_raises_not_success(tmp_path):
+    from aios_harness.provider_reconciliation import SQLiteEvidenceReplayStore
+
+    store = SQLiteEvidenceReplayStore(str(tmp_path / "closed-store.sqlite"))
+    store.close()
+    now = datetime.now(timezone.utc)
+    with pytest.raises(Exception):
+        store.register_verified_evidence(
+            evidence_digest="e" * 64, provider_operation_ref="provider-op:failure",
+            adapter_identity="adapter:test", verifier_identity="verifier:test",
+            observed_at=now, registered_at=now,
+        )
