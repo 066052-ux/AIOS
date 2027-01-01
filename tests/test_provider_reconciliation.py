@@ -740,6 +740,10 @@ def test_verifier_trust_policy_rejects_identity_conflict(tmp_path):
         ProviderVerifierTrustPolicy, SQLiteEvidenceReplayStore,
     )
 
+    class Verifier:
+        def verify(self, observation):
+            raise AssertionError("constructor must reject conflicting identity")
+
     store = SQLiteEvidenceReplayStore(str(tmp_path / "policy-conflict.sqlite"))
     try:
         registry = ToolRegistry()
@@ -752,7 +756,7 @@ def test_verifier_trust_policy_rejects_identity_conflict(tmp_path):
         registry.register(spec, adapter)
         with pytest.raises(ValueError, match="conflicts"):
             ToolGateway(
-                registry, AllowAll(), evidence_verifier=object(),
+                registry, AllowAll(), evidence_verifier=Verifier(),
                 evidence_replay_store=store,
                 expected_verifier_identity="verifier:other",
                 verifier_trust_policy=ProviderVerifierTrustPolicy("verifier:test"),
