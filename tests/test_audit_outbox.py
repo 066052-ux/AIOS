@@ -330,3 +330,52 @@ def test_dispatcher_missing_ack_receipt_is_unknown(tmp_path):
         assert result.last_error_code == "ACK_WITHOUT_RECEIPT"
     finally:
         store.close()
+
+
+def test_expired_worker_lease_becomes_unknown_not_pending(tmp_path):
+    store = SQLiteAuditOutbox(str(tmp_path / "outbox-expired-lease.sqlite"))
+    now = _now()
+    try:
+        store.append_audit_event(
+            event_type="audit.lease", payload={"record": "r-6"},
+            created_at=now, event_id="expired-lease-event",
+        )
+        store.claim(
+            "expired-lease-event", worker_id="worker-a", now=now, lease_seconds=1
+        )
+        expired = store.expire_claim_to_unknown(
+            "expired-lease-event", now=now + timedelta(seconds=2)
+        )
+        assert expired.status is OutboxStatus.UNKNOWN
+        assert expired.last_error_code == "WORKER_LEASE_EXPIRED"
+        with pytest.raises(RuntimeError, match="not claimable"):
+            store.claim(
+                "expired-lease-event", worker_id="worker-b",
+                now=now + timedelta(seconds=3),
+            )
+    finally:
+        store.close()
+
+
+def test_stale_worker_cannot_mark_delivery_after_lease_expiry(tmp_path):
+    store = SQLiteAuditOutbox(str(tmp_path / "outbox-stale-worker.sqlite"))
+    now = _now()
+    try:
+        store.append_audit_event(
+            event_type="audit.stale", payload={"record": "r-7"},
+            created_at=now, event_id="stale-worker-event",
+        )
+        store.claim(
+            "stale-worker-event", worker_id="worker-a", now=now, lease_seconds=1
+        )
+        with pytest.raises(RuntimeError, match="does not match"):
+            store.mark_delivered(
+                "stale-worker-event", worker_id="worker-a",
+                now=now + timedelta(seconds=2), receipt_ref="late-receipt",
+            )
+        expired = store.expire_claim_to_unknown(
+            "stale-worker-event", now=now + timedelta(seconds=2)
+        )
+        assert expired.status is OutboxStatus.UNKNOWN
+    finally:
+        store.close()
