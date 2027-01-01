@@ -803,9 +803,19 @@ class ToolGateway:
             with self._evidence_lock:
                 if evidence_digest in self._verified_evidence_digests:
                     raise PermissionDecisionInvalid("duplicate provider evidence rejected")
-            verification = self._evidence_verifier.verify(normalized)
+            try:
+                verification = self._evidence_verifier.verify(normalized)
+            except Exception as exc:
+                raise PermissionDecisionInvalid("independent evidence verification failed") from exc
             if not isinstance(verification, EvidenceVerificationResult):
                 raise PermissionDecisionInvalid("evidence verifier returned an invalid result")
+            if (
+                verification.evidence_digest != normalized.evidence_digest
+                or verification.provider_operation_ref != provider_operation_ref
+                or verification.adapter_identity != normalized.adapter_identity
+                or verification.observed_at != normalized.observed_at
+            ):
+                raise PermissionDecisionInvalid("evidence verification binding mismatch")
             now = datetime.now(timezone.utc)
             age = now - verification.verified_at.astimezone(timezone.utc)
             if age < timedelta(seconds=-5) or age > self._evidence_max_age:
