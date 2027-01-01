@@ -777,13 +777,17 @@ class ToolGateway:
             raise PermissionDecisionInvalid("adapter returned an invalid provider lookup result")
         # Provider adapters are not allowed to self-assign a higher trust tier.
         # The gateway stamps provenance and time, and labels the observation UNVERIFIED.
-        observed_at = datetime.now(timezone.utc)
+        gateway_observed_at = datetime.now(timezone.utc)
+        # Preserve a provider-supplied observation timestamp when present; the
+        # independent verifier must authenticate its binding and freshness.
+        observed_at = result.observed_at or gateway_observed_at
         adapter_identity = f"{type(adapter).__module__}.{type(adapter).__qualname__}"
         evidence_payload = {
             "outcome": result.outcome.value,
             "provider_status_code": result.provider_status_code,
             "evidence_ref": result.evidence_ref,
             "adapter_identity": adapter_identity,
+            "observed_at": observed_at.astimezone(timezone.utc).isoformat(),
         }
         evidence_digest = hashlib.sha256(json.dumps(
             evidence_payload, sort_keys=True, separators=(",", ":"),
