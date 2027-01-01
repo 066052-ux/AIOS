@@ -14,7 +14,7 @@ from typing import Any, Mapping, Protocol
 
 from .contracts import SideEffectClass, ToolCall, ToolOutcome, ToolResult
 from .provider_reconciliation import (
-    ProviderEvidenceTrust, ProviderLookupResult, ProviderOperationLookup, ProviderEvidenceVerifier, EvidenceVerificationResult,
+    ProviderEvidenceTrust, ProviderLookupResult, ProviderOperationLookup, ProviderEvidenceVerifier, EvidenceVerificationResult, SQLiteEvidenceReplayStore,
 )
 
 
@@ -431,6 +431,7 @@ class ToolGateway:
         approval_verifier: ApprovalVerifier | None = None,
         prepared_call_restore_authorizer: PreparedCallRestoreAuthorizer | None = None,
         evidence_verifier: ProviderEvidenceVerifier | None = None,
+        evidence_replay_store: SQLiteEvidenceReplayStore | None = None,
         expected_verifier_identity: str | None = None,
         evidence_max_age_seconds: float = 300.0,
         max_prepared_calls: int = 1024,
@@ -456,7 +457,10 @@ class ToolGateway:
             raise ValueError("expected_verifier_identity is required with evidence_verifier")
         if isinstance(evidence_max_age_seconds, bool) or not isinstance(evidence_max_age_seconds, (int, float)) or not isfinite(evidence_max_age_seconds) or evidence_max_age_seconds <= 0:
             raise ValueError("evidence_max_age_seconds must be finite and positive")
+        if evidence_replay_store is not None and not isinstance(evidence_replay_store, SQLiteEvidenceReplayStore):
+            raise ValueError("evidence_replay_store must be a SQLiteEvidenceReplayStore")
         self._evidence_verifier = evidence_verifier
+        self._evidence_replay_store = evidence_replay_store
         self._expected_verifier_identity = expected_verifier_identity
         self._evidence_max_age = timedelta(seconds=evidence_max_age_seconds)
         self._verified_evidence_digests: set[str] = set()
@@ -830,10 +834,27 @@ class ToolGateway:
                 raise PermissionDecisionInvalid("evidence verifier identity mismatch")
             if verification.trust is ProviderEvidenceTrust.UNVERIFIED:
                 raise PermissionDecisionInvalid("independent verifier did not establish evidence trust")
-            with self._evidence_lock:
-                if evidence_digest in self._verified_evidence_digests:
+            if self._evidence_replay_store is not None:
+                try:
+                    registered = self._evidence_replay_store.register_verified_evidence(
+                        evidence_digest=evidence_digest,
+                        provider_operation_ref=provider_operation_ref,
+                        adapter_identity=normalized.adapter_identity,
+                        verifier_identity=verification.verifier_identity,
+                        observed_at=normalized.observed_at,
+                        registered_at=now,
+                    )
+                except Exception as exc:
+                    raise PermissionDecisionInvalid("durable evidence replay registration failed") from exc
+                if not registered:
                     raise PermissionDecisionInvalid("duplicate provider evidence rejected")
-                self._verified_evidence_digests.add(evidence_digest)
+            else:
+                # Compatibility mode only: process-local protection does not
+                # survive restart and must not be represented as durable.
+                with self._evidence_lock:
+                    if evidence_digest in self._verified_evidence_digests:
+                        raise PermissionDecisionInvalid("duplicate provider evidence rejected")
+                    self._verified_evidence_digests.add(evidence_digest)
             trust = verification.trust
         return replace(normalized, evidence_trust=trust)
 
