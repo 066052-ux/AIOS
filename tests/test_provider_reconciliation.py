@@ -162,7 +162,7 @@ def test_only_independent_verifier_can_upgrade_provider_evidence_trust():
                 trust=ProviderEvidenceTrust.EXTERNALLY_VERIFIED,
                 verifier_identity="verifier:test", verified_at=datetime.now(timezone.utc),
                 evidence_digest=observation.evidence_digest,
-                provider_operation_ref="provider-op:opaque-123",
+                provider_operation_ref="provider-op:1",
                 adapter_identity=observation.adapter_identity,
                 observed_at=observation.observed_at,
             )
