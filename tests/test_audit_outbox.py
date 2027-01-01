@@ -77,7 +77,7 @@ def test_unknown_delivery_is_not_automatically_reclaimed(tmp_path):
             event_type="payment.requested", payload={"payment_id": "p-1"},
             created_at=now, event_id="event-unknown",
         )
-        store.claim("event-unknown", worker_id="worker-a", now=now, lease_seconds=1)
+        store.claim("event-unknown", worker_id="worker-a", now=now, lease_seconds=30)
         unknown = store.mark_unknown(
             "event-unknown", worker_id="worker-a",
             now=now + timedelta(seconds=2), error_code="DELIVERY_TIMEOUT",
