@@ -398,3 +398,31 @@ def test_gateway_durable_replay_store_rejects_duplicate_after_reconstruction(tmp
             )
     finally:
         store2.close()
+
+def test_sqlite_evidence_replay_store_persists_only_provider_reference_digest(tmp_path):
+    import hashlib
+    import sqlite3
+    from aios_harness.provider_reconciliation import SQLiteEvidenceReplayStore
+
+    database = str(tmp_path / "reference-digest.sqlite")
+    reference = "provider-op:opaque-sensitive-reference"
+    now = datetime.now(timezone.utc)
+    store = SQLiteEvidenceReplayStore(database)
+    try:
+        assert store.register_verified_evidence(
+            evidence_digest="c" * 64, provider_operation_ref=reference,
+            adapter_identity="adapter:test", verifier_identity="verifier:test",
+            observed_at=now, registered_at=now,
+        )
+    finally:
+        store.close()
+
+    connection = sqlite3.connect(database)
+    try:
+        row = connection.execute(
+            "SELECT provider_operation_ref_digest FROM provider_evidence_replay_v2"
+        ).fetchone()
+        assert row == (hashlib.sha256(reference.encode("utf-8")).hexdigest(),)
+        assert reference not in row[0]
+    finally:
+        connection.close()
