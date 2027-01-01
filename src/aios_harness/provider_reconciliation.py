@@ -134,7 +134,7 @@ class SQLiteEvidenceReplayStore:
         )
         self._db.execute("PRAGMA busy_timeout = %d" % int(timeout_seconds * 1000))
         self._db.execute("""
-            CREATE TABLE IF NOT EXISTS provider_evidence_replay (
+            CREATE TABLE IF NOT EXISTS provider_evidence_replay_v2 (
                 evidence_digest TEXT PRIMARY KEY,
                 provider_operation_ref_digest TEXT NOT NULL,
                 adapter_identity TEXT NOT NULL,
