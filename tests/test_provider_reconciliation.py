@@ -250,7 +250,7 @@ def test_verifier_exception_fails_closed():
             raise RuntimeError("verification unavailable")
 
     gateway, spec = _gateway(LookupAdapter(ProviderLookupResult(ProviderOperationOutcome.SUCCEEDED)), evidence_verifier=BrokenVerifier())
-    with pytest.raises(RuntimeError, match="verification unavailable"):
+    with pytest.raises(PermissionDecisionInvalid, match="verification failed"):
         gateway.lookup_provider_operation(tool_name="billing", tool_version="v2", action="charge", tool_spec_digest=_tool_spec_digest(spec), provider_operation_ref="provider-op:error")
 
 
@@ -279,4 +279,35 @@ def test_verifier_attestation_cannot_be_reused_for_another_provider_operation():
             tool_name="billing", tool_version="v2", action="charge",
             tool_spec_digest=_tool_spec_digest(spec),
             provider_operation_ref="provider-op:target",
+        )
+
+def test_stale_provider_observation_is_rejected_even_when_verifier_is_fresh():
+    from aios_harness.provider_reconciliation import EvidenceVerificationResult, ProviderEvidenceTrust
+
+    class FreshVerifier:
+        def verify(self, observation):
+            return EvidenceVerificationResult(
+                trust=ProviderEvidenceTrust.EXTERNALLY_VERIFIED,
+                verifier_identity="verifier:test",
+                verified_at=datetime.now(timezone.utc),
+                evidence_digest=observation.evidence_digest,
+                provider_operation_ref="provider-op:old-observation",
+                adapter_identity=observation.adapter_identity,
+                observed_at=observation.observed_at,
+            )
+
+    class OldObservationAdapter(LookupAdapter):
+        def lookup_operation(self, provider_operation_ref):
+            self.lookup_calls.append(provider_operation_ref)
+            return ProviderLookupResult(
+                ProviderOperationOutcome.SUCCEEDED,
+                observed_at=datetime.now(timezone.utc) - timedelta(minutes=10),
+            )
+
+    gateway, spec = _gateway(OldObservationAdapter(), evidence_verifier=FreshVerifier())
+    with pytest.raises(PermissionDecisionInvalid, match="observation"):
+        gateway.lookup_provider_operation(
+            tool_name="billing", tool_version="v2", action="charge",
+            tool_spec_digest=_tool_spec_digest(spec),
+            provider_operation_ref="provider-op:old-observation",
         )
