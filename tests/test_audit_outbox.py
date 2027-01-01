@@ -170,3 +170,161 @@ def test_outbox_rejects_wrong_worker_state_transition(tmp_path):
             )
     finally:
         store.close()
+
+
+def test_dispatcher_uses_stable_idempotency_key_and_receiver_receipt(tmp_path):
+    from aios_harness.audit_outbox import (
+        AuditOutboxDispatcher, ReceiverDeliveryOutcome, ReceiverDeliveryResult,
+    )
+
+    class Receiver:
+        def __init__(self):
+            self.calls = []
+
+        def deliver(self, **kwargs):
+            self.calls.append(kwargs)
+            return ReceiverDeliveryResult(
+                ReceiverDeliveryOutcome.ACKNOWLEDGED, "receipt-42"
+            )
+
+        def lookup_delivery(self, **kwargs):
+            raise AssertionError("lookup must not run for acknowledged delivery")
+
+    store = SQLiteAuditOutbox(str(tmp_path / "dispatch-success.sqlite"))
+    receiver = Receiver()
+    dispatcher = AuditOutboxDispatcher(store, receiver)
+    now = _now()
+    try:
+        store.append_audit_event(
+            event_type="audit.created", payload={"record": "r-1"},
+            created_at=now, event_id="stable-event-id",
+        )
+        result = dispatcher.dispatch("stable-event-id", worker_id="worker-a", now=now)
+        assert result.status is OutboxStatus.DELIVERED
+        assert result.receipt_ref == "receipt-42"
+        assert receiver.calls[0]["event_id"] == "stable-event-id"
+        assert receiver.calls[0]["idempotency_key"] == "stable-event-id"
+        assert receiver.calls[0]["payload"] == {"record": "r-1"}
+    finally:
+        store.close()
+
+
+def test_dispatcher_timeout_becomes_unknown_and_never_redelivers(tmp_path):
+    from aios_harness.audit_outbox import AuditOutboxDispatcher
+
+    class Receiver:
+        def __init__(self):
+            self.deliver_calls = 0
+            self.lookup_calls = 0
+
+        def deliver(self, **kwargs):
+            self.deliver_calls += 1
+            raise TimeoutError("socket timed out after request write")
+
+        def lookup_delivery(self, **kwargs):
+            self.lookup_calls += 1
+            return ReceiverDeliveryResult(ReceiverDeliveryOutcome.PENDING)
+
+    store = SQLiteAuditOutbox(str(tmp_path / "dispatch-timeout.sqlite"))
+    receiver = Receiver()
+    dispatcher = AuditOutboxDispatcher(store, receiver)
+    now = _now()
+    try:
+        store.append_audit_event(
+            event_type="audit.timeout", payload={"record": "r-2"},
+            created_at=now, event_id="timeout-event",
+        )
+        result = dispatcher.dispatch("timeout-event", worker_id="worker-a", now=now)
+        assert result.status is OutboxStatus.UNKNOWN
+        assert result.last_error_code == "DELIVERY_TIMEOUT"
+        reconciled = dispatcher.reconcile_unknown("timeout-event", now=now)
+        assert reconciled.status is OutboxStatus.UNKNOWN
+        assert receiver.deliver_calls == 1
+        assert receiver.lookup_calls == 1
+    finally:
+        store.close()
+
+
+def test_unknown_reconciliation_uses_lookup_only_and_records_receipt(tmp_path):
+    from aios_harness.audit_outbox import (
+        AuditOutboxDispatcher, ReceiverDeliveryOutcome, ReceiverDeliveryResult,
+    )
+
+    class Receiver:
+        def deliver(self, **kwargs):
+            raise TimeoutError()
+
+        def lookup_delivery(self, **kwargs):
+            return ReceiverDeliveryResult(
+                ReceiverDeliveryOutcome.ACKNOWLEDGED, "remote-receipt"
+            )
+
+    store = SQLiteAuditOutbox(str(tmp_path / "dispatch-reconcile.sqlite"))
+    dispatcher = AuditOutboxDispatcher(store, Receiver())
+    now = _now()
+    try:
+        store.append_audit_event(
+            event_type="audit.reconcile", payload={"record": "r-3"},
+            created_at=now, event_id="reconcile-event",
+        )
+        dispatcher.dispatch("reconcile-event", worker_id="worker-a", now=now)
+        resolved = dispatcher.reconcile_unknown("reconcile-event", now=now)
+        assert resolved.status is OutboxStatus.DELIVERED
+        assert resolved.receipt_ref == "remote-receipt"
+    finally:
+        store.close()
+
+
+def test_unknown_reconciliation_records_only_definitive_rejection(tmp_path):
+    from aios_harness.audit_outbox import (
+        AuditOutboxDispatcher, ReceiverDeliveryOutcome, ReceiverDeliveryResult,
+    )
+
+    class Receiver:
+        def deliver(self, **kwargs):
+            raise TimeoutError()
+
+        def lookup_delivery(self, **kwargs):
+            return ReceiverDeliveryResult(ReceiverDeliveryOutcome.REJECTED)
+
+    store = SQLiteAuditOutbox(str(tmp_path / "dispatch-reject.sqlite"))
+    dispatcher = AuditOutboxDispatcher(store, Receiver())
+    now = _now()
+    try:
+        store.append_audit_event(
+            event_type="audit.reject", payload={"record": "r-4"},
+            created_at=now, event_id="reject-event",
+        )
+        dispatcher.dispatch("reject-event", worker_id="worker-a", now=now)
+        resolved = dispatcher.reconcile_unknown("reject-event", now=now)
+        assert resolved.status is OutboxStatus.FAILED
+        assert resolved.last_error_code == "RECEIVER_REJECTED"
+    finally:
+        store.close()
+
+
+def test_dispatcher_missing_ack_receipt_is_unknown(tmp_path):
+    from aios_harness.audit_outbox import (
+        AuditOutboxDispatcher, ReceiverDeliveryOutcome, ReceiverDeliveryResult,
+    )
+
+    class Receiver:
+        def deliver(self, **kwargs):
+            return ReceiverDeliveryResult(ReceiverDeliveryOutcome.ACKNOWLEDGED)
+
+        def lookup_delivery(self, **kwargs):
+            return ReceiverDeliveryResult(ReceiverDeliveryOutcome.UNKNOWN)
+
+    store = SQLiteAuditOutbox(str(tmp_path / "dispatch-no-receipt.sqlite"))
+    dispatcher = AuditOutboxDispatcher(store, Receiver())
+    now = _now()
+    try:
+        store.append_audit_event(
+            event_type="audit.no_receipt", payload={"record": "r-5"},
+            created_at=now, event_id="no-receipt-event",
+        )
+        result = dispatcher.dispatch("no-receipt-event", worker_id="worker-a", now=now)
+        assert result.status is OutboxStatus.UNKNOWN
+        assert result.last_error_code == "ACK_WITHOUT_RECEIPT"
+    finally:
+        store.close()
