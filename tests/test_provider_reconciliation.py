@@ -9,7 +9,8 @@ from aios_harness.gateway import (
     ToolSpec, _tool_spec_digest,
 )
 from aios_harness.provider_reconciliation import (
-    ProviderLookupResult, ProviderOperationOutcome,
+    ProviderEvidenceTrust, ProviderVerifierTrustPolicy,
+    ProviderLookupResult, ProviderOperationOutcome, SQLiteEvidenceReplayStore,
 )
 
 
@@ -755,6 +756,92 @@ def test_verifier_trust_policy_rejects_identity_conflict(tmp_path):
                 evidence_replay_store=store,
                 expected_verifier_identity="verifier:other",
                 verifier_trust_policy=ProviderVerifierTrustPolicy("verifier:test"),
+            )
+    finally:
+        store.close()
+
+
+def test_verifier_trust_policy_requires_durable_replay_store(tmp_path):
+    policy = ProviderVerifierTrustPolicy("verifier:test")
+    with pytest.raises(ValueError, match="durable evidence replay store"):
+        _gateway(
+            LookupAdapter(), evidence_verifier=object(),
+            verifier_trust_policy=policy,
+        )
+
+
+def test_verifier_trust_policy_requires_verifier():
+    policy = ProviderVerifierTrustPolicy("verifier:test")
+    with pytest.raises(ValueError, match="requires evidence_verifier"):
+        _gateway(LookupAdapter(), verifier_trust_policy=policy)
+
+
+def test_verifier_trust_policy_rejects_adapter_attested_level(tmp_path):
+    from aios_harness.provider_reconciliation import EvidenceVerificationResult
+
+    class AdapterAttestedVerifier:
+        def verify(self, observation):
+            return EvidenceVerificationResult(
+                trust=ProviderEvidenceTrust.ADAPTER_ATTESTED,
+                verifier_identity="verifier:test",
+                verified_at=datetime.now(timezone.utc),
+                evidence_digest=observation.evidence_digest,
+                provider_operation_ref="provider-op:policy",
+                adapter_identity=observation.adapter_identity,
+                observed_at=observation.observed_at,
+            )
+
+    store = SQLiteEvidenceReplayStore(str(tmp_path / "policy-replay.sqlite"))
+    try:
+        policy = ProviderVerifierTrustPolicy(
+            "verifier:test",
+            allowed_trust_levels=frozenset({ProviderEvidenceTrust.EXTERNALLY_VERIFIED}),
+        )
+        gateway, spec = _gateway(
+            LookupAdapter(ProviderLookupResult(ProviderOperationOutcome.SUCCEEDED)),
+            evidence_verifier=AdapterAttestedVerifier(),
+            evidence_replay_store=store,
+            verifier_trust_policy=policy,
+        )
+        with pytest.raises(PermissionDecisionInvalid, match="not allowed"):
+            gateway.lookup_provider_operation(
+                tool_name="billing", tool_version="v2", action="charge",
+                tool_spec_digest=_tool_spec_digest(spec),
+                provider_operation_ref="provider-op:policy",
+            )
+    finally:
+        store.close()
+
+
+def test_verifier_trust_policy_allows_only_configured_identity(tmp_path):
+    from aios_harness.provider_reconciliation import EvidenceVerificationResult
+
+    class WrongIdentityVerifier:
+        def verify(self, observation):
+            return EvidenceVerificationResult(
+                trust=ProviderEvidenceTrust.EXTERNALLY_VERIFIED,
+                verifier_identity="verifier:untrusted",
+                verified_at=datetime.now(timezone.utc),
+                evidence_digest=observation.evidence_digest,
+                provider_operation_ref="provider-op:policy-identity",
+                adapter_identity=observation.adapter_identity,
+                observed_at=observation.observed_at,
+            )
+
+    store = SQLiteEvidenceReplayStore(str(tmp_path / "policy-identity.sqlite"))
+    try:
+        policy = ProviderVerifierTrustPolicy("verifier:test")
+        gateway, spec = _gateway(
+            LookupAdapter(ProviderLookupResult(ProviderOperationOutcome.SUCCEEDED)),
+            evidence_verifier=WrongIdentityVerifier(),
+            evidence_replay_store=store,
+            verifier_trust_policy=policy,
+        )
+        with pytest.raises(PermissionDecisionInvalid, match="identity"):
+            gateway.lookup_provider_operation(
+                tool_name="billing", tool_version="v2", action="charge",
+                tool_spec_digest=_tool_spec_digest(spec),
+                provider_operation_ref="provider-op:policy-identity",
             )
     finally:
         store.close()
