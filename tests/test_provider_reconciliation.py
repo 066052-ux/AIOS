@@ -566,10 +566,6 @@ def test_sqlite_evidence_replay_audit_events_reject_mutation_and_tampering(tmp_p
             )
         with pytest.raises(sqlite3.DatabaseError):
             store._db.execute("DELETE FROM provider_evidence_replay_events")
-        store._db.execute(
-            "UPDATE provider_evidence_replay_events SET event_digest=?",
-            ("0" * 64,),
-        ) if False else None
     finally:
         store.close()
 
