@@ -585,3 +585,52 @@ def test_sqlite_evidence_replay_audit_events_reject_mutation_and_tampering(tmp_p
             verifier.list_audit_events()
     finally:
         verifier.close()
+
+
+
+def test_sqlite_evidence_replay_registry_is_permanently_immutable(tmp_path):
+    import sqlite3
+    from aios_harness.provider_reconciliation import SQLiteEvidenceReplayStore
+
+    database = str(tmp_path / "evidence-permanent-retention.sqlite")
+    store = SQLiteEvidenceReplayStore(database)
+    now = datetime.now(timezone.utc)
+    try:
+        assert store.register_verified_evidence(
+            evidence_digest="3" * 64, provider_operation_ref="provider-op:retain",
+            adapter_identity="adapter:test", verifier_identity="verifier:test",
+            observed_at=now, registered_at=now,
+        )
+        with pytest.raises(sqlite3.DatabaseError, match="immutable"):
+            store._db.execute(
+                "UPDATE provider_evidence_replay_v2 SET registered_at=?",
+                (now.isoformat(),),
+            )
+        with pytest.raises(sqlite3.DatabaseError, match="retained permanently"):
+            store._db.execute(
+                "DELETE FROM provider_evidence_replay_v2 WHERE evidence_digest=?",
+                ("3" * 64,),
+            )
+        assert store.register_verified_evidence(
+            evidence_digest="3" * 64, provider_operation_ref="provider-op:retain",
+            adapter_identity="adapter:test", verifier_identity="verifier:test",
+            observed_at=now, registered_at=now,
+        ) is False
+    finally:
+        store.close()
+
+
+def test_sqlite_evidence_replay_registry_rejects_malformed_digest(tmp_path):
+    from aios_harness.provider_reconciliation import SQLiteEvidenceReplayStore
+
+    store = SQLiteEvidenceReplayStore(str(tmp_path / "evidence-invalid-digest.sqlite"))
+    now = datetime.now(timezone.utc)
+    try:
+        with pytest.raises(ValueError, match="SHA-256"):
+            store.register_verified_evidence(
+                evidence_digest="not-a-digest", provider_operation_ref="provider-op:invalid",
+                adapter_identity="adapter:test", verifier_identity="verifier:test",
+                observed_at=now, registered_at=now,
+            )
+    finally:
+        store.close()
