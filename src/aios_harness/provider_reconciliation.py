@@ -18,6 +18,7 @@ class ProviderEvidenceTrust(str, Enum):
     UNVERIFIED = "UNVERIFIED"
     ADAPTER_ATTESTED = "ADAPTER_ATTESTED"
     PROVIDER_SIGNED = "PROVIDER_SIGNED"
+    PROVIDER_HMAC_AUTHENTICATED = "PROVIDER_HMAC_AUTHENTICATED"
     EXTERNALLY_VERIFIED = "EXTERNALLY_VERIFIED"
 
 
@@ -76,6 +77,9 @@ class ProviderLookupResult:
     observed_at: datetime | None = None
     evidence_digest: str | None = None
     evidence_trust: ProviderEvidenceTrust = ProviderEvidenceTrust.UNVERIFIED
+    provider_operation_ref: str | None = None
+    provider_key_id: str | None = None
+    provider_signature: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.outcome, ProviderOperationOutcome):
@@ -88,7 +92,10 @@ class ProviderLookupResult:
             or self.observed_at.utcoffset() is None
         ):
             raise ValueError("observed_at must be timezone-aware")
-        for name in ("provider_status_code", "evidence_ref", "adapter_identity", "evidence_digest"):
+        for name in (
+            "provider_status_code", "evidence_ref", "adapter_identity", "evidence_digest",
+            "provider_operation_ref", "provider_key_id", "provider_signature",
+        ):
             value = getattr(self, name)
             if value is not None and (not isinstance(value, str) or not value.strip()):
                 raise ValueError(f"{name} must be a non-empty string when supplied")
@@ -133,6 +140,90 @@ class ProviderEvidenceVerifier(Protocol):
     """Independent trust boundary; never implemented by the provider adapter."""
 
     def verify(self, observation: ProviderLookupResult) -> EvidenceVerificationResult: ...
+
+def provider_hmac_signature_payload(observation: ProviderLookupResult) -> bytes:
+    """Canonical UTF-8 payload a provider must authenticate with HMAC-SHA256."""
+    if not isinstance(observation, ProviderLookupResult):
+        raise ValueError("observation must be a ProviderLookupResult")
+    if not isinstance(observation.provider_operation_ref, str) or not observation.provider_operation_ref.strip():
+        raise ValueError("provider_operation_ref is required for provider authentication")
+    if observation.observed_at is None:
+        raise ValueError("observed_at is required for provider authentication")
+    payload = {
+        "domain": "AIOS-PROVIDER-OBSERVATION-HMAC-SHA256-v1",
+        "provider_operation_ref": observation.provider_operation_ref,
+        "outcome": observation.outcome.value,
+        "provider_status_code": observation.provider_status_code,
+        "evidence_ref": observation.evidence_ref,
+        "observed_at": observation.observed_at.astimezone(timezone.utc).isoformat(),
+    }
+    return json.dumps(
+        payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+    ).encode("utf-8")
+
+
+class ProviderHMACSignatureVerifier:
+    """Verify provider observations using externally provisioned shared secrets.
+
+    HMAC authenticates possession of a shared key; it is not a public-key
+    signature and does not provide non-repudiation. Keys are never persisted.
+    """
+
+    def __init__(
+        self, *, keys: dict[str, bytes], verifier_identity: str,
+        revoked_key_ids: frozenset[str] = frozenset(),
+    ) -> None:
+        if not isinstance(keys, dict) or not keys:
+            raise ValueError("keys must be a non-empty key-id mapping")
+        if not isinstance(verifier_identity, str) or not verifier_identity.strip():
+            raise ValueError("verifier_identity must be a non-empty string")
+        if not isinstance(revoked_key_ids, frozenset):
+            raise ValueError("revoked_key_ids must be a frozenset")
+        normalized: dict[str, bytes] = {}
+        for key_id, key in keys.items():
+            if not isinstance(key_id, str) or not key_id.strip():
+                raise ValueError("provider key ids must be non-empty strings")
+            if not isinstance(key, bytes) or len(key) < 32:
+                raise ValueError("provider HMAC keys must contain at least 32 bytes")
+            normalized[key_id] = bytes(key)
+        if any(not isinstance(key_id, str) or not key_id.strip() for key_id in revoked_key_ids):
+            raise ValueError("revoked key ids must be non-empty strings")
+        self._keys = normalized
+        self._verifier_identity = verifier_identity
+        self._revoked_key_ids = revoked_key_ids
+
+    def verify(self, observation: ProviderLookupResult) -> EvidenceVerificationResult:
+        if not isinstance(observation, ProviderLookupResult):
+            raise ValueError("observation must be a ProviderLookupResult")
+        key_id = observation.provider_key_id
+        signature = observation.provider_signature
+        if not isinstance(key_id, str) or not key_id.strip():
+            raise ValueError("provider key id is missing")
+        if key_id in self._revoked_key_ids:
+            raise ValueError("provider signing key is revoked")
+        key = self._keys.get(key_id)
+        if key is None:
+            raise ValueError("provider signing key is not trusted")
+        if (
+            not isinstance(signature, str) or len(signature) != 64
+            or any(char not in "0123456789abcdef" for char in signature)
+        ):
+            raise ValueError("provider HMAC signature must be lowercase SHA-256 hex")
+        expected = hmac.new(
+            key, provider_hmac_signature_payload(observation), hashlib.sha256,
+        ).hexdigest()
+        if not hmac.compare_digest(expected, signature):
+            raise ValueError("provider HMAC signature mismatch")
+        return EvidenceVerificationResult(
+            trust=ProviderEvidenceTrust.PROVIDER_HMAC_AUTHENTICATED,
+            verifier_identity=self._verifier_identity,
+            verified_at=datetime.now(timezone.utc),
+            evidence_digest=observation.evidence_digest or "",
+            provider_operation_ref=observation.provider_operation_ref or "",
+            adapter_identity=observation.adapter_identity or "",
+            observed_at=observation.observed_at,
+        )
+
 
 @runtime_checkable
 class ProviderEvidenceReplayStore(Protocol):
