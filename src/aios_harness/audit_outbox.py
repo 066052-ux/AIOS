@@ -240,6 +240,40 @@ class SQLiteAuditOutbox:
             raise RuntimeError("outbox claim does not match worker or state")
         return self.get(event_id)
 
+
+    def list_pending(self, *, limit: int = 100) -> tuple[OutboxRecord, ...]:
+        """Return a bounded snapshot of PENDING events in creation order."""
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1000:
+            raise ValueError("limit must be an integer between 1 and 1000")
+        ids = self._db.execute(
+            "SELECT event_id FROM audit_outbox_v1 WHERE status='PENDING' "
+            "ORDER BY created_at,event_id LIMIT ?", (limit,)
+        ).fetchall()
+        return tuple(self.get(row[0]) for row in ids)
+
+    def expire_claims(self, *, now: datetime) -> tuple[OutboxRecord, ...]:
+        """Move expired claims to UNKNOWN; never assume an interrupted send was absent."""
+        current = self._utc(now, "now")
+        self._db.execute("BEGIN IMMEDIATE")
+        try:
+            ids = self._db.execute(
+                "SELECT event_id FROM audit_outbox_v1 "
+                "WHERE status='CLAIMED' AND lease_until<=? ORDER BY event_id",
+                (current,),
+            ).fetchall()
+            self._db.executemany(
+                "UPDATE audit_outbox_v1 SET status='UNKNOWN', lease_owner=NULL, "
+                "lease_until=NULL, last_error_code='WORKER_LEASE_EXPIRED', updated_at=? "
+                "WHERE event_id=? AND status='CLAIMED'",
+                [(current, row[0]) for row in ids],
+            )
+            self._db.execute("COMMIT")
+        except Exception:
+            if self._db.in_transaction:
+                self._db.execute("ROLLBACK")
+            raise
+        return tuple(self.get(row[0]) for row in ids)
+
     def resolve_unknown(
         self, event_id: str, *, now: datetime,
         receipt_ref: str | None = None, error_code: str | None = None,
@@ -386,4 +420,4 @@ class AuditOutboxDispatcher:
         return record
 
     def close(self) -> None:
-        self._db.close()
+        self._store.close()
