@@ -92,6 +92,7 @@ class BusinessOutcomeVerificationResult:
     provider_operation_ref_digest: str
     subject_ref_digest: str
     evidence_digest: str
+    observed_at: datetime
     verified_at: datetime
 
     def __post_init__(self) -> None:
@@ -107,8 +108,10 @@ class BusinessOutcomeVerificationResult:
             value = getattr(self, name)
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(f"{name} must be a non-empty string")
-        if not isinstance(self.verified_at, datetime) or self.verified_at.tzinfo is None or self.verified_at.utcoffset() is None:
-            raise ValueError("verified_at must be timezone-aware")
+        for name in ("observed_at", "verified_at"):
+            value = getattr(self, name)
+            if not isinstance(value, datetime) or value.tzinfo is None or value.utcoffset() is None:
+                raise ValueError(f"{name} must be timezone-aware")
 
 
 def business_outcome_signature_payload(
@@ -183,6 +186,7 @@ class BusinessOutcomeHMACVerifier:
             provider_operation_ref_digest=operation_digest,
             subject_ref_digest=subject_digest,
             evidence_digest=evidence_digest,
+            observed_at=evidence.observed_at,
             verified_at=datetime.now(timezone.utc),
         )
 
