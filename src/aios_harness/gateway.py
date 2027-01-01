@@ -817,8 +817,11 @@ class ToolGateway:
             ):
                 raise PermissionDecisionInvalid("evidence verification binding mismatch")
             now = datetime.now(timezone.utc)
-            age = now - verification.verified_at.astimezone(timezone.utc)
-            if age < timedelta(seconds=-5) or age > self._evidence_max_age:
+            observed_age = now - normalized.observed_at.astimezone(timezone.utc)
+            if observed_age < timedelta(seconds=-5) or observed_age > self._evidence_max_age:
+                raise PermissionDecisionInvalid("provider observation is outside the allowed freshness window")
+            verification_age = now - verification.verified_at.astimezone(timezone.utc)
+            if verification_age < timedelta(seconds=-5) or verification_age > self._evidence_max_age:
                 raise PermissionDecisionInvalid("evidence verification timestamp is outside the allowed freshness window")
             if verification.verifier_identity != self._expected_verifier_identity:
                 raise PermissionDecisionInvalid("evidence verifier identity mismatch")
