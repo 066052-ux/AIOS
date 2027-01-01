@@ -14,6 +14,7 @@ import hmac
 import json
 import sqlite3
 import uuid
+from typing import Protocol
 
 
 class OutboxStatus(str, Enum):
@@ -303,6 +304,11 @@ class SQLiteAuditOutbox:
 
 
 
+
+    def close(self) -> None:
+        self._db.close()
+
+
 class ReceiverDeliveryOutcome(str, Enum):
     """Authoritative response from an idempotent audit receiver."""
 
@@ -326,7 +332,7 @@ class ReceiverDeliveryResult:
             raise ValueError("receipt_ref must be a non-empty string when supplied")
 
 
-class AuditOutboxReceiver:
+class AuditOutboxReceiver(Protocol):
     """Receiver contract; deliver MUST deduplicate by the supplied idempotency key."""
 
     def deliver(
