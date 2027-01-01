@@ -217,8 +217,17 @@ class SQLiteEvidenceReplayStore:
                 self._db.execute("COMMIT")
                 return True
             except sqlite3.IntegrityError:
-                self._db.execute("ROLLBACK")
-                return False
+                if self._db.in_transaction:
+                    self._db.execute("ROLLBACK")
+                # A duplicate digest is a normal replay rejection. An audit-row
+                # constraint failure is not: the replay row was rolled back too.
+                existing = self._db.execute(
+                    "SELECT 1 FROM provider_evidence_replay_v2 WHERE evidence_digest = ?",
+                    (evidence_digest,),
+                ).fetchone()
+                if existing is not None:
+                    return False
+                raise
             except Exception:
                 if self._db.in_transaction:
                     self._db.execute("ROLLBACK")
