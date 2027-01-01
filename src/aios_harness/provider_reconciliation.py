@@ -143,6 +143,27 @@ class SQLiteEvidenceReplayStore:
                 registered_at TEXT NOT NULL
             )
         """)
+        self._db.execute("""
+            CREATE TABLE IF NOT EXISTS provider_evidence_replay_events (
+                event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                evidence_digest TEXT NOT NULL UNIQUE,
+                event_type TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                event_digest TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY(evidence_digest) REFERENCES provider_evidence_replay_v2(evidence_digest) ON DELETE RESTRICT
+            )
+        """)
+        self._db.execute("""
+            CREATE TRIGGER IF NOT EXISTS provider_evidence_replay_events_no_update
+            BEFORE UPDATE ON provider_evidence_replay_events
+            BEGIN SELECT RAISE(ABORT, 'provider evidence audit events are append-only'); END
+        """)
+        self._db.execute("""
+            CREATE TRIGGER IF NOT EXISTS provider_evidence_replay_events_no_delete
+            BEFORE DELETE ON provider_evidence_replay_events
+            BEGIN SELECT RAISE(ABORT, 'provider evidence audit events are append-only'); END
+        """)
 
     def register_verified_evidence(
         self, *, evidence_digest: str, provider_operation_ref: str,
@@ -172,6 +193,25 @@ class SQLiteEvidenceReplayStore:
                      verifier_identity, observed_at.astimezone(timezone.utc).isoformat(),
                      registered_at.astimezone(timezone.utc).isoformat()),
                 )
+                audit_payload = {
+                    "evidence_digest": evidence_digest,
+                    "provider_operation_ref_digest": hashlib.sha256(provider_operation_ref.encode("utf-8")).hexdigest(),
+                    "adapter_identity": adapter_identity,
+                    "verifier_identity": verifier_identity,
+                    "observed_at": observed_at.astimezone(timezone.utc).isoformat(),
+                    "registered_at": registered_at.astimezone(timezone.utc).isoformat(),
+                }
+                payload_json = json.dumps(audit_payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+                event_digest = hashlib.sha256(
+                    b"AIOS-PROVIDER-EVIDENCE-REPLAY-EVENT-v1\\0" + payload_json.encode("utf-8")
+                ).hexdigest()
+                self._db.execute(
+                    """INSERT INTO provider_evidence_replay_events
+                    (evidence_digest, event_type, payload_json, event_digest, created_at)
+                    VALUES (?, ?, ?, ?, ?)""",
+                    (evidence_digest, "provider.evidence_replay_registered", payload_json,
+                     event_digest, registered_at.astimezone(timezone.utc).isoformat()),
+                )
                 self._db.execute("COMMIT")
                 return True
             except sqlite3.IntegrityError:
@@ -181,6 +221,32 @@ class SQLiteEvidenceReplayStore:
                 if self._db.in_transaction:
                     self._db.execute("ROLLBACK")
                 raise
+
+    def list_audit_events(self) -> list[dict[str, str]]:
+        """Return immutable registration events after verifying their content digests."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT evidence_digest, event_type, payload_json, event_digest, created_at "
+                "FROM provider_evidence_replay_events ORDER BY event_id"
+            ).fetchall()
+        events: list[dict[str, str]] = []
+        for evidence_digest, event_type, payload_json, event_digest, created_at in rows:
+            expected = hashlib.sha256(
+                b"AIOS-PROVIDER-EVIDENCE-REPLAY-EVENT-v1\\0" + payload_json.encode("utf-8")
+            ).hexdigest()
+            if not hashlib.compare_digest(expected, event_digest):
+                raise RuntimeError("provider evidence audit event integrity check failed")
+            payload = json.loads(payload_json)
+            if payload.get("evidence_digest") != evidence_digest:
+                raise RuntimeError("provider evidence audit event binding mismatch")
+            events.append({
+                "evidence_digest": evidence_digest,
+                "event_type": event_type,
+                "payload_json": payload_json,
+                "event_digest": event_digest,
+                "created_at": created_at,
+            })
+        return events
 
     def close(self) -> None:
         with self._lock:
