@@ -33,7 +33,7 @@ class LookupAdapter:
         raise AssertionError("provider lookup must never invoke the adapter")
 
 
-def _gateway(adapter, *, evidence_verifier=None):
+def _gateway(adapter, *, evidence_verifier=None, evidence_replay_store=None):
     registry = ToolRegistry()
     spec = ToolSpec(
         "billing", "v2", "charge",
@@ -44,6 +44,7 @@ def _gateway(adapter, *, evidence_verifier=None):
     registry.register(spec, adapter)
     return ToolGateway(
         registry, AllowAll(), evidence_verifier=evidence_verifier,
+        evidence_replay_store=evidence_replay_store,
         expected_verifier_identity="verifier:test" if evidence_verifier is not None else None,
     ), spec
 
@@ -311,3 +312,89 @@ def test_stale_provider_observation_is_rejected_even_when_verifier_is_fresh():
             tool_spec_digest=_tool_spec_digest(spec),
             provider_operation_ref="provider-op:old-observation",
         )
+
+def test_sqlite_evidence_replay_registry_survives_store_restart(tmp_path):
+    from aios_harness.provider_reconciliation import SQLiteEvidenceReplayStore
+
+    database = str(tmp_path / "evidence-replay.sqlite")
+    now = datetime.now(timezone.utc)
+    first = SQLiteEvidenceReplayStore(database)
+    assert first.register_verified_evidence(
+        evidence_digest="a" * 64, provider_operation_ref="provider-op:restart",
+        adapter_identity="adapter:test", verifier_identity="verifier:test",
+        observed_at=now, registered_at=now,
+    )
+    first.close()
+
+    restarted = SQLiteEvidenceReplayStore(database)
+    try:
+        assert not restarted.register_verified_evidence(
+            evidence_digest="a" * 64, provider_operation_ref="provider-op:restart",
+            adapter_identity="adapter:test", verifier_identity="verifier:test",
+            observed_at=now, registered_at=now,
+        )
+    finally:
+        restarted.close()
+
+
+def test_sqlite_evidence_replay_registry_serializes_two_instances(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from aios_harness.provider_reconciliation import SQLiteEvidenceReplayStore
+
+    database = str(tmp_path / "evidence-race.sqlite")
+    stores = [SQLiteEvidenceReplayStore(database), SQLiteEvidenceReplayStore(database)]
+    now = datetime.now(timezone.utc)
+    barrier = Barrier(2)
+
+    def register(store):
+        barrier.wait()
+        return store.register_verified_evidence(
+            evidence_digest="b" * 64, provider_operation_ref="provider-op:race",
+            adapter_identity="adapter:test", verifier_identity="verifier:test",
+            observed_at=now, registered_at=now,
+        )
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes = list(pool.map(register, stores))
+        assert sorted(outcomes) == [False, True]
+    finally:
+        for store in stores:
+            store.close()
+
+
+def test_gateway_durable_replay_store_rejects_duplicate_after_reconstruction(tmp_path):
+    from aios_harness.provider_reconciliation import EvidenceVerificationResult, ProviderEvidenceTrust, SQLiteEvidenceReplayStore
+
+    class Verifier:
+        def verify(self, observation):
+            return EvidenceVerificationResult(
+                ProviderEvidenceTrust.EXTERNALLY_VERIFIED, "verifier:test",
+                datetime.now(timezone.utc), observation.evidence_digest,
+                "provider-op:durable", observation.adapter_identity, observation.observed_at,
+            )
+
+    database = str(tmp_path / "gateway-replay.sqlite")
+    store1 = SQLiteEvidenceReplayStore(database)
+    gateway1, spec = _gateway(
+        LookupAdapter(ProviderLookupResult(ProviderOperationOutcome.SUCCEEDED, evidence_ref="durable-evidence")),
+        evidence_verifier=Verifier(), evidence_replay_store=store1,
+    )
+    kwargs = dict(tool_name="billing", tool_version="v2", action="charge",
+                  tool_spec_digest=_tool_spec_digest(spec), provider_operation_ref="provider-op:durable")
+    assert gateway1.lookup_provider_operation(**kwargs).evidence_trust is ProviderEvidenceTrust.EXTERNALLY_VERIFIED
+    store1.close()
+
+    store2 = SQLiteEvidenceReplayStore(database)
+    gateway2, spec2 = _gateway(
+        LookupAdapter(ProviderLookupResult(ProviderOperationOutcome.SUCCEEDED, evidence_ref="durable-evidence")),
+        evidence_verifier=Verifier(), evidence_replay_store=store2,
+    )
+    try:
+        with pytest.raises(PermissionDecisionInvalid, match="duplicate"):
+            gateway2.lookup_provider_operation(
+                **{**kwargs, "tool_spec_digest": _tool_spec_digest(spec2)}
+            )
+    finally:
+        store2.close()
