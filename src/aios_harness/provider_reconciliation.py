@@ -21,6 +21,35 @@ class ProviderEvidenceTrust(str, Enum):
     EXTERNALLY_VERIFIED = "EXTERNALLY_VERIFIED"
 
 
+@dataclass(frozen=True)
+class ProviderVerifierTrustPolicy:
+    """Explicit trust policy for one configured verifier identity.
+
+    Identity is a deployment configuration binding, not cryptographic proof of
+    the verifier process. A real signature-backed verifier is a separate layer.
+    """
+
+    verifier_identity: str
+    allowed_trust_levels: frozenset[ProviderEvidenceTrust] = frozenset({
+        ProviderEvidenceTrust.EXTERNALLY_VERIFIED,
+    })
+    require_durable_replay_store: bool = True
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.verifier_identity, str) or not self.verifier_identity.strip():
+            raise ValueError("verifier_identity must be a non-empty string")
+        if not isinstance(self.allowed_trust_levels, frozenset) or not self.allowed_trust_levels:
+            raise ValueError("allowed_trust_levels must be a non-empty frozenset")
+        if any(
+            not isinstance(level, ProviderEvidenceTrust)
+            or level is ProviderEvidenceTrust.UNVERIFIED
+            for level in self.allowed_trust_levels
+        ):
+            raise ValueError("allowed_trust_levels cannot contain invalid or UNVERIFIED levels")
+        if not isinstance(self.require_durable_replay_store, bool):
+            raise ValueError("require_durable_replay_store must be a boolean")
+
+
 class BusinessOutcome(str, Enum):
     """Business-level conclusion; provider observations alone cannot set it."""
 
