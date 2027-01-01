@@ -128,3 +128,24 @@ def test_business_outcome_hmac_rejects_short_key():
             keys={"ledger-key-v1": b"short"},
             verifier_identity="business-verifier:finance-v1",
         )
+
+
+def test_business_outcome_verifier_rejects_stale_evidence():
+    from datetime import timedelta
+
+    key = b"l" * 32
+    evidence = _signed_business_evidence(key)
+    stale = BusinessOutcomeEvidence(
+        outcome=evidence.outcome,
+        source_identity=evidence.source_identity,
+        subject_ref=evidence.subject_ref,
+        observed_at=evidence.observed_at - timedelta(minutes=10),
+        key_id=evidence.key_id,
+        signature=evidence.signature,
+    )
+    verifier = BusinessOutcomeHMACVerifier(
+        keys={"ledger-key-v1": key},
+        verifier_identity="business-verifier:finance-v1",
+    )
+    with pytest.raises(ValueError, match="freshness"):
+        verifier.verify(stale, provider_operation_ref="provider-op:business-100")
