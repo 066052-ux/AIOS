@@ -164,11 +164,11 @@ class SQLiteEvidenceReplayStore:
             try:
                 self._db.execute("BEGIN IMMEDIATE")
                 self._db.execute(
-                    """INSERT INTO provider_evidence_replay
+                    """INSERT INTO provider_evidence_replay_v2
                     (evidence_digest, provider_operation_ref_digest, adapter_identity,
                      verifier_identity, observed_at, registered_at)
                     VALUES (?, ?, ?, ?, ?, ?)""",
-                    (evidence_digest, provider_operation_ref, adapter_identity,
+                    (evidence_digest, hashlib.sha256(provider_operation_ref.encode("utf-8")).hexdigest(), adapter_identity,
                      verifier_identity, observed_at.astimezone(timezone.utc).isoformat(),
                      registered_at.astimezone(timezone.utc).isoformat()),
                 )
