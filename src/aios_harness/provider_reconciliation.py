@@ -74,14 +74,24 @@ class EvidenceVerificationResult:
     trust: ProviderEvidenceTrust
     verifier_identity: str
     verified_at: datetime
+    evidence_digest: str
+    provider_operation_ref: str
+    adapter_identity: str
+    observed_at: datetime
 
     def __post_init__(self) -> None:
         if not isinstance(self.trust, ProviderEvidenceTrust):
             raise ValueError("trust must be a ProviderEvidenceTrust")
         if not isinstance(self.verifier_identity, str) or not self.verifier_identity.strip():
             raise ValueError("verifier_identity must be a non-empty string")
-        if not isinstance(self.verified_at, datetime) or self.verified_at.tzinfo is None or self.verified_at.utcoffset() is None:
-            raise ValueError("verified_at must be timezone-aware")
+        for name in ("verified_at", "observed_at"):
+            value = getattr(self, name)
+            if not isinstance(value, datetime) or value.tzinfo is None or value.utcoffset() is None:
+                raise ValueError(f"{name} must be timezone-aware")
+        for name in ("evidence_digest", "provider_operation_ref", "adapter_identity"):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{name} must be a non-empty string")
 
 
 @runtime_checkable
